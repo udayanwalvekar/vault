@@ -6,13 +6,13 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
-import { Tab } from './tab.mjs';
+import { Tab, TYPED } from './tab.mjs';
 import { Store } from './store.mjs';
 import { login, originOf } from './fill.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
 const ALLOW_HTTP_LOCAL = process.env.VAULT_ALLOW_HTTP_LOCAL === '1';   // tests only
-const CAPS = { perHour: 15, perSitePerHour: 2 };                         // so a confused agent can't lock an account
+const CAPS = { perHour: ALLOW_HTTP_LOCAL ? 100 : 15, perSitePerHour: 2 };   // so a confused agent can't lock an account (tests run more)
 // The installed version, for status (the updater reads it to wait for a quiet moment).
 const VERSION = (() => { try { return readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 let lastUsed = Date.now();   // the last agent command, so an update never restarts the browser mid-task
@@ -21,7 +21,21 @@ mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const LOG = join(DIR, 'log.jsonl');
 const SOCK = process.env.VAULT_SOCK || join(DIR, 'gateway.sock');   // macOS socket paths must stay under 104 characters
 
-const log = rec => { appendFileSync(LOG, JSON.stringify({ ts: new Date().toISOString(), ...rec }) + '\n'); chmodSync(LOG, 0o600); };
+// Nothing an agent gets back, and nothing in the log, may carry a password the vault typed: as typed, URL-encoded,
+// form-encoded, JSON-escaped or HTML-escaped. A page can echo what was typed, or a form can put it in the address.
+const hidden = '[hidden by vault]';
+function variants(s) {
+  const html = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return [...new Set([s, encodeURIComponent(s), new URLSearchParams({ x: s }).toString().slice(2), JSON.stringify(s).slice(1, -1), html])]
+    .filter(v => v.length >= 3).sort((a, b) => b.length - a.length);
+}
+function redact(v) {
+  if (typeof v === 'string') { for (const s of TYPED) for (const f of variants(s)) if (v.includes(f)) v = v.split(f).join(hidden); return v; }
+  if (Array.isArray(v)) return v.map(redact);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x)]));
+  return v;
+}
+const log = rec => { appendFileSync(LOG, JSON.stringify(redact({ ts: new Date().toISOString(), ...rec })) + '\n'); chmodSync(LOG, 0o600); };
 
 const store = await new Store(join(DIR, 'store')).open();
 await store.selfTest();
@@ -104,7 +118,7 @@ const server = net.createServer(conn => {
     if (!fn) res = { error: 'unknown command: ' + cmd + '. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args); } catch (e) { res = { error: e.message }; } }
     if (!['see', 'tabs', 'status', 'log'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: String(cmd).slice(0, 40), tab: args.tab, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
-    if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
+    if (!conn.destroyed) conn.end(JSON.stringify(redact(res)) + '\n');
   });
 });
 // The owner's channel: add, import and unlock. It lives inside the vault folder, which only the vault account

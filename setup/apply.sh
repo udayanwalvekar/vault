@@ -14,7 +14,9 @@
 # group), /Library/AgentVault-update (self-update state: root only); two launch daemons (the gateway, and the
 # hourly check for a signed update); and the `vault` command in /usr/local/bin.
 set -euo pipefail
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Root's own home and a neutral folder: nothing from the owner's home (~/.curlrc, ~/.magic) may steer what root does.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
+cd /
 umask 022
 fail() { echo "Vault: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run as root"
@@ -51,7 +53,7 @@ else
   LABEL=club.udayan.agent-vault${INST:+.$INST}
   LINK=vault${INST:+-$INST}
   RELEASES=https://github.com/udayanwalvekar/vault/releases
-  if [ -n "$INST" ] && [ -n "$RELEASES_ARG" ]; then RELEASES=$RELEASES_ARG; fi   # tests only: a folder of test releases
+  if [ -n "$INST" ]; then RELEASES=file:///Library/AgentVault-testrel; fi   # tests only: a folder only root can write
 fi
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 UPLIST=/Library/LaunchDaemons/$LABEL.update.plist
@@ -60,6 +62,15 @@ GOOGLE_TEAM=EQHXZ8M8AV
 NODE_TEAM=HX7739G8FX
 
 team_of() { codesign -dv "$1" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}'; }
+chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+version_lt() {   # is dotted version $1 below $2? (any number of parts)
+  local IFS=.; local -a a=($1) b=($2); local i
+  for i in 0 1 2 3; do
+    [ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 0
+    [ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 1
+  done
+  return 1
+}
 field() { plutil -extract "$1" raw -o - "$2" 2>/dev/null; }
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 newer() {   # is version $1 above $2?
@@ -125,7 +136,7 @@ NV=$(field node.version "$STAGE/manifest.json"); NURL=$(field node.url "$STAGE/m
 if [ -x "$APP/node" ] && [ "$("$APP/node" --version 2>/dev/null)" = "$NV" ]; then
   cp "$APP/node" "$STAGE/app/node"
 else
-  curl -fsSL --proto '=https' --max-time 900 -o "$STAGE/node.tar.gz" "$NURL" || fail "could not download Node.js. Nothing changed."
+  curl -q -fsSL --proto '=https' --max-time 900 -o "$STAGE/node.tar.gz" "$NURL" || fail "could not download Node.js. Nothing changed."
   [ "$(sha "$STAGE/node.tar.gz")" = "$NSHA" ] || fail "the Node.js download does not match. Nothing changed."
   NB=$(basename "$NURL" .tar.gz)
   tar -xzf "$STAGE/node.tar.gz" -C "$STAGE" --no-same-owner "$NB/bin/node"
@@ -133,7 +144,15 @@ else
 fi
 codesign --verify --strict "$STAGE/app/node" && [ "$(team_of "$STAGE/app/node")" = "$NODE_TEAM" ] || fail "Node.js is not the signed Node.js build. Nothing changed."
 [ -d "$CHROME_APP" ] || fail "Google Chrome is not in /Applications. Install it, then run this again."
-mkdir -p "$STAGE/app/chrome"; cp -Rc "$CHROME_APP" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
+# The vault's browser never goes back to an older Chrome than the one it has, or than the release's signed minimum:
+# /Applications is writable by your account, so an old (still Google-signed) Chrome could be put there.
+MINC=$(field min_chrome "$STAGE/manifest.json" || echo 0); SYSC=$(chrome_version "$CHROME_APP")
+CHROME_SRC=$CHROME_APP
+if [ -d "$APP/chrome/Google Chrome.app" ] && version_lt "$SYSC" "$(chrome_version "$APP/chrome/Google Chrome.app")"; then
+  CHROME_SRC="$APP/chrome/Google Chrome.app"; echo "  (keeping the vault's own Chrome: the one in /Applications is older)"
+fi
+version_lt "$(chrome_version "$CHROME_SRC")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
+mkdir -p "$STAGE/app/chrome"; cp -Rc "$CHROME_SRC" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
 xattr -cr "$STAGE/app/chrome/Google Chrome.app"                           # Finder and provenance tags fail the strict check
 codesign --verify --deep --strict "$STAGE/app/chrome/Google Chrome.app" && [ "$(team_of "$STAGE/app/chrome/Google Chrome.app")" = "$GOOGLE_TEAM" ] \
   || fail "Chrome is not Google's signed build. Nothing changed."
@@ -146,7 +165,8 @@ echo "3/6 the program, version $V"
 cp -R "$STAGE/src/gateway" "$STAGE/src/cli" "$STAGE/src/skill" "$STAGE/app/"
 cp "$STAGE/src/setup/apply.sh" "$STAGE/src/setup/vault-root.sh" "$STAGE/app/setup/"
 cp "$STAGE/src/setup/vault-root.sh" "$STAGE/app/bin/vault-root"
-cp "$STAGE/src/release-keys.pub" "$STAGE/app/release-keys.pub"   # a signed release may carry new keys
+if [ -f "$STAGE/keys.pub" ]; then cp "$STAGE/keys.pub" "$STAGE/app/release-keys.pub"   # a first install pins the installer's keys
+else cp "$STAGE/src/release-keys.pub" "$STAGE/app/release-keys.pub"; fi                  # an update signed by them may carry new ones
 cp "$STAGE/manifest.json" "$STAGE/manifest.sig" "$STAGE/$TARBALL" "$STAGE/app/release/"   # for vault repair
 printf '%s\n' "$V" > "$STAGE/app/VERSION"
 printf '#!/bin/bash\nVAULT_APP=%q VAULT_SOCK=%q exec %q %q "$@"\n' "$APP" "$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" > "$STAGE/app/bin/vault"
@@ -209,11 +229,15 @@ stop "$LABEL"
 if [ -d "$APP" ]; then mv "$APP" "$STAGE/old"; fi
 mv "$STAGE/app" "$APP"
 # From here on, anything that goes wrong puts the old version back.
-{
-  mkdir -p "$DATA/home" && chown -R "$ACCT:$ACCT" "$DATA" && chmod 700 "$DATA" "$DATA/home" &&
-  mkdir -p "$RUN" && chown "$ACCT:$USERS_GROUP" "$RUN" && chmod 750 "$RUN" &&
-  mkdir -p "$STATE" && chown root:wheel "$STATE" && chmod 700 "$STATE"
-} || rollback
+# Folders: made and handed over the first time; after that only their own owner and mode are set, never anything
+# inside them (the vault account could have put links there).
+mkfolder() {   # path owner group mode
+  if [ ! -e "$1" ]; then mkdir "$1" && chown "$2:$3" "$1" && chmod "$4" "$1"; return; fi
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  chown "$2:$3" "$1" && chmod "$4" "$1"
+}
+{ mkfolder "$DATA" "$ACCT" "$ACCT" 700 && mkfolder "$DATA/home" "$ACCT" "$ACCT" 700 &&
+  mkfolder "$RUN" "$ACCT" "$USERS_GROUP" 750 && mkfolder "$STATE" root wheel 700; } || rollback
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -261,13 +285,12 @@ if [ ! -f "$UPLIST" ]; then
 EOF
   chown root:wheel "$UPLIST"; chmod 644 "$UPLIST"
 fi
-launchctl print "system/$LABEL.update" >/dev/null 2>&1 || launchctl bootstrap system "$UPLIST"
+launchctl print "system/$LABEL.update" >/dev/null 2>&1 || launchctl bootstrap system "$UPLIST" || echo "Note: the self-update job did not start; vault repair starts it."
 
 # The command, where every shell already looks, unless something else already has the name.
-mkdir -p /usr/local/bin
 L=/usr/local/bin/$LINK
 if [ -L "$L" ] && [ "$(readlink "$L")" = "$APP/bin/vault" ]; then :
-elif [ ! -e "$L" ] && [ ! -L "$L" ]; then ln -s "$APP/bin/vault" "$L"
+elif [ ! -e "$L" ] && [ ! -L "$L" ]; then mkdir -p /usr/local/bin && ln -s "$APP/bin/vault" "$L" || echo "Note: could not add $L; Vault's command is $APP/bin/vault"
 else echo "Note: $L is another program, so Vault's command is $APP/bin/vault"
 fi
 echo "Vault $V is in place: ${AFTER:-0} saved logins."

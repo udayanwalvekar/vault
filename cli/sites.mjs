@@ -35,7 +35,7 @@ export const GROUPS = [
   ['google', 'Google', "Another browser using a Google sign-in makes Google sign you out everywhere.",
     h => /(^|\.)google\.[a-z.]+$|(^|\.)(youtube|gmail)\.com$/.test(h)],
   ['money', 'Banks, payments, investing, crypto', 'Money can move.',
-    h => /(^|\.)[a-z0-9-]*bank[a-z0-9-]*\.[a-z.]+$/.test(h) || list('chase.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com', 'discover.com',
+    h => /(^|\.)[a-z0-9-]*bank[a-z0-9-]*\.[a-z.]+$|(^|\.)(hsbc|binance|icicidirect|hdfcsec|paypal)\.[a-z.]+$/.test(h) || list('chase.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com', 'discover.com',
       'usbank.com', 'schwab.com', 'fidelity.com', 'vanguard.com', 'etrade.com', 'robinhood.com', 'paypal.com', 'venmo.com', 'stripe.com', 'wise.com', 'revolut.com',
       'monzo.com', 'n26.com', 'coinbase.com', 'binance.com', 'kraken.com', 'gemini.com', 'cash.app', 'klarna.com', 'affirm.com', 'mercury.com', 'brex.com', 'ramp.com',
       'payoneer.com', 'sbi.co.in', 'onlinesbi.sbi', 'sbicard.com', 'kotak.com', 'paytm.com', 'phonepe.com', 'razorpay.com', 'cred.club', 'zerodha.com', 'groww.in',
@@ -44,14 +44,15 @@ export const GROUPS = [
     h => /\.gov(\.[a-z]{2})?$|(^|\.)(gov|nic)\.[a-z]{2}$|\.mil$/.test(h) || list('docusign.com', 'docusign.net', 'adobesign.com', 'hellosign.com', 'dropboxsign.com', 'pandadoc.com',
       'signnow.com', 'verizon.com', 'att.com', 't-mobile.com', 'vodafone.com', 'airtel.in', 'jio.com', 'myvi.in').test(h)],
   ['reset', 'Email, cloud, code, domains, Apple', 'They can reset or take over all your other accounts.',
-    h => list('apple.com', 'icloud.com', 'microsoft.com', 'live.com', 'outlook.com', 'office.com', 'microsoftonline.com', 'yahoo.com', 'aol.com', 'zoho.com', 'proton.me',
+    h => /^(mail|webmail|email|imap|smtp|owa)\./.test(h) || /(^|\.)(yahoo|zoho|ovh|ovhcloud)\.[a-z.]+$/.test(h) || list('apple.com', 'icloud.com', 'microsoft.com', 'live.com', 'outlook.com', 'office.com', 'office365.com', 'microsoftonline.com', 'aol.com', 'proton.me',
       'protonmail.com', 'fastmail.com', 'hey.com', 'godaddy.com', 'namecheap.com', 'cloudflare.com', 'squarespace.com', 'porkbun.com', 'gandi.net', 'name.com', 'hover.com',
       'amazonaws.com', 'aws.amazon.com', 'azure.com', 'digitalocean.com', 'linode.com', 'vultr.com', 'hetzner.com', 'heroku.com', 'render.com', 'netlify.com', 'vercel.com',
-      'fly.io', 'railway.app', 'supabase.com', 'firebase.google.com', 'mongodb.com', 'github.com', 'gitlab.com', 'bitbucket.org', 'npmjs.com', 'pypi.org', 'docker.com',
+      'fly.io', 'railway.app', 'supabase.com', 'supabase.co', 'scaleway.com', 'cloud.oracle.com', 'firebase.google.com', 'mongodb.com', 'github.com', 'gitlab.com', 'bitbucket.org', 'npmjs.com', 'pypi.org', 'docker.com',
       '1password.com', 'bitwarden.com', 'lastpass.com', 'dashlane.com', 'keepersecurity.com', 'okta.com', 'auth0.com', 'onelogin.com', 'twilio.com', 'sendgrid.com',
       'mailgun.com', 'postmarkapp.com', 'resend.com', 'expo.dev', 'developer.apple.com', 'appstoreconnect.apple.com').test(h)],
   ['admin', 'Admin panels and company systems', 'These change live systems, company data or websites other people use.',
-    (h, path) => /^(admin|dashboard|console|manage|cms|backoffice|portal|panel)\./.test(h) || /(^|\.)admin\./.test(h) || /^\d+\.\d+\.\d+\.\d+$/.test(h)
+    (h, path) => /^(admin|dashboard|console|manage|cms|backoffice|portal|panel|gitlab|git|jenkins|ci|grafana|kibana|argocd|vault|sentry|jira|confluence|wiki|intranet|vpn)\./.test(h)
+      || /(^|\.)admin\./.test(h) || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h === 'localhost' || /\.(local|internal|corp|lan)$/.test(h)
       || /\/(wp-admin|wp-login|admin)(\/|$|\.php)/.test(path) || list('salesforce.com', 'hubspot.com', 'zendesk.com', 'intercom.com', 'retool.com', 'zapier.com',
       'make.com', 'webflow.com', 'wix.com', 'wordpress.com', 'shopify.com', 'myshopify.com', 'bigcommerce.com', 'ghost.io', 'segment.com', 'amplitude.com', 'mixpanel.com',
       'datadoghq.com', 'sentry.io', 'newrelic.com', 'openai.com', 'anthropic.com', 'atlassian.net', 'atlassian.com').test(h)],
@@ -118,16 +119,26 @@ export function summary() {
 
 function exportIn() {
   const keep = new Set(sites().filter(s => GROUP_INFO[s.group].goesIn).map(s => s.origin));
-  const seen = new Set(); let n = 0;
-  for (const f of loginFiles()) {
-    for (const r of rows(f, true)) {
-      const origin = originOf(r.signon_realm);
-      if (!origin || !keep.has(origin) || !r.username_value) continue;
+  // Chrome's saved values aren't tied to their site, and the same password always encrypts to the same bytes. So a
+  // value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name: something
+  // running as you could have planted that row to have the vault type your bank password into its own page.
+  const outside = new Set(); const all = [];
+  for (const f of loginFiles()) for (const r of rows(f, true)) {
+    const origin = originOf(r.signon_realm); const blob = Buffer.from(r.password_value).toString('base64');
+    all.push({ origin, user: r.username_value, blob });
+    if (!origin || !keep.has(origin)) outside.add(blob);
+  }
+  const seen = new Set(); let n = 0, held = 0;
+  {
+    for (const { origin, user, blob } of all) {
+      if (!origin || !keep.has(origin) || !user) continue;
+      if (outside.has(blob)) { held++; continue; }
+      const r = { username_value: user, password_value: Buffer.from(blob, 'base64') };
       const key = origin + '\n' + r.username_value; if (seen.has(key)) continue; seen.add(key);
-      process.stdout.write(JSON.stringify({ origin, username: r.username_value, blob: Buffer.from(r.password_value).toString('base64') }) + '\n'); n++;
+      process.stdout.write(JSON.stringify({ origin, username: r.username_value, blob }) + '\n'); n++;
     }
   }
-  process.stderr.write(`${n} saved logins selected from ${keep.size} sites\n`);
+  process.stderr.write(`${n} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for a site that stays out` : '') + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

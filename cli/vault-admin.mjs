@@ -20,14 +20,16 @@ c.on('end', () => {
   let r; try { r = JSON.parse(out); } catch { console.error('vault: no answer from the gateway'); process.exit(1); }
   if (r.error) { console.error('vault: ' + r.error); process.exit(1); }
   const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  // Names come from Chrome's files and the command line: no control characters reach your terminal.
+  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (cmd === 'list') {
     if (!r.logins.length) console.log('No saved logins yet. vault add or vault import puts some in.');
-    for (const e of r.logins.sort((a, b) => a.site.localeCompare(b.site))) console.log(`${e.site}  ${e.username}${e.label ? '  [' + e.label + ']' : ''}`);
+    for (const e of r.logins.sort((a, b) => a.site.localeCompare(b.site))) console.log(`${clean(e.site)}  ${clean(e.username)}${e.label ? '  [' + clean(e.label) + ']' : ''}`);
     if (r.logins.length) console.log(`\n${n(r.logins.length, 'login')}. Passwords are never shown.`);
   }
   else if (cmd === 'import') console.log(`Saved ${n(r.imported, 'login')} from ${n(r.sites, 'site')}${r.skipped ? ` (${r.skipped} skipped)` : ''}.`);
-  else if (cmd === 'add') console.log(r.imported === 1 ? `Saved. Agents can now sign in to ${origin} as ${username}.` : 'Not saved: give the site as https://host, and a username.');
-  else if (cmd === 'remove') console.log(r.removed ? `Removed ${username} on ${origin}.` : `No saved login for ${username} on ${origin}.`);
+  else if (cmd === 'add') console.log(r.imported === 1 ? `Saved. Agents can now sign in to ${clean(origin)} as ${clean(username)}.` : 'Not saved: give the site as https://host, and a username.');
+  else if (cmd === 'remove') console.log(r.removed ? `Removed ${clean(username)} on ${clean(origin)}.` : `No saved login for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else console.log(out.trim());
   process.exit(0);

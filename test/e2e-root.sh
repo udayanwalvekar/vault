@@ -1,33 +1,46 @@
 #!/bin/bash
-# The installed product, end to end, on a second test copy of Vault (--instance t: its own account, folders, daemons
-# and command, vault-t). Run by test/e2e.sh after it installed that copy with the real installer:
-#   sudo bash test/e2e-root.sh <work dir made by e2e.sh>
+# End to end, as root: the real installer and the installed product, on a second test copy of Vault (instance t: its
+# own account, folders, daemons and command, vault-t). Run by test/e2e.sh:
+#   sudo /bin/bash test/e2e-root.sh <work dir made by e2e.sh> <repo>
+# The test releases (signed with throwaway keys) are copied into /Library/AgentVault-testrel, a folder only root can
+# write, which is the only place a test copy takes releases from. Root reads the work dir and never writes to it.
 # Checks the walls, a real sign-in on a public practice site, self-updates (newer signed release taken; tampered,
-# other-key and older ones refused; a broken one rolled back; waits while an agent works; off switch), repair, and
-# that uninstall leaves nothing. The real vault (if any) must be untouched. Always uninstalls the test copy at the end.
+# other-key and older ones refused; a broken one rolled back; waits while an agent works; off switch), repair, the
+# installer run again, and that uninstall leaves nothing. The real vault (if any) must be untouched.
 set -uo pipefail
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
+cd /
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 2; }
-W=${1:?work dir}; U=${SUDO_USER:?run with sudo from your account}
+W=$(cd "${1:?work dir}" && pwd -P); REPO=$(cd "${2:?repo}" && pwd -P); U=${SUDO_USER:?run with sudo from your account}
+UHOME=$(dscl . -read "/Users/$U" NFSHomeDirectory | awk '{print $2}')
 APP=/Library/AgentVault-t DATA=/Library/AgentVault-t-data RUN=/Library/AgentVault-t-run STATE=/Library/AgentVault-t-update
 LABEL=club.udayan.agent-vault.t ACCT=_agentvault_t GRP=_agentvaultusers_t
+TR=/Library/AgentVault-testrel SRC=/Library/AgentVault-testrel-src
 SITE=https://the-internet.herokuapp.com TUSER=tomsmith TPASS='SuperSecretPassword!'   # public practice login, printed on that page
 PASSES=0 FAILS=0 OUTS=''
 check() { if [ "$2" = 0 ]; then PASSES=$((PASSES+1)); echo "PASS $1${3:+  $3}"; else FAILS=$((FAILS+1)); echo "FAIL $1${3:+  $3}"; fi; }
 as_user() { sudo -u "$U" "$@"; }
 vt() { local o; o=$(as_user /usr/local/bin/vault-t "$@" 2>&1); OUTS+="$o"$'\n'; printf '%s' "$o"; }
 ver() { cat "$APP/VERSION" 2>/dev/null; }
-serve() { rm -rf "$W/rel/latest/download"; mkdir -p "$W/rel/latest/download"; cp "$1/manifest.json" "$1/manifest.sig" "$W/rel/latest/download/"; rm -f "$STATE/checked"; }
-# Whatever happens, the test copy is removed at the end.
-# Whatever happens, the test copy is removed and the work folder handed back to you. Leftovers of earlier runs go too.
-trap '[ -d "$APP" ] && /bin/bash "$APP/bin/vault-root" uninstall --yes >/dev/null 2>&1; chown -R "$U" "$W"' EXIT
-for d in "$(dirname "$W")"/vault-e2e.*; do [ "$d" != "$W" ] && [ -d "$d" ] && rm -rf "$d"; done
+serve() { rm -rf "$TR/latest/download"; mkdir -p "$TR/latest/download"; cp "$1/manifest.json" "$1/manifest.sig" "$TR/latest/download/"; rm -f "$STATE/checked"; }
+# Whatever happens, the test copy and the test release folders are removed at the end.
+trap '[ -d "$APP" ] && /bin/bash "$APP/bin/vault-root" uninstall --yes >/dev/null 2>&1; rm -rf "$TR" "$SRC"' EXIT
+
+# The test releases, into folders only root can write (copied, never linked).
+rm -rf "$TR" "$SRC"; mkdir -p "$TR" "$SRC"
+cp -R "$W/rel/download" "$TR/"; cp "$W/keys.pub" "$TR/keys.pub"
+cp -R "$W/tampered" "$W/other" "$SRC/"
+chown -R root:wheel "$TR" "$SRC"; chmod -R go-w "$TR" "$SRC"
+serve "$TR/download/v0.0.1"
+
 real_before=''
 if [ -x /Library/AgentVault/bin/vault ]; then
   real_before=$(as_user /Library/AgentVault/bin/vault status 2>/dev/null | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
   real_pid_before=$(launchctl print system/club.udayan.agent-vault 2>/dev/null | awk '/^\tpid = /{print $3}')
 fi
 
+echo "== the real installer, run as you"
+as_user env HOME="$UHOME" VAULT_INSTANCE=t /bin/bash "$REPO/install.sh" </dev/null
 echo "== installed by the real installer"
 check "version 0.0.1 installed" "$([ "$(ver)" = 0.0.1 ]; echo $?)" "$(ver)"
 check "the program is root's and nobody else can change it" "$([ -z "$(find "$APP" ! -user root -print -quit)" ] && [ -z "$(find "$APP" -perm -o+w ! -type l -print -quit)" ]; echo $?)"
@@ -50,25 +63,25 @@ fo=$(vt open url=file:///etc/hosts); check "file:// refused" "$(printf '%s' "$fo
 vt close tab="$tab" >/dev/null; for t in $(vt tabs | grep -o '"tab":[0-9]*' | cut -d: -f2); do vt close tab="$t" >/dev/null; done
 
 echo "== self-update"
-serve "$W/rel/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"
 st=$(vt status); check "every login kept across the update" "$(printf '%s' "$st" | grep -q '"logins":1,'; echo $?)" "$st"
 tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p'); r=$(vt login tab="$tab"); vt close tab="$tab" >/dev/null
 check "signing in still works after the update" "$(printf '%s' "$r" | grep -q '"result":"signed_in"'; echo $?)" "$(printf '%s' "$r" | cut -c1-80)"
-serve "$W/tampered"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+serve "$SRC/tampered"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a tampered release is refused" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not signed'; echo $?)" "$(printf '%s' "$out" | tail -1)"
-serve "$W/other/download/v0.0.4"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+serve "$SRC/other/download/v0.0.4"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a release signed by other keys is refused" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not signed'; echo $?)" "$(printf '%s' "$out" | tail -1)"
-serve "$W/rel/download/v0.0.1"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+serve "$TR/download/v0.0.1"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "an older signed release is not installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(printf '%s' "$out" | tail -1)"
-out=$(/bin/bash "$APP/setup/apply.sh" --release "$W/rel/download/v0.0.1" --instance t 2>&1)
+out=$(/bin/bash "$APP/setup/apply.sh" --release "$TR/download/v0.0.1" --instance t 2>&1)
 check "apply refuses a downgrade outright" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not newer'; echo $?)" "$(printf '%s' "$out" | tail -1)"
-serve "$W/rel/download/v0.0.3"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+serve "$TR/download/v0.0.3"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 st=$(vt status)
 check "a broken release is rolled back, the old one answers" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$st" | grep -q '"version":"0.0.2"'; echo $?)" "$(printf '%s' "$out" | grep -iE 'old version|broken' | tr '\n' ' ' | cut -c1-160)"
 
 echo "== self-update in the background"
-serve "$W/rel/download/v0.0.6"
+serve "$TR/download/v0.0.6"
 tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
 /bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
 check "waits while an agent has a tab open and is active" "$([ "$(ver)" = 0.0.2 ]; echo $?)"
@@ -83,6 +96,10 @@ check "it checks at most once a day" "$([ -n "$(find "$STATE/checked" -mmin -5)"
 out=$(/bin/bash "$APP/bin/vault-root" repair 2>&1); st=$(vt status)
 check "repair puts the same version back and keeps every login" "$(printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":1'; echo $?)" "$st"
 [ "$FAILS" = 0 ] || printf '%s\n' "$out" | tail -8
+
+echo "== the installer, run again"
+out=$(as_user env HOME="$UHOME" VAULT_INSTANCE=t /bin/bash "$REPO/install.sh" </dev/null 2>&1); st=$(vt status)
+check "run again on the newest version: repairs, every login kept" "$(printf '%s' "$out" | grep -q 'repairing' && printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":1'; echo $?)" "$st"
 
 echo "== the password never leaves the vault"
 leaks=0

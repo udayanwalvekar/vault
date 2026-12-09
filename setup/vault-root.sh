@@ -3,7 +3,9 @@
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Root's own home and a neutral folder: nothing from the owner's home (~/.curlrc) may steer what root does.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
+cd /
 umask 022
 fail() { echo "vault: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run through sudo"
@@ -26,11 +28,34 @@ newer() {   # is version $1 above $2?
   [ "$a2" -gt "$b2" ] && return 0; [ "$a2" -lt "$b2" ] && return 1
   [ "$a3" -gt "$b3" ]
 }
-chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
+chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+version_lt() {   # is dotted version $1 below $2?
+  local IFS=.; local -a a=($1) b=($2); local i
+  for i in 0 1 2 3; do
+    [ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 0
+    [ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 1
+  done
+  return 1
+}
+# One update, repair or install at a time. A lock older than an hour was left by one that was cut off (a shutdown).
+take_lock() {
+  mkdir -p "$STATE"; chmod 700 "$STATE"
+  if ! mkdir "$STATE/lock" 2>/dev/null; then
+    [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ] || { echo "Another update or repair is running."; exit 0; }
+    touch "$STATE/lock"
+  fi
+}
+repair() {
+  local R; R=$(mktemp -d /Library/.AgentVault-repair.XXXXXX)
+  cp "$APP/setup/apply.sh" "$R/apply.sh"
+  local rc=0; /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
+  rm -rf "$R"; return $rc
+}
 
 update() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
-  if [ "${1:-}" = --background ]; then
+  local mode=${1:-}
+  if [ "$mode" = --background ]; then
     [ -f "$STATE/updates-off" ] && return 0
     [ -n "$(find "$STATE/checked" -mmin -1200 2>/dev/null)" ] && return 0   # once a day is enough
     # Never in the middle of an agent's work: only with no tab open, or after 30 minutes with no command.
@@ -39,14 +64,15 @@ update() {
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
-  if ! mkdir "$STATE/lock" 2>/dev/null; then
-    [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ] || { echo "Another update is running."; return 0; }
-    touch "$STATE/lock"   # left by an update that was cut off (a shutdown): take it over
-  fi
+  take_lock
   W=$(mktemp -d "$STATE/dl.XXXXXX")
   trap 'rm -rf "$W"; rmdir "$STATE/lock" 2>/dev/null || true' EXIT
-  local proto='=https'; [ -n "$INST" ] && proto='=https,file'   # a test copy reads its releases from a folder
-  get() { curl -fsSL --proto "$proto" --proto-redir '=https' --max-time 600 -A vault-updater -o "$2" "$1"; }
+  local proto='=https'
+  if [ -n "$INST" ]; then   # a test copy reads its releases only from the folder root owns
+    [ "$RELEASES" = file:///Library/AgentVault-testrel ] && [ -z "$(find /Library/AgentVault-testrel \( ! -user root -o -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null)" ] || fail "test releases must be in a root-only folder"
+    proto='=file'
+  fi
+  get() { curl -q -fsSL --proto "$proto" --proto-redir '=https' --max-time 600 -A vault-updater -o "$2" "$1"; }
   if ! get "$RELEASES/latest/download/manifest.json" "$W/manifest.json" || ! get "$RELEASES/latest/download/manifest.sig" "$W/manifest.sig"; then
     log "could not reach $RELEASES"; fail "could not reach $RELEASES"
   fi
@@ -64,10 +90,12 @@ update() {
     # The new release's own apply step runs (it is signed); it checks everything again against the pinned keys.
     mkdir "$W/x"; tar -xzf "$W/vault-$v.tar.gz" -C "$W/x" --no-same-owner setup/apply.sh
     if /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
-  elif [ "$(chrome_version "/Applications/Google Chrome.app")" != "$(chrome_version "$APP/chrome/Google Chrome.app")" ]; then
-    # Chrome updated itself: give the vault's browser the same fixes.
-    cp "$APP/setup/apply.sh" "$W/apply.sh"
-    if /bin/bash "$W/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"}; then log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
+  elif version_lt "$(chrome_version "$APP/chrome/Google Chrome.app")" "$(chrome_version "/Applications/Google Chrome.app")"; then
+    # Chrome updated itself to a newer version: give the vault's browser the same fixes. (Never an older one.)
+    if repair; then log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
+  elif [ "$mode" = --or-repair ]; then
+    echo "Vault $cur is the newest; repairing it."
+    repair
   else
     echo "Vault $cur is the newest."
   fi
@@ -77,7 +105,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   add)
     [ $# -ge 2 ] || fail "usage: vault add https://site.example you@example.com [label]"
-    printf 'Password for %s on %s (not shown): ' "$2" "$1" >/dev/tty
+    printf 'Password for %s on %s (not shown): ' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
     IFS= read -rs secret </dev/tty || secret=''; printf '\n' >/dev/tty
     [ -n "$secret" ] || fail "no password typed; nothing saved"
     printf '%s' "$secret" | admin add "$1" "$2" ${3:+"$3"}; secret=''
@@ -103,11 +131,7 @@ case "$cmd" in
       *) fail "usage: vault updates on|off" ;;
     esac
     ;;
-  repair)
-    W=$(mktemp -d /Library/.AgentVault-repair.XXXXXX); trap 'rm -rf "$W"' EXIT
-    cp "$APP/setup/apply.sh" "$W/apply.sh"
-    /bin/bash "$W/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"}
-    ;;
+  repair) take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair ;;
   uninstall)
     if [ -n "$INST" ] && [ "${1:-}" = --yes ]; then ok=DELETE   # test copies only
     else printf 'This deletes Vault and every password in it. Type DELETE to go on: ' >/dev/tty; IFS= read -r ok </dev/tty || ok=''; fi

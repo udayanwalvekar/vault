@@ -22,7 +22,7 @@
 //   vaultkey release-keygen <dir> [test]           two signing keys made inside this Mac's chip (ML-DSA-65 + P-256),
 //                                                  usable only with Touch ID, on this Mac (test: no prompt);
 //                                                  prints the public keys file
-//   vaultkey release-sign   <dir> <manifest>       prints the signature file (asks for Touch ID once)
+//   vaultkey release-sign   <dir> <manifest> [what]  prints the signature file (asks for Touch ID once, showing what)
 //   vaultkey release-verify <keys> <manifest> <sig> exit 0 only if BOTH signatures check
 import CryptoKit
 import Foundation
@@ -136,7 +136,7 @@ func releaseKeygen(_ dir: String, test: Bool) throws {
 }
 
 @available(macOS 26.0, *)
-func releaseSign(_ dir: String, _ manifestPath: String) throws {
+func releaseSign(_ dir: String, _ manifestPath: String, _ what: String) throws {
     let msg = releaseMessage(try Data(contentsOf: URL(fileURLWithPath: manifestPath)))
     let mlBlob = try Data(contentsOf: url(dir, "mldsa.key")), ecBlob = try Data(contentsOf: url(dir, "p256.key"))
     let ml: SecureEnclave.MLDSA65.PrivateKey; let ec: SecureEnclave.P256.Signing.PrivateKey
@@ -144,9 +144,9 @@ func releaseSign(_ dir: String, _ manifestPath: String) throws {
         ml = try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: mlBlob); ec = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: ecBlob)
     } else {
         // One Touch ID for both keys. Touch ID only: a typed password could come from anything that has seen it.
-        let ctx = LAContext(); ctx.localizedReason = "sign a Vault release"
+        let ctx = LAContext(); ctx.localizedReason = what
         let done = DispatchSemaphore(value: 0); var ok = false; var why = ""
-        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "sign a Vault release") { s, e in ok = s; why = e.map { "\($0)" } ?? ""; done.signal() }
+        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: what) { s, e in ok = s; why = e.map { "\($0)" } ?? ""; done.signal() }
         done.wait()
         guard ok else { die("not signed: \(why)") }
         ml = try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: mlBlob, authenticationContext: ctx)
@@ -177,8 +177,8 @@ case "release-keygen":
     let r = CommandLine.arguments; guard r.count == 3 || (r.count == 4 && r[3] == "test") else { die("usage: vaultkey release-keygen <dir> [test]", 2) }
     do { try releaseKeygen(r[2], test: r.count == 4) } catch { die("failed: \(error)") }; exit(0)
 case "release-sign":
-    let r = CommandLine.arguments; guard r.count == 4 else { die("usage: vaultkey release-sign <dir> <manifest>", 2) }
-    do { try releaseSign(r[2], r[3]) } catch { die("failed: \(error)") }; exit(0)
+    let r = CommandLine.arguments; guard r.count == 4 || r.count == 5 else { die("usage: vaultkey release-sign <dir> <manifest> [what]", 2) }
+    do { try releaseSign(r[2], r[3], r.count == 5 ? r[4] : "sign a Vault release") } catch { die("failed: \(error)") }; exit(0)
 default: break
 }
 guard SecureEnclave.isAvailable else { die("this Mac has no Secure Enclave") }

@@ -9,7 +9,7 @@ const PASS = '<label>Password <input name="password" type="password" autocomplet
 
 export function startSite({ user, pass, ports, record }) {
   const servers = [];
-  const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code' };
+  const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw' };
   for (const port of Object.keys(kinds)) {
     const kind = kinds[port];
     const s = http.createServer((req, res) => {
@@ -53,6 +53,24 @@ export function startSite({ user, pass, ports, record }) {
             : html(page('Sign in', '<p>Wrong password</p>' + form('/', EMAIL + PASS)));
           if (req.method === 'POST' && req.url === '/code') return f.get('code') === '123456' ? home() : html(page('Wrong code', ''));
           return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        if (kind === 'inject') {   // a page on the saved site that shows ?m= as HTML, as a careless site might
+          const m = new URL(req.url, 'http://x').searchParams.get('m') || '';
+          return html(page('Search', '<p>Results for ' + m + '</p>'));
+        }
+        if (kind === 'getform') {   // a sign-in form with no method: the browser sends it as GET, password in the address
+          if (req.url.startsWith('/s?')) return html(page('Welcome', '<p>Signed in.</p>'));
+          return html(page('Sign in', `<form action="/s">${EMAIL}${PASS}<button type="submit">Sign in</button></form>`));
+        }
+        if (kind === 'redraw') {   // "Signing in…", then the same form drawn again with what was typed still in it
+          return html(page('Sign in', `<div id="box"></div><script>
+            const draw = (e, p) => {
+              box.innerHTML = '<form id="f"><label>Email <input name="email" type="email" autocomplete="username"></label><label>Password <input name="password" type="password" autocomplete="current-password"></label><button type="submit">Sign in</button></form><button id="eye" type="button">Show password</button>';
+              const f = document.getElementById('f'); f.email.value = e; f.password.value = p;
+              f.onsubmit = ev => { ev.preventDefault(); const a = f.email.value, b = f.password.value; box.innerHTML = '<p>Signing in…</p>'; setTimeout(() => draw(a, b), 700); };
+              document.getElementById('eye').onclick = () => { const x = document.querySelector('[name=password]'); x.type = x.type === 'password' ? 'text' : 'password'; };
+            };
+            draw('', '');</script>`));
         }
         if (kind === 'frame') return html(page('Framed', `<iframe src="http://127.0.0.1:${ports.plain}/" width="600" height="400"></iframe>`));
         if (kind === 'trap') {

@@ -30,25 +30,31 @@ else
 fi
 
 B=$(mktemp -d "${TMPDIR:-/tmp}/vault-release.XXXXXX")
+# A real release is built from the commit that is on GitHub (git archive), never from loose files in the folder.
+# Tests build from the folder as it is.
+SRC=$B/src; mkdir -p "$SRC"
+if [ -z "$TEST" ]; then COMMIT=$(git rev-parse HEAD); git archive "$COMMIT" | tar -x -C "$SRC"
+else COMMIT=test; cp -R gateway cli setup skill tools LICENSE release-keys.pub "$SRC/"; fi
 mkdir -p "$B/pkg/gateway" "$B/pkg/cli" "$B/pkg/setup" "$B/pkg/skill"
-swiftc -O gateway/vaultkey.swift -o "$B/pkg/gateway/vaultkey"
-cp gateway/*.mjs "$B/pkg/gateway/"; cp cli/*.mjs "$B/pkg/cli/"
-cp setup/apply.sh setup/vault-root.sh "$B/pkg/setup/"; cp skill/SKILL.md "$B/pkg/skill/"
-cp LICENSE "$B/pkg/"
+swiftc -O "$SRC/gateway/vaultkey.swift" -o "$B/pkg/gateway/vaultkey"
+cp "$SRC"/gateway/*.mjs "$B/pkg/gateway/"; cp "$SRC"/cli/*.mjs "$B/pkg/cli/"
+cp "$SRC/setup/apply.sh" "$SRC/setup/vault-root.sh" "$B/pkg/setup/"; cp "$SRC/skill/SKILL.md" "$B/pkg/skill/"
+cp "$SRC/LICENSE" "$B/pkg/"
 if [ -n "$TEST" ]; then   # throwaway keys, made once; the test installer is handed <keydir>.pub
-  [ -f "$KEYDIR/mldsa.key" ] || "$B/pkg/gateway/vaultkey" release-keygen "$KEYDIR" test > "$KEYDIR.pub"
+  mkdir -p "$(dirname "$KEYDIR")"; [ -f "$KEYDIR/mldsa.key" ] || "$B/pkg/gateway/vaultkey" release-keygen "$KEYDIR" test > "$KEYDIR.pub"
   cp "$KEYDIR.pub" "$B/pkg/release-keys.pub"
-else cp release-keys.pub "$B/pkg/release-keys.pub"; fi
+else cp "$SRC/release-keys.pub" "$B/pkg/release-keys.pub"; fi
 # Tests only: a release whose gateway can't start, to prove an update that fails is rolled back.
 [ -n "$TEST" ] && [ -n "$BROKEN" ] && echo "throw new Error('broken on purpose (test release)');" >> "$B/pkg/gateway/server.mjs"
 printf '%s\n' "$V" > "$B/pkg/VERSION"
 T=vault-$V.tar.gz
 COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg" gateway cli setup skill release-keys.pub LICENSE VERSION
 SHA=$(shasum -a 256 "$B/$T" | awk '{print $1}')
-printf '{"name":"vault","version":"%s","tarball":"%s","sha256":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
-  "$V" "$T" "$SHA" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"
-[ -n "$TEST" ] || echo "Touch ID: signing Vault $V"
-"$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" > "$B/manifest.sig"
+printf '{"name":"vault","version":"%s","commit":"%s","tarball":"%s","sha256":"%s","min_chrome":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
+  "$V" "$COMMIT" "$T" "$SHA" "$CHROME_MIN" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"
+WHAT="sign Vault $V, commit ${COMMIT:0:7}, tarball ${SHA:0:12}"
+[ -n "$TEST" ] || echo "Touch ID: $WHAT"
+"$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" "$WHAT" > "$B/manifest.sig"
 "$B/pkg/gateway/vaultkey" release-verify "$B/pkg/release-keys.pub" "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "the signature does not check"
 [ -n "$TEST" ] || "$B/pkg/gateway/vaultkey" release-verify release-keys.pub "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "not signed by the keys in the repo"
 

@@ -31,6 +31,7 @@ For you (each asks for your Mac password or Touch ID):
   vault unlock                 open the vault after someone ran "vault lock"
   vault update                 update now (it also updates itself once a day)
   vault updates on|off         turn self-updates on or off
+  vault repair                 put the installed version back in place (if the vault stops answering)
   vault uninstall              remove Vault and every password in it`;
 
 const [cmd, ...rest] = process.argv.slice(2);

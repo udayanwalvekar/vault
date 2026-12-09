@@ -12,7 +12,10 @@ const want = {
   'https://ads.tiktok.com': 'ads',
   'https://www.amazon.in': 'shop', 'https://www.airbnb.com': 'shop', 'https://www.swiggy.com': 'shop',
   'https://www.indeed.com': 'private', 'https://canvas.stanford.edu': 'private',
-  'http://old.example.com': 'http',
+  'http://old.example.com': 'http', 'http://localhost:3000': 'http', 'https://localhost': 'admin',
+  'https://outlook.office365.com': 'reset', 'https://webmail.example.net': 'reset', 'https://mail.zoho.in': 'reset', 'https://login.yahoo.co.jp': 'reset',
+  'https://www.icicidirect.com': 'money', 'https://www.hsbc.co.in': 'money', 'https://www.binance.us': 'money',
+  'https://gitlab.example.com': 'admin', 'https://jenkins.corp.example': 'admin', 'https://www.ovh.com': 'reset', 'https://app.supabase.co': 'reset',
   'https://www.notion.so': 'everyday', 'https://www.figma.com': 'everyday', 'https://www.nytimes.com': 'everyday', 'https://www.wikipedia.org': 'everyday',
 };
 let bad = 0;

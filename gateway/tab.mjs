@@ -1,5 +1,9 @@
 // One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
 // click, type, press a key. There is deliberately no way to run code in a page.
+
+// Every password the vault has typed since the gateway started. Held in this process's memory only, so the gateway can
+// take it out of anything it is about to tell an agent (a page that echoes it, an address that carries it).
+export const TYPED = new Set();
 export class Tab {
   constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;

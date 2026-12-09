@@ -1,6 +1,7 @@
 // Signing in. The gateway finds the sign-in boxes, checks the page's real address against the saved login,
 // types the password itself, presses sign in, and tells the agent only what happened.
 // Checks inside the page run in a private "isolated world": the page's own scripts can't see or change them.
+import { TYPED } from './tab.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -57,6 +58,27 @@ const SCRUB = `function (s) { let n = 0; for (const el of this.ownerDocument.que
   if (el.value && el.value.includes(s)) { const p = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, el.value.split(s).join('')); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } return n; }`;
 
+// Where pressing Enter sends the form: its action, and its default button's formaction if it has one. Both must be
+// the saved site, or a page that shows injected HTML could post the password somewhere else (review, 9 Dec).
+const FORM_TARGETS = `function () { const f = this.form; if (!f) return [];
+  const b = [...f.elements].find(e => (e.type === 'submit' || e.type === 'image') && !e.disabled);
+  return [f.action].concat(b && b.hasAttribute('formaction') ? [b.formAction] : []); }`;
+// Every box in a document that still holds the secret is emptied (a form re-drawn by the page keeps its values).
+const SCRUB_DOC = `function (s) { let n = 0; for (const el of this.querySelectorAll('input, textarea')) {
+  if (el.value && el.value.includes(s)) { const p = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(p, 'value').set.call(el, el.value.split(s).join('')); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } return n; }`;
+async function scrubAll(tab, secret) {
+  let tree; try { ({ frameTree: tree } = await tab.send('Page.getFrameTree')); } catch { return; }
+  const ids = []; const walk = t => { ids.push(t.frame.id); (t.childFrames || []).forEach(walk); }; walk(tree);
+  for (const frameId of ids) {
+    try {
+      const { executionContextId } = await tab.send('Page.createIsolatedWorld', { frameId, worldName: 'agent-vault' });
+      const { result } = await tab.send('Runtime.evaluate', { expression: 'document', contextId: executionContextId });
+      await tab.send('Runtime.callFunctionOn', { objectId: result.objectId, functionDeclaration: SCRUB_DOC, arguments: [{ value: secret }], returnByValue: true });
+    } catch {}
+  }
+}
+
 async function typeSecretInto(tab, field, secret, isPassword) {
   if (!(await inPage(tab, field, FOCUS, isPassword))) return 'focus_moved';
   await tab.send('Input.insertText', { text: secret });
@@ -94,11 +116,14 @@ async function waitFor(tab, test, ms) {
 async function onPage(tab, field) { try { return await inPage(tab, field, 'function () { return this.isConnected; }') === true; } catch { return false; } }
 
 export async function login(tab, store, opts = {}) {
-  let pw = null;
-  try { return await signIn(tab, store, opts, f => { pw = f; }); }
+  let pw = null, secret = null;
+  try { return await signIn(tab, store, opts, (f, s) => { pw = f; secret = s; }); }
   finally {
-    // Whatever happened, a password box the vault filled never outlives the sign-in with its value in it.
+    // Whatever happened, a password box the vault filled never outlives the sign-in with its value in it, and no other
+    // box on the page keeps the password either.
     if (pw && await onPage(tab, pw)) { try { await inPage(tab, pw, CLEAR); } catch {} }
+    if (secret) await scrubAll(tab, secret);
+    secret = null;
   }
 }
 
@@ -137,9 +162,14 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
     }
   }
 
-  track(pw);
+  const targets = await inPage(tab, pw, FORM_TARGETS).catch(() => null);
+  if (!Array.isArray(targets) || targets.some(u => originOf(u) !== origin))
+    return { result: 'refused', why: 'this form would send the password to another site', origin };
+
   const before = await tab.url();
   let secret = await store.secret(origin, entry.username);
+  TYPED.add(secret);   // so no reply to an agent can ever carry it (see server.mjs)
+  track(pw, secret);
   const r = await typeSecretInto(tab, pw, secret, true);
   if (r !== 'ok') { secret = null; return { result: 'refused', why: 'the cursor jumped away from the password box; nothing was left on the page', origin }; }
   secret = null;
@@ -147,22 +177,18 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
   await pressEnter(tab);
 
-  // Signed in = the filled box is gone from the page, or the page moved on and shows no password box.
-  // A box that is only shrunk or hidden does not count.
+  // Signed in = the filled box is gone from the page, or the page moved on, and no password box shows for a second
+  // and a half in a row. A box that is only shrunk or hidden does not count, and a form the page takes away and
+  // draws again (a wrong password, "Signing in…" then the same form) is not a sign-in.
   const end = Date.now() + 12000;
+  let calm = 0;
   while (Date.now() < end) {
     await sleep(300);
-    if (!(await onPage(tab, pw))) {
-      // The box left the page. A fresh sign-in form (a wrong password, a reload) is not a sign-in: keep waiting.
-      let f; try { f = await findFields(tab); } catch { continue; }
-      if (!f.some(x => isPwBox(x) && x.frameId === mainFrame)) return { result: 'signed_in', origin, account: entry.username, url: await tab.url().catch(() => '') };
-      continue;
-    }
-    let now; try { now = await tab.url(); } catch { continue; }
-    if (now !== before) {
-      let f; try { f = await findFields(tab); } catch { continue; }
-      if (!f.some(isPwBox)) return { result: 'signed_in', origin, account: entry.username, url: now };
-    }
+    const gone = !(await onPage(tab, pw));
+    let now, f; try { now = await tab.url(); f = await findFields(tab); } catch { calm = 0; continue; }   // mid-navigation
+    const pwShown = gone ? f.some(x => isPwBox(x) && x.frameId === mainFrame) : f.some(isPwBox);
+    if ((gone || now !== before) && !pwShown) { if (++calm >= 5) return { result: 'signed_in', origin, account: entry.username, url: now }; }
+    else calm = 0;
   }
   return { result: 'not_signed_in', why: 'the password box is still there: wrong password, a code, or a bot check', origin };
 }
