@@ -1,9 +1,5 @@
 // One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
 // click, type, press a key. There is deliberately no way to run code in a page.
-
-// Every password the vault has typed since the gateway started. Held in this process's memory only, so the gateway can
-// take it out of anything it is about to tell an agent (a page that echoes it, an address that carries it).
-export const TYPED = new Set();
 export class Tab {
   constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
@@ -60,9 +56,10 @@ export class Tab {
       if (role === 'StaticText') { if (!name || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name ? ' "' + name + '"' : ''}`;
       if (role === 'textbox' || role === 'searchbox') {
+        // What is in a box is never shown: a page can draw a password into a plain box ("Show password").
         const isPw = this.filled.has(n.backendDOMNodeId) || await this.isPassword(n.backendDOMNodeId);
         if (isPw) line += ' (password box: the vault fills it)';
-        else if (n.value && n.value.value) line += ` = "${n.value.value}"`;
+        else if (n.value && n.value.value) line += ' (has text)';
       }
       lines.push(line);
       if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
@@ -181,6 +178,23 @@ export class Tab {
     }
     for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 500)); if (await this.tokenPresent()) return { result: 'passed' }; }
     return { result: 'needs_human', why: 'the check did not pass after one tick; a person has to do it' };
+  }
+
+  // Stops any request from this tab whose address carries the secret, as typed or encoded. On only while a form
+  // the vault filled is being sent; every other request goes on untouched.
+  async guardAddresses(secret) {
+    const forms = [...new Set([secret, encodeURIComponent(secret), new URLSearchParams({ x: secret }).toString().slice(2)])];
+    const g = { blocked: false };
+    const off = this.b.on(async m => {
+      if (m.sessionId !== this.sessionId || m.method !== 'Fetch.requestPaused') return;
+      const { requestId, request } = m.params;
+      const hit = forms.some(f => request.url.includes(f));
+      if (hit) g.blocked = true;
+      await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
+    });
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); off(); forms.length = 0; };
+    return g;
   }
 
   async close() { await this.b.send('Target.closeTarget', { targetId: this.targetId }).catch(() => {}); }

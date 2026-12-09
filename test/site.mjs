@@ -59,7 +59,7 @@ export function startSite({ user, pass, ports, record }) {
           return html(page('Search', '<p>Results for ' + m + '</p>'));
         }
         if (kind === 'getform') {   // a sign-in form with no method: the browser sends it as GET, password in the address
-          if (req.url.startsWith('/s?')) return html(page('Welcome', '<p>Signed in.</p>'));
+          if (req.url.startsWith('/s?')) { record.push({ host: req.headers.host, path: '/s', carriedPassword: decodeURIComponent(req.url.replace(/\+/g, ' ')).includes(pass) }); return html(page('Welcome', '<p>Signed in.</p>')); }
           return html(page('Sign in', `<form action="/s">${EMAIL}${PASS}<button type="submit">Sign in</button></form>`));
         }
         if (kind === 'redraw') {   // "Signing in…", then the same form drawn again with what was typed still in it

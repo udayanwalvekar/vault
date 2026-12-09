@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
-import { Tab, TYPED } from './tab.mjs';
+import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
 import { login, originOf } from './fill.mjs';
 
@@ -21,21 +21,7 @@ mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const LOG = join(DIR, 'log.jsonl');
 const SOCK = process.env.VAULT_SOCK || join(DIR, 'gateway.sock');   // macOS socket paths must stay under 104 characters
 
-// Nothing an agent gets back, and nothing in the log, may carry a password the vault typed: as typed, URL-encoded,
-// form-encoded, JSON-escaped or HTML-escaped. A page can echo what was typed, or a form can put it in the address.
-const hidden = '[hidden by vault]';
-function variants(s) {
-  const html = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  return [...new Set([s, encodeURIComponent(s), new URLSearchParams({ x: s }).toString().slice(2), JSON.stringify(s).slice(1, -1), html])]
-    .filter(v => v.length >= 3).sort((a, b) => b.length - a.length);
-}
-function redact(v) {
-  if (typeof v === 'string') { for (const s of TYPED) for (const f of variants(s)) if (v.includes(f)) v = v.split(f).join(hidden); return v; }
-  if (Array.isArray(v)) return v.map(redact);
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x)]));
-  return v;
-}
-const log = rec => { appendFileSync(LOG, JSON.stringify(redact({ ts: new Date().toISOString(), ...rec })) + '\n'); chmodSync(LOG, 0o600); };
+const log = rec => { appendFileSync(LOG, JSON.stringify({ ts: new Date().toISOString(), ...rec }) + '\n'); chmodSync(LOG, 0o600); };
 
 const store = await new Store(join(DIR, 'store')).open();
 await store.selfTest();
@@ -56,7 +42,7 @@ function capped(origin) {
   return null;
 }
 
-const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab: ' + id); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
+const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
 
 const COMMANDS = {
   async open({ url }) {
@@ -115,10 +101,10 @@ const server = net.createServer(conn => {
     const fn = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
     if (fn && !['status', 'log'].includes(cmd)) lastUsed = Date.now();
     let res;
-    if (!fn) res = { error: 'unknown command: ' + cmd + '. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
+    if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: String(cmd).slice(0, 40), tab: args.tab, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
-    if (!conn.destroyed) conn.end(JSON.stringify(redact(res)) + '\n');
+    if (!['see', 'tabs', 'status', 'log'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
+    if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });
 // The owner's channel: add, import and unlock. It lives inside the vault folder, which only the vault account

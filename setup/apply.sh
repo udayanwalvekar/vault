@@ -236,7 +236,8 @@ mkfolder() {   # path owner group mode
   [ -d "$1" ] && [ ! -L "$1" ] || return 1
   chown "$2:$3" "$1" && chmod "$4" "$1"
 }
-{ mkfolder "$DATA" "$ACCT" "$ACCT" 700 && mkfolder "$DATA/home" "$ACCT" "$ACCT" 700 &&
+# $DATA/home sits inside a folder the vault account owns, so once it exists root leaves it alone (no link games).
+{ mkfolder "$DATA" "$ACCT" "$ACCT" 700 && { [ -e "$DATA/home" ] || mkfolder "$DATA/home" "$ACCT" "$ACCT" 700; } &&
   mkfolder "$RUN" "$ACCT" "$USERS_GROUP" 750 && mkfolder "$STATE" root wheel 700; } || rollback
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

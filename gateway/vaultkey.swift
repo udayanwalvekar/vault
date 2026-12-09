@@ -22,7 +22,8 @@
 //   vaultkey release-keygen <dir> [test]           two signing keys made inside this Mac's chip (ML-DSA-65 + P-256),
 //                                                  usable only with Touch ID, on this Mac (test: no prompt);
 //                                                  prints the public keys file
-//   vaultkey release-sign   <dir> <manifest> [what]  prints the signature file (asks for Touch ID once, showing what)
+//   vaultkey release-sign   <dir> <manifest>       prints the signature file (one Touch ID; the prompt names the
+//                                                  version, commit and tarball, read from the manifest it signs)
 //   vaultkey release-verify <keys> <manifest> <sig> exit 0 only if BOTH signatures check
 import CryptoKit
 import Foundation
@@ -136,8 +137,13 @@ func releaseKeygen(_ dir: String, test: Bool) throws {
 }
 
 @available(macOS 26.0, *)
-func releaseSign(_ dir: String, _ manifestPath: String, _ what: String) throws {
-    let msg = releaseMessage(try Data(contentsOf: URL(fileURLWithPath: manifestPath)))
+func releaseSign(_ dir: String, _ manifestPath: String) throws {
+    let manifest = try Data(contentsOf: URL(fileURLWithPath: manifestPath))
+    let msg = releaseMessage(manifest)
+    // The Touch ID prompt says what is being signed, read from the very bytes that get signed.
+    let m = (try? JSONSerialization.jsonObject(with: manifest)) as? [String: Any] ?? [:]
+    let field = { (k: String) in (m[k] as? String) ?? "?" }
+    let what = "sign Vault \(field("version")), commit \(field("commit").prefix(7)), tarball \(field("sha256").prefix(12))"
     let mlBlob = try Data(contentsOf: url(dir, "mldsa.key")), ecBlob = try Data(contentsOf: url(dir, "p256.key"))
     let ml: SecureEnclave.MLDSA65.PrivateKey; let ec: SecureEnclave.P256.Signing.PrivateKey
     if FileManager.default.fileExists(atPath: url(dir, "test").path) {
@@ -177,8 +183,8 @@ case "release-keygen":
     let r = CommandLine.arguments; guard r.count == 3 || (r.count == 4 && r[3] == "test") else { die("usage: vaultkey release-keygen <dir> [test]", 2) }
     do { try releaseKeygen(r[2], test: r.count == 4) } catch { die("failed: \(error)") }; exit(0)
 case "release-sign":
-    let r = CommandLine.arguments; guard r.count == 4 || r.count == 5 else { die("usage: vaultkey release-sign <dir> <manifest> [what]", 2) }
-    do { try releaseSign(r[2], r[3], r.count == 5 ? r[4] : "sign a Vault release") } catch { die("failed: \(error)") }; exit(0)
+    let r = CommandLine.arguments; guard r.count == 4 else { die("usage: vaultkey release-sign <dir> <manifest>", 2) }
+    do { try releaseSign(r[2], r[3]) } catch { die("failed: \(error)") }; exit(0)
 default: break
 }
 guard SecureEnclave.isAvailable else { die("this Mac has no Secure Enclave") }

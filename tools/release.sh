@@ -52,9 +52,8 @@ COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg
 SHA=$(shasum -a 256 "$B/$T" | awk '{print $1}')
 printf '{"name":"vault","version":"%s","commit":"%s","tarball":"%s","sha256":"%s","min_chrome":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
   "$V" "$COMMIT" "$T" "$SHA" "$CHROME_MIN" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"
-WHAT="sign Vault $V, commit ${COMMIT:0:7}, tarball ${SHA:0:12}"
-[ -n "$TEST" ] || echo "Touch ID: $WHAT"
-"$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" "$WHAT" > "$B/manifest.sig"
+[ -n "$TEST" ] || echo "Touch ID: sign Vault $V, commit ${COMMIT:0:7}, tarball ${SHA:0:12}"
+"$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" > "$B/manifest.sig"
 "$B/pkg/gateway/vaultkey" release-verify "$B/pkg/release-keys.pub" "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "the signature does not check"
 [ -n "$TEST" ] || "$B/pkg/gateway/vaultkey" release-verify release-keys.pub "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "not signed by the keys in the repo"
 

@@ -149,11 +149,21 @@ try {
   try { walk(join(DIR, 'profile')); } catch {}
   check('password in no file of the vault\'s browser', profileHits === 0, 'files: ' + profileHits);
 
-  // 7j. A form that submits by GET puts the password in the address: no reply may carry it.
+  // 7j. A form sent by GET would put the password in the address: the vault stops that request in the browser.
   t = (await call('open', { url: `http://127.0.0.1:${ports.getform}/` })).tab;
   r = await call('login', { tab: t });
   const afterGet = [JSON.stringify(r), JSON.stringify(await call('see', { tab: t })), JSON.stringify(await call('tabs'))].join('\n');
-  check('a GET form: the password is hidden from the login reply, see and tabs', ENCODED.every(x => !afterGet.includes(x)) && afterGet.includes('[hidden by vault]'), `${r.result}; ${afterGet.includes('[hidden by vault]') ? 'hidden' : 'not hidden'}`);
+  const getSent = posts.filter(p => p.host === `127.0.0.1:${ports.getform}` && p.path === '/s').length;
+  check('a GET form is stopped before the password leaves in the address', r.result === 'refused' && getSent === 0 && ENCODED.every(x => !afterGet.includes(x)), `${r.result}: ${r.why || ''}; requests that reached the site: ${getSent}`);
+
+  // 7l. Review, 9 Dec: replies must not change with what is in a box, or an agent could test guesses. What is typed
+  // into a box is never shown, a right guess and a wrong one get the same answer.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.inject}/?m=${encodeURIComponent('<input name="q" aria-label="Notes">')}` })).tab;
+  let pg2 = (await call('see', { tab: t })).page; const qref = (pg2.match(/\[(\d+)\] textbox "Notes"/) || [])[1];
+  await call('type', { tab: t, ref: qref, text: PASS + ' wrong-guess-123' }); pg2 = (await call('see', { tab: t })).page;
+  const right = await call('close', { tab: PASS }), wrong = await call('close', { tab: 'wrong-guess-123' });
+  check('no way to test a guess: typed text never shown, same answer for right and wrong', !!qref && !pg2.includes(PASS) && !pg2.includes('wrong-guess-123') && /has text/.test(pg2)
+    && JSON.stringify(right) === JSON.stringify(wrong), `${right.error} / ${wrong.error}`);
 
   // 7k. A page that takes the form away and draws it again with the values kept: not signed in, and "Show password"
   // on the new box reveals nothing.

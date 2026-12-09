@@ -41,7 +41,10 @@ version_lt() {   # is dotted version $1 below $2?
 take_lock() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   if ! mkdir "$STATE/lock" 2>/dev/null; then
-    [ -n "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ] || { echo "Another update or repair is running."; exit 0; }
+    if [ -z "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+      echo "Another update or repair is running; try again in a few minutes."
+      [ "${1:-}" = --background ] && exit 0 || exit 1
+    fi
     touch "$STATE/lock"
   fi
 }
@@ -64,7 +67,7 @@ update() {
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
-  take_lock
+  take_lock "$mode"
   W=$(mktemp -d "$STATE/dl.XXXXXX")
   trap 'rm -rf "$W"; rmdir "$STATE/lock" 2>/dev/null || true' EXIT
   local proto='=https'

@@ -1,9 +1,11 @@
 #!/bin/bash
 # Vault installer. Paste into Terminal:
 #   curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
-# It asks for your Mac password (or Touch ID) once, then downloads the newest signed release as administrator, checks
-# its two signatures against the keys below, and sets up the walled-off vault account. Run it again any time: it
-# updates, or repairs what is there. Remove with: vault uninstall
+# It asks for your Mac password (or Touch ID) once, then downloads the newest release as administrator and sets up
+# the walled-off vault account. Run it again any time: it updates, or repairs what is there. Remove with: vault uninstall
+# Like any installer, a first install trusts GitHub: its signature check runs with the program it downloaded, so it
+# proves the download is whole and matches the keys below, not who made it. From then on the installed copy checks
+# every update against the keys below, which only the maker's Touch ID can sign with.
 #
 # Needs: a Mac with Apple silicon on macOS 26 or newer, and Google Chrome in /Applications.
 # Everything that runs as administrator is in this file and handed to sudo whole, so nothing in a folder another
@@ -75,7 +77,7 @@ get "$RELEASES/download/v$V/vault-$V.tar.gz" "$D/vault-$V.tar.gz" || fail "Could
 printf '%s\n' "$KEYS" > "$D/keys.pub"
 mkdir "$D/x"; tar -xzf "$D/vault-$V.tar.gz" -C "$D/x" --no-same-owner setup/apply.sh gateway/vaultkey
 "$D/x/gateway/vaultkey" release-verify "$D/keys.pub" "$D/manifest.json" "$D/manifest.sig" >/dev/null || fail "Vault $V is not signed by its maker's keys. Nothing was installed."
-echo "  Vault $V downloaded, and its signatures check."
+echo "  Vault $V downloaded."
 /bin/bash "$D/x/setup/apply.sh" --release "$D" --keys "$D/keys.pub" ${INST:+--instance "$INST"}
 ROOT
 /usr/bin/sudo /bin/bash -c "$ROOT" vault-setup "$INST" "$KEYS" </dev/null || stop "Setup stopped. Its last line above says why."
