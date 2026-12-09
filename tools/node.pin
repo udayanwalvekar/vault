@@ -1,0 +1,4 @@
+# The Node.js build every install runs on: the official Apple silicon build from nodejs.org (Active LTS),
+# checked by this checksum (from nodejs.org's SHASUMS256.txt) and by the Node.js signature at install.
+NODE_VERSION=v26.15.0
+NODE_SHA256=6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406

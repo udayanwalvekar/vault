@@ -1,0 +1,65 @@
+#!/bin/bash
+# Builds a Vault release, signs it, checks the signature, and publishes it.
+#   tools/release.sh 0.1.0 --notes "what changed"     the real thing: signed with the maker's key (one Touch ID),
+#                                                     uploaded to GitHub Releases from a clean, pushed main
+#   tools/release.sh 0.0.1 --test <keydir> --out <dir> a test release, signed with throwaway keys, written to <dir>
+#                                                     laid out like GitHub (<dir>/latest/download, <dir>/download/v…)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { echo "release: $*" >&2; exit 1; }
+V=${1:-}; [ $# -gt 0 ] && shift
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: tools/release.sh <x.y.z> [--notes text | --test <keydir> --out <dir>]"
+KEYDIR="$HOME/.config/vault-release" OUT='' TEST='' NOTES='' BROKEN=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --test) TEST=1; KEYDIR=$2; shift 2 ;;
+    --out) OUT=$2; shift 2 ;;
+    --notes) NOTES=$2; shift 2 ;;
+    --broken) BROKEN=1; shift ;;
+    *) fail "unknown option $1" ;;
+  esac
+done
+. tools/node.pin
+if [ -z "$TEST" ]; then
+  [ -z "$(git status --porcelain)" ] || fail "commit everything first"
+  [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || fail "release from main"
+  git fetch -q origin main && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || fail "main is not the same as GitHub's"
+  [ -n "$NOTES" ] || fail "give --notes"
+else
+  [ -n "$OUT" ] || fail "--test needs --out"
+fi
+
+B=$(mktemp -d "${TMPDIR:-/tmp}/vault-release.XXXXXX")
+mkdir -p "$B/pkg/gateway" "$B/pkg/cli" "$B/pkg/setup" "$B/pkg/skill"
+swiftc -O gateway/vaultkey.swift -o "$B/pkg/gateway/vaultkey"
+cp gateway/*.mjs "$B/pkg/gateway/"; cp cli/*.mjs "$B/pkg/cli/"
+cp setup/apply.sh setup/vault-root.sh "$B/pkg/setup/"; cp skill/SKILL.md "$B/pkg/skill/"
+cp LICENSE "$B/pkg/"
+if [ -n "$TEST" ]; then   # throwaway keys, made once; the test installer is handed <keydir>.pub
+  [ -f "$KEYDIR/mldsa.key" ] || "$B/pkg/gateway/vaultkey" release-keygen "$KEYDIR" test > "$KEYDIR.pub"
+  cp "$KEYDIR.pub" "$B/pkg/release-keys.pub"
+else cp release-keys.pub "$B/pkg/release-keys.pub"; fi
+# Tests only: a release whose gateway can't start, to prove an update that fails is rolled back.
+[ -n "$TEST" ] && [ -n "$BROKEN" ] && echo "throw new Error('broken on purpose (test release)');" >> "$B/pkg/gateway/server.mjs"
+printf '%s\n' "$V" > "$B/pkg/VERSION"
+T=vault-$V.tar.gz
+COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg" gateway cli setup skill release-keys.pub LICENSE VERSION
+SHA=$(shasum -a 256 "$B/$T" | awk '{print $1}')
+printf '{"name":"vault","version":"%s","tarball":"%s","sha256":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
+  "$V" "$T" "$SHA" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"
+[ -n "$TEST" ] || echo "Touch ID: signing Vault $V"
+"$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" > "$B/manifest.sig"
+"$B/pkg/gateway/vaultkey" release-verify "$B/pkg/release-keys.pub" "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "the signature does not check"
+[ -n "$TEST" ] || "$B/pkg/gateway/vaultkey" release-verify release-keys.pub "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "not signed by the keys in the repo"
+
+if [ -n "$TEST" ]; then
+  mkdir -p "$OUT/latest/download" "$OUT/download/v$V"
+  cp "$B/$T" "$B/manifest.json" "$B/manifest.sig" "$OUT/download/v$V/"
+  cp "$B/manifest.json" "$B/manifest.sig" "$OUT/latest/download/"
+  echo "test release $V in $OUT"
+else
+  GH_TOKEN=$(gh auth token --user udayanwalvekar) gh release create "v$V" "$B/$T" "$B/manifest.json" "$B/manifest.sig" \
+    --repo udayanwalvekar/vault --title "Vault $V" --notes "$NOTES" --target main
+  echo "released $V"
+fi
+rm -rf "$B"

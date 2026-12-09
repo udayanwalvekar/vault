@@ -1,0 +1,168 @@
+// Signing in. The gateway finds the sign-in boxes, checks the page's real address against the saved login,
+// types the password itself, presses sign in, and tells the agent only what happened.
+// Checks inside the page run in a private "isolated world": the page's own scripts can't see or change them.
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
+
+function okScheme(origin, allowHttpLocal) {
+  if (!origin) return false;
+  if (origin.startsWith('https://')) return true;
+  return allowHttpLocal && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
+}
+
+// Every visible input on the page, including same-site frames, with the address of the document it sits in.
+export async function findFields(tab) {
+  const mainFrame = await tab.mainFrameId();
+  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true });
+  const inputs = []; let order = 0;
+  const walk = (node, frameId, docUrl) => {
+    if (node.nodeName === '#document' && node.documentURL) docUrl = node.documentURL;
+    if (node.nodeName === 'INPUT') {
+      const a = {}; const l = node.attributes || [];
+      for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
+      inputs.push({ id: node.backendNodeId, frameId, docUrl, type: (a.type || 'text').toLowerCase(), attrs: a, order: order++ });
+    }
+    for (const c of node.children || []) walk(c, frameId, docUrl);
+    for (const c of node.shadowRoots || []) walk(c, frameId, docUrl);
+    if (node.contentDocument) walk(node.contentDocument, node.frameId || frameId, node.contentDocument.documentURL);
+  };
+  walk(root, mainFrame, root.documentURL);
+  const out = [];
+  for (const i of inputs) {
+    if (i.type === 'hidden') continue;
+    try { const { model } = await tab.send('DOM.getBoxModel', { backendNodeId: i.id }); if (model.width > 0 && model.height > 0) out.push(i); } catch {}
+  }
+  return out;
+}
+
+const isUserBox = f => ['text', 'email', 'tel'].includes(f.type) || /username|email/.test(f.attrs.autocomplete || '');
+const isPwBox = f => f.type === 'password';
+
+async function inPage(tab, field, fn, arg) {
+  const { executionContextId } = await tab.send('Page.createIsolatedWorld', { frameId: field.frameId, worldName: 'agent-vault' });
+  const { object } = await tab.send('DOM.resolveNode', { backendNodeId: field.id, executionContextId });
+  const r = await tab.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: arg === undefined ? [] : [{ value: arg }], returnByValue: true });
+  return r.result.value;
+}
+
+const FOCUS = `function (wantPw) { this.focus(); if (this.select) this.select();
+  return document.activeElement === this && (!wantPw || this.type === 'password'); }`;
+const LEN = `function () { return document.activeElement === this ? this.value.length : -1; }`;
+const CLEAR = `function () { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  set.call(this, ''); this.dispatchEvent(new Event('input', { bubbles: true })); return true; }`;
+// After a failed check: remove the secret from any box in this frame it may have landed in.
+const SCRUB = `function (s) { let n = 0; for (const el of this.ownerDocument.querySelectorAll('input, textarea')) {
+  if (el.value && el.value.includes(s)) { const p = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(p, 'value').set.call(el, el.value.split(s).join('')); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } return n; }`;
+
+async function typeSecretInto(tab, field, secret, isPassword) {
+  if (!(await inPage(tab, field, FOCUS, isPassword))) return 'focus_moved';
+  await tab.send('Input.insertText', { text: secret });
+  const len = await inPage(tab, field, LEN);
+  if (len !== secret.length) { await inPage(tab, field, SCRUB, secret); return 'focus_moved'; }
+  return 'ok';
+}
+
+// Before submitting: if the page has a "verify you are human" check, give it time to pass by itself (most do,
+// invisibly), then tick the box once. Returns false if it still hasn't passed: a person has to do it.
+async function checkPassed(tab) {
+  let frames = []; try { frames = await tab.challengeFrames(); } catch {}
+  if (!frames.length) return true;
+  for (let i = 0; i < 16; i++) { if (await tab.tokenPresent()) return true; await sleep(500); }
+  const r = await tab.tick();
+  return r.result === 'passed';
+}
+
+async function pressEnter(tab) {
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+}
+
+async function waitFor(tab, test, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(300);
+    let f; try { f = await findFields(tab); } catch { continue; }   // mid-navigation
+    const r = test(f); if (r) return r;
+  }
+  return null;
+}
+
+// Still on the page? A removed box can linger in memory, detached, so ask the page itself.
+async function onPage(tab, field) { try { return await inPage(tab, field, 'function () { return this.isConnected; }') === true; } catch { return false; } }
+
+export async function login(tab, store, opts = {}) {
+  let pw = null;
+  try { return await signIn(tab, store, opts, f => { pw = f; }); }
+  finally {
+    // Whatever happened, a password box the vault filled never outlives the sign-in with its value in it.
+    if (pw && await onPage(tab, pw)) { try { await inPage(tab, pw, CLEAR); } catch {} }
+  }
+}
+
+async function signIn(tab, store, { account, allowHttpLocal = false } = {}, track) {
+  const mainFrame = await tab.mainFrameId();
+  const pageOrigin = originOf(await tab.url());
+  // Only boxes in the page itself, never in a frame: a page could frame the real sign-in page and steal the cursor.
+  let fields = (await findFields(tab)).filter(f => f.frameId === mainFrame);
+  let pw = fields.find(isPwBox);
+  const anchor = pw || fields.find(isUserBox);
+  if (!anchor) return { result: 'not_found', why: 'no sign-in boxes on this page' };
+  const origin = originOf(anchor.docUrl);
+  if (origin !== pageOrigin) return { result: 'refused', why: 'sign-in boxes belong to a different site than the page', origin };
+  if (!okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'not a secure (https) page', origin };
+
+  const entries = store.find(origin, account);
+  if (!entries.length) return { result: 'no_login', origin, why: 'no saved login for this exact site' };
+  if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
+  const entry = entries[0];
+
+  // Two-step sign-in: the name first, then the password on the next screen.
+  if (!pw) {
+    const r = await typeSecretInto(tab, anchor, entry.username, false);
+    if (r !== 'ok') return { result: 'refused', why: 'the cursor jumped to another box', origin };
+    if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
+    await pressEnter(tab);
+    pw = await waitFor(tab, f => f.find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin), 10000);
+    if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name', origin };
+    if (originOf(await tab.url()) !== origin) return { result: 'refused', why: 'the page moved to a different site', origin };
+  } else {
+    if (originOf(pw.docUrl) !== origin) return { result: 'refused', why: 'password box is on a different site', origin };
+    const user = fields.filter(f => isUserBox(f) && f.frameId === pw.frameId && f.order < pw.order).pop();
+    if (user) {
+      const r = await typeSecretInto(tab, user, entry.username, false);
+      if (r !== 'ok') return { result: 'refused', why: 'the cursor jumped to another box', origin };
+    }
+  }
+
+  track(pw);
+  const before = await tab.url();
+  let secret = await store.secret(origin, entry.username);
+  const r = await typeSecretInto(tab, pw, secret, true);
+  if (r !== 'ok') { secret = null; return { result: 'refused', why: 'the cursor jumped away from the password box; nothing was left on the page', origin }; }
+  secret = null;
+  tab.filled.add(pw.id);
+  if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
+  await pressEnter(tab);
+
+  // Signed in = the filled box is gone from the page, or the page moved on and shows no password box.
+  // A box that is only shrunk or hidden does not count.
+  const end = Date.now() + 12000;
+  while (Date.now() < end) {
+    await sleep(300);
+    if (!(await onPage(tab, pw))) {
+      // The box left the page. A fresh sign-in form (a wrong password, a reload) is not a sign-in: keep waiting.
+      let f; try { f = await findFields(tab); } catch { continue; }
+      if (!f.some(x => isPwBox(x) && x.frameId === mainFrame)) return { result: 'signed_in', origin, account: entry.username, url: await tab.url().catch(() => '') };
+      continue;
+    }
+    let now; try { now = await tab.url(); } catch { continue; }
+    if (now !== before) {
+      let f; try { f = await findFields(tab); } catch { continue; }
+      if (!f.some(isPwBox)) return { result: 'signed_in', origin, account: entry.username, url: now };
+    }
+  }
+  return { result: 'not_signed_in', why: 'the password box is still there: wrong password, a code, or a bot check', origin };
+}

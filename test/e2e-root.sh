@@ -1,0 +1,105 @@
+#!/bin/bash
+# The installed product, end to end, on a second test copy of Vault (--instance t: its own account, folders, daemons
+# and command, vault-t). Run by test/e2e.sh after it installed that copy with the real installer:
+#   sudo bash test/e2e-root.sh <work dir made by e2e.sh>
+# Checks the walls, a real sign-in on a public practice site, self-updates (newer signed release taken; tampered,
+# other-key and older ones refused; a broken one rolled back; waits while an agent works; off switch), repair, and
+# that uninstall leaves nothing. The real vault (if any) must be untouched. Always uninstalls the test copy at the end.
+set -uo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 2; }
+W=${1:?work dir}; U=${SUDO_USER:?run with sudo from your account}
+APP=/Library/AgentVault-t DATA=/Library/AgentVault-t-data RUN=/Library/AgentVault-t-run STATE=/Library/AgentVault-t-update
+LABEL=club.udayan.agent-vault.t ACCT=_agentvault_t GRP=_agentvaultusers_t
+SITE=https://the-internet.herokuapp.com TUSER=tomsmith TPASS='SuperSecretPassword!'   # public practice login, printed on that page
+PASSES=0 FAILS=0 OUTS=''
+check() { if [ "$2" = 0 ]; then PASSES=$((PASSES+1)); echo "PASS $1${3:+  $3}"; else FAILS=$((FAILS+1)); echo "FAIL $1${3:+  $3}"; fi; }
+as_user() { sudo -u "$U" "$@"; }
+vt() { local o; o=$(as_user /usr/local/bin/vault-t "$@" 2>&1); OUTS+="$o"$'\n'; printf '%s' "$o"; }
+ver() { cat "$APP/VERSION" 2>/dev/null; }
+serve() { rm -rf "$W/rel/latest/download"; mkdir -p "$W/rel/latest/download"; cp "$1/manifest.json" "$1/manifest.sig" "$W/rel/latest/download/"; rm -f "$STATE/checked"; }
+# Whatever happens, the test copy is removed at the end.
+# Whatever happens, the test copy is removed and the work folder handed back to you. Leftovers of earlier runs go too.
+trap '[ -d "$APP" ] && /bin/bash "$APP/bin/vault-root" uninstall --yes >/dev/null 2>&1; chown -R "$U" "$W"' EXIT
+for d in "$(dirname "$W")"/vault-e2e.*; do [ "$d" != "$W" ] && [ -d "$d" ] && rm -rf "$d"; done
+real_before=''
+if [ -x /Library/AgentVault/bin/vault ]; then
+  real_before=$(as_user /Library/AgentVault/bin/vault status 2>/dev/null | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
+  real_pid_before=$(launchctl print system/club.udayan.agent-vault 2>/dev/null | awk '/^\tpid = /{print $3}')
+fi
+
+echo "== installed by the real installer"
+check "version 0.0.1 installed" "$([ "$(ver)" = 0.0.1 ]; echo $?)" "$(ver)"
+check "the program is root's and nobody else can change it" "$([ -z "$(find "$APP" ! -user root -print -quit)" ] && [ -z "$(find "$APP" -perm -o+w ! -type l -print -quit)" ]; echo $?)"
+check "the vault folder is the vault account's alone" "$([ "$(stat -f '%Su %Lp' "$DATA")" = "$ACCT 700" ]; echo $?)" "$(stat -f '%Su %Lp' "$DATA")"
+check "an agent (you) can't read the vault folder" "$(as_user ls "$DATA" >/dev/null 2>&1; [ $? -ne 0 ]; echo $?)"
+check "an agent can't write the program" "$(as_user touch "$APP/gateway/x" 2>/dev/null; [ $? -ne 0 ]; echo $?)"
+pids=$(pgrep -u "$ACCT" | paste -sd, -)
+check "nothing the vault runs listens on a network port" "$([ -n "$pids" ] && [ -z "$(lsof -nP -a -iTCP -sTCP:LISTEN -p "$pids" 2>/dev/null)" ]; echo $?)" "processes: $pids"
+check "the vault command is in /usr/local/bin" "$([ "$(readlink /usr/local/bin/vault-t)" = "$APP/bin/vault" ]; echo $?)"
+st=$(vt status); check "you (in its group) reach the gateway" "$(printf '%s' "$st" | grep -q '"version":"0.0.1"'; echo $?)" "$st"
+check "the self-update job is loaded" "$(launchctl print "system/$LABEL.update" >/dev/null 2>&1; echo $?)"
+
+echo "== a real sign-in"
+printf '%s' "$TPASS" | sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" add "$SITE" "$TUSER" >/dev/null
+tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
+r=$(vt login tab="$tab"); page=$(vt see tab="$tab")
+check "signed in to $SITE by itself" "$(printf '%s' "$r" | grep -q '"result":"signed_in"' && printf '%s' "$page" | grep -q 'secure area'; echo $?)" "$(printf '%s' "$r" | cut -c1-120)"
+ev=$(vt eval tab="$tab" code=1 2>&1); check "no way to run code in the page" "$(printf '%s' "$ev" | grep -q 'no command'; echo $?)"
+fo=$(vt open url=file:///etc/hosts); check "file:// refused" "$(printf '%s' "$fo" | grep -q 'only https'; echo $?)"
+vt close tab="$tab" >/dev/null; for t in $(vt tabs | grep -o '"tab":[0-9]*' | cut -d: -f2); do vt close tab="$t" >/dev/null; done
+
+echo "== self-update"
+serve "$W/rel/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"
+st=$(vt status); check "every login kept across the update" "$(printf '%s' "$st" | grep -q '"logins":1,'; echo $?)" "$st"
+tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p'); r=$(vt login tab="$tab"); vt close tab="$tab" >/dev/null
+check "signing in still works after the update" "$(printf '%s' "$r" | grep -q '"result":"signed_in"'; echo $?)" "$(printf '%s' "$r" | cut -c1-80)"
+serve "$W/tampered"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+check "a tampered release is refused" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not signed'; echo $?)" "$(printf '%s' "$out" | tail -1)"
+serve "$W/other/download/v0.0.4"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+check "a release signed by other keys is refused" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not signed'; echo $?)" "$(printf '%s' "$out" | tail -1)"
+serve "$W/rel/download/v0.0.1"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+check "an older signed release is not installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(printf '%s' "$out" | tail -1)"
+out=$(/bin/bash "$APP/setup/apply.sh" --release "$W/rel/download/v0.0.1" --instance t 2>&1)
+check "apply refuses a downgrade outright" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$out" | grep -q 'not newer'; echo $?)" "$(printf '%s' "$out" | tail -1)"
+serve "$W/rel/download/v0.0.3"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
+st=$(vt status)
+check "a broken release is rolled back, the old one answers" "$([ "$(ver)" = 0.0.2 ] && printf '%s' "$st" | grep -q '"version":"0.0.2"'; echo $?)" "$(printf '%s' "$out" | grep -iE 'old version|broken' | tr '\n' ' ' | cut -c1-160)"
+
+echo "== self-update in the background"
+serve "$W/rel/download/v0.0.6"
+tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
+/bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
+check "waits while an agent has a tab open and is active" "$([ "$(ver)" = 0.0.2 ]; echo $?)"
+vt close tab="$tab" >/dev/null; /bin/bash "$APP/bin/vault-root" updates off >/dev/null; rm -f "$STATE/checked"
+/bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
+check "updates off: the background check does nothing" "$([ "$(ver)" = 0.0.2 ]; echo $?)"
+/bin/bash "$APP/bin/vault-root" updates on >/dev/null; rm -f "$STATE/checked"
+/bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
+check "with no tab open, the background check updates" "$([ "$(ver)" = 0.0.6 ]; echo $?)" "$(ver)"
+/bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
+check "it checks at most once a day" "$([ -n "$(find "$STATE/checked" -mmin -5)" ] && grep -c 'updated' "$STATE/update.log" | grep -q '^2$'; echo $?)" "$(tail -2 "$STATE/update.log" | tr '\n' ' ')"
+out=$(/bin/bash "$APP/bin/vault-root" repair 2>&1); st=$(vt status)
+check "repair puts the same version back and keeps every login" "$(printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":1'; echo $?)" "$st"
+[ "$FAILS" = 0 ] || printf '%s\n' "$out" | tail -8
+
+echo "== the password never leaves the vault"
+leaks=0
+for f in "$DATA/log.jsonl" "$DATA/gateway.out" "$DATA/gateway.err" "$STATE/update.log" "$STATE/update.out"; do [ -f "$f" ] && grep -qF "$TPASS" "$f" && { echo "  found in $f"; leaks=1; }; done
+printf '%s' "$OUTS" | grep -qF "$TPASS" && { echo "  found in command output"; leaks=1; }
+# The practice page prints its own test password, so Chrome's page cache holds it; everything else must not.
+grep -rlF "$TPASS" "$DATA/profile" 2>/dev/null | grep -vE '/(Cache|Code Cache)/' | head -3 | sed 's/^/  found in /' | grep . && leaks=1
+check "not in any reply, log or browser file" "$leaks"
+
+echo "== uninstall"
+/bin/bash "$APP/bin/vault-root" uninstall --yes >/dev/null 2>&1
+left=$(ls -d /Library/AgentVault-t* "/Library/LaunchDaemons/$LABEL.plist" "/Library/LaunchDaemons/$LABEL.update.plist" /usr/local/bin/vault-t 2>/dev/null; dscl . -read "/Users/$ACCT" >/dev/null 2>&1 && echo "account $ACCT"; dscl . -read "/Groups/$GRP" >/dev/null 2>&1 && echo "group $GRP"; launchctl print "system/$LABEL" >/dev/null 2>&1 && echo "daemon")
+check "uninstall leaves nothing" "$([ -z "$left" ]; echo $?)" "$(printf '%s' "$left" | tr '\n' ' ')"
+if [ -n "$real_before" ]; then
+  real_after=$(as_user /Library/AgentVault/bin/vault status 2>/dev/null | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
+  real_pid_after=$(launchctl print system/club.udayan.agent-vault 2>/dev/null | awk '/^\tpid = /{print $3}')
+  check "the real vault was untouched" "$([ "$real_after" = "$real_before" ] && [ "$real_pid_after" = "$real_pid_before" ]; echo $?)" "logins $real_before -> $real_after, gateway pid $real_pid_before -> $real_pid_after"
+fi
+echo; echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" = 0 ]
