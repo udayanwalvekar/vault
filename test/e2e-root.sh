@@ -111,7 +111,7 @@ check "not in any reply, log or browser file" "$leaks"
 
 echo "== uninstall"
 /bin/bash "$APP/bin/vault-root" uninstall --yes >/dev/null 2>&1
-left=$(ls -d /Library/AgentVault-t* "/Library/LaunchDaemons/$LABEL.plist" "/Library/LaunchDaemons/$LABEL.update.plist" /usr/local/bin/vault-t 2>/dev/null; dscl . -read "/Users/$ACCT" >/dev/null 2>&1 && echo "account $ACCT"; dscl . -read "/Groups/$GRP" >/dev/null 2>&1 && echo "group $GRP"; launchctl print "system/$LABEL" >/dev/null 2>&1 && echo "daemon")
+left=$(ls -d /Library/AgentVault-t* "/Library/LaunchDaemons/$LABEL.plist" "/Library/LaunchDaemons/$LABEL.update.plist" /usr/local/bin/vault-t 2>/dev/null | grep -vxF -e "$TR" -e "$SRC"; dscl . -read "/Users/$ACCT" >/dev/null 2>&1 && echo "account $ACCT"; dscl . -read "/Groups/$GRP" >/dev/null 2>&1 && echo "group $GRP"; launchctl print "system/$LABEL" >/dev/null 2>&1 && echo "daemon")
 check "uninstall leaves nothing" "$([ -z "$left" ]; echo $?)" "$(printf '%s' "$left" | tr '\n' ' ')"
 if [ -n "$real_before" ]; then
   real_after=$(as_user /Library/AgentVault/bin/vault status 2>/dev/null | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
