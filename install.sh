@@ -43,6 +43,9 @@ else
   say "  - install the program in /Library/AgentVault${INST:+-$INST}, with its own copies of Node.js and Google Chrome"
   say "  - start it at boot, and check once a day for a newer release signed by its maker"
   say "  - add the vault command to /usr/local/bin"
+  say ""
+  say "  macOS may then ask to let your terminal app \"administer your computer\": that is for making the hidden"
+  say "  account, so allow it. A \"Verifying Google Chrome\" window may also show for a moment, for Vault's own copy."
 fi
 echo
 

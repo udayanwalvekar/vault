@@ -7,6 +7,7 @@ import net from 'node:net';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startSite } from './site.mjs';
+import { totp } from '../gateway/totp.mjs';
 import { homedir } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -14,7 +15,7 @@ const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); pro
 const USER = 'test-user@example.com';
 const PASS = randomBytes(15).toString('base64url') + '!Aa1';
 const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710,
-  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716 };
+  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717 };
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key, and one that isn't
 const posts = []; const replies = []; const results = [];
@@ -38,10 +39,10 @@ let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d =>
 for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
 const admin = (args, input) => execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env, input: input ?? '' }).toString();
 const ownerOut = [];   // what the owner's terminal showed (it may show a code; agents never get it)
-for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw, ports.totp, ports.choose, ports.digits, ports.codeaway, ports.totpwrong, ports.samepage])
+for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw, ports.totp, ports.choose, ports.digits, ports.codeaway, ports.totpwrong, ports.samepage, ports.otherform])
   if (gwOut.includes('gateway ready')) admin(['add', `http://127.0.0.1:${p}`, USER], PASS);
 if (gwOut.includes('gateway ready')) {
-  for (const p of [ports.choose, ports.digits, ports.codeaway, ports.samepage]) ownerOut.push(admin(['2fa', `http://127.0.0.1:${p}`, USER], TOTP_KEY));
+  for (const p of [ports.choose, ports.digits, ports.codeaway, ports.samepage, ports.otherform]) ownerOut.push(admin(['2fa', `http://127.0.0.1:${p}`, USER], TOTP_KEY));
   ownerOut.push(admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER], `otpauth://totp/Test:${encodeURIComponent(USER)}?secret=${TOTP_KEY}&issuer=Test`));
   ownerOut.push(admin(['2fa', `http://127.0.0.1:${ports.totpwrong}`, USER], WRONG_KEY.toLowerCase().replace(/(.{4})/g, '$1 ')));
 }
@@ -141,6 +142,34 @@ try {
   if (pick) await call('click', { tab: t, ref: pick });
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   check('"how should we send your code?": pick the app, login again, the vault types it', !!pick && r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r1.result}, then ${r.result} ${r.why || ''}`);
+
+  // 7m2. Review, 10 Dec: after a sign-in with a code, a page on the same site that shows a box asking for an
+  // authenticator code in a form sent by GET (here through HTML the site shows from the address) gets no code.
+  const nowCodes = () => [-30e3, 0, 30e3].map(d => totp({ secret: TOTP_KEY }, Date.now() + d).code);
+  const reflect = '<form action="/search" method="get"><input name="m" placeholder="Authenticator code"><button>Go</button></form>';
+  await call('goto', { tab: t, url: `http://127.0.0.1:${ports.totp}/search?m=${encodeURIComponent(reflect)}` });
+  const rr = await call('login', { tab: t });
+  const leaked = posts.filter(p => p.query && nowCodes().some(c => new RegExp('(^|\\D)' + c + '(\\D|$)').test(p.query))).length;
+  check('after a sign-in, a search box asking for a code on the same site gets none', leaked === 0 && !/\d{6}/.test(JSON.stringify(rr)), `${rr.result}; addresses with a live code: ${leaked}`);
+
+  // 7n2. "how should we send your code?" -> text message: the vault doesn't type an app code there.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.choose}/` })).tab;
+  await call('login', { tab: t });
+  const sms = ((await call('see', { tab: t })).page.match(/\[(\d+)\] link "Text message"/) || [])[1];
+  if (sms) await call('click', { tab: t, ref: sms });
+  const n1 = posts.filter(p => p.path === '/otp').length;
+  r = await call('login', { tab: t });
+  check('a page for a texted code: no app code typed, the agent is told', !!sms && r.result === 'needs_code' && r.authenticator === true && posts.filter(p => p.path === '/otp').length === n1, `${r.result} authenticator=${r.authenticator}`);
+
+  // 7n3. Asked again on that page, still no code.
+  const again2 = await call('login', { tab: t });
+  check('asked again on the texted-code page, still no app code', again2.result === 'needs_code' && posts.filter(p => p.path === '/otp').length === n1, `${again2.result}`);
+
+  // 7o3. Review, 10 Dec: a code-like box in a different form (sent by GET) beside the sign-in form gets no code.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.otherform}/` })).tab;
+  r = await call('login', { tab: t });
+  const findLeak = posts.filter(p => p.path === '/find').length;
+  check('a code box in another form than the password gets no code', r.result === 'signed_in' && !r.two_step && findLeak === 0, `${r.result}; requests to the other form: ${findLeak}`);
 
   // 7o. Six one-digit boxes that move the cursor along and send the form at the last digit.
   t = (await call('open', { url: `http://127.0.0.1:${ports.digits}/` })).tab;

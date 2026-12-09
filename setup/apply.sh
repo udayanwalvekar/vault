@@ -147,15 +147,24 @@ codesign --verify --strict "$STAGE/app/node" && [ "$(team_of "$STAGE/app/node")"
 # The vault's browser never goes back to an older Chrome than the one it has, or than the release's signed minimum:
 # /Applications is writable by your account, so an old (still Google-signed) Chrome could be put there.
 MINC=$(field min_chrome "$STAGE/manifest.json" || echo 0); SYSC=$(chrome_version "$CHROME_APP")
-CHROME_SRC=$CHROME_APP
-if [ -d "$APP/chrome/Google Chrome.app" ] && version_lt "$SYSC" "$(chrome_version "$APP/chrome/Google Chrome.app")"; then
-  CHROME_SRC="$APP/chrome/Google Chrome.app"; echo "  (keeping the vault's own Chrome: the one in /Applications is older)"
+OWNC="$APP/chrome/Google Chrome.app"; KEEP_CHROME=''
+if [ -d "$OWNC" ] && ! version_lt "$(chrome_version "$OWNC")" "$SYSC"; then
+  # The vault's own copy is as new as the one in /Applications, or newer: keep that very copy (it moves across at the
+  # swap). A new copy would make macOS check Chrome again, in a "Verifying Google Chrome" window, at every update.
+  if [ -z "$(find "$APP/chrome" -type l -print -quit)" ] && codesign --verify --deep --strict "$OWNC" 2>/dev/null && [ "$(team_of "$OWNC")" = "$GOOGLE_TEAM" ]; then KEEP_CHROME=1
+  elif version_lt "$SYSC" "$(chrome_version "$OWNC")"; then fail "the vault's own Chrome is damaged and the one in /Applications is older. Update Chrome, then run vault repair."
+  fi
 fi
-version_lt "$(chrome_version "$CHROME_SRC")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
-mkdir -p "$STAGE/app/chrome"; cp -Rc "$CHROME_SRC" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
-xattr -cr "$STAGE/app/chrome/Google Chrome.app"                           # Finder and provenance tags fail the strict check
-codesign --verify --deep --strict "$STAGE/app/chrome/Google Chrome.app" && [ "$(team_of "$STAGE/app/chrome/Google Chrome.app")" = "$GOOGLE_TEAM" ] \
-  || fail "Chrome is not Google's signed build. Nothing changed."
+if [ -n "$KEEP_CHROME" ]; then
+  version_lt "$(chrome_version "$OWNC")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  echo "  (keeping the vault's own Chrome $(chrome_version "$OWNC"))"
+else
+  version_lt "$SYSC" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  mkdir -p "$STAGE/app/chrome"; cp -Rc "$CHROME_APP" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
+  xattr -cr "$STAGE/app/chrome/Google Chrome.app"                           # Finder and provenance tags fail the strict check
+  codesign --verify --deep --strict "$STAGE/app/chrome/Google Chrome.app" && [ "$(team_of "$STAGE/app/chrome/Google Chrome.app")" = "$GOOGLE_TEAM" ] \
+    || fail "Chrome is not Google's signed build. Nothing changed."
+fi
 while IFS= read -r -d '' l; do   # no link may point outside the staged copy
   t=$(readlink -f "$l" 2>/dev/null || true)
   case "$t" in "$STAGE"/*) ;; *) fail "refusing a link that leaves the install: $l" ;; esac
@@ -185,17 +194,21 @@ if ! dscl . -read "/Users/$ACCT" UniqueID >/dev/null 2>&1; then
   UIDN=$GID; [ -z "$(dscl . -search /Users UniqueID "$UIDN" 2>/dev/null)" ] || UIDN=$(free_id)
   dscl . -create "/Users/$ACCT"; dscl . -create "/Users/$ACCT" UniqueID "$UIDN"
 fi
-dscl . -create "/Users/$ACCT" PrimaryGroupID "$GID"
-dscl . -create "/Users/$ACCT" UserShell /usr/bin/false
-dscl . -create "/Users/$ACCT" NFSHomeDirectory "$DATA/home"
-dscl . -create "/Users/$ACCT" RealName "Agent Vault"
-dscl . -create "/Users/$ACCT" Password '*'
-dscl . -create "/Users/$ACCT" IsHidden 1
+# Each setting is written only if it isn't already right: changing an account makes macOS ask "Terminal would like to
+# administer your computer", which an update or a repair has no reason to cause (and a background update can't answer).
+attr() { dscl . -read "/Users/$ACCT" "$1" 2>/dev/null | sed "1s/^[^ ]*$1://" | tr -d '\n' | sed 's/^ *//'; }
+set_attr() { [ "$(attr "$1")" = "$2" ] || dscl . -create "/Users/$ACCT" "$1" "$2"; }
+set_attr PrimaryGroupID "$GID"
+set_attr UserShell /usr/bin/false
+set_attr NFSHomeDirectory "$DATA/home"
+set_attr RealName "Agent Vault"
+set_attr Password '*'
+set_attr IsHidden 1
 if ! dscl . -read "/Groups/$USERS_GROUP" PrimaryGroupID >/dev/null 2>&1; then
   UG=$(free_id) || fail "no free group number between 450 and 499"
   dscl . -create "/Groups/$USERS_GROUP"; dscl . -create "/Groups/$USERS_GROUP" PrimaryGroupID "$UG"; dscl . -create "/Groups/$USERS_GROUP" RealName "Agent Vault users"
 fi
-dseditgroup -o edit -a "$OWNER" -t user "$USERS_GROUP"
+dsmemberutil checkmembership -U "$OWNER" -G "$USERS_GROUP" 2>/dev/null | grep -q 'is a member' || dseditgroup -o edit -a "$OWNER" -t user "$USERS_GROUP"
 
 echo "5/6 put in place"
 bootstrap_gw() {   # launchd can refuse for a moment right after a stop: try for 10 seconds
@@ -216,7 +229,12 @@ rollback() {
   tail -5 "$DATA/gateway.err" >&2 2>/dev/null || true
   if [ -d "$STAGE/old" ]; then
     echo "Putting the old version back." >&2
-    stop "$LABEL"; rm -rf "$STAGE/failed"; mv "$APP" "$STAGE/failed"; mv "$STAGE/old" "$APP"
+    stop "$LABEL"; rm -rf "$STAGE/failed"
+    if [ -e "$APP" ]; then mv "$APP" "$STAGE/failed" || true; fi
+    if [ -n "$KEEP_CHROME" ] && [ ! -e "$STAGE/old/chrome" ]; then   # the kept Chrome goes back with the old version
+      for c in "$STAGE/failed/chrome" "$STAGE/app/chrome"; do if [ -e "$c" ]; then mv "$c" "$STAGE/old/chrome" || true; break; fi; done
+    fi
+    mv "$STAGE/old" "$APP"
     bootstrap_gw || true
     if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then echo "The old version is running again." >&2
     else echo "The old version did not answer either. Run: vault repair" >&2; fi
@@ -227,7 +245,7 @@ BEFORE=$(status_of "$APP" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
 AFTER=''
 stop "$LABEL"
 if [ -d "$APP" ]; then mv "$APP" "$STAGE/old"; fi
-mv "$STAGE/app" "$APP"
+{ [ -z "$KEEP_CHROME" ] || mv "$STAGE/old/chrome" "$STAGE/app/chrome"; } && mv "$STAGE/app" "$APP" || rollback
 # From here on, anything that goes wrong puts the old version back.
 # Folders: made and handed over the first time; after that only their own owner and mode are set, never anything
 # inside them (the vault account could have put links there).

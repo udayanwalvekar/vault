@@ -6,7 +6,7 @@
 
 **A look-alike site, or a form that points elsewhere.** Vault types a password only when the page's real address matches the saved site exactly (scheme, host and port), only into a password box in the page itself (never in a frame), and only when that box's form sends to the same site. If the cursor jumps out of the password box while it types, it stops and clears what it typed.
 
-**Authenticator codes.** A key you save with `vault 2fa` is sealed like a password and never shown again. Vault makes the code itself and types it only right after its own password on the same site, only into a code box in that site's page, and only when that box's form sends to the same site. Agents never see the key or the code.
+**Authenticator codes.** A key you save with `vault 2fa` is sealed like a password and never shown again. Vault makes the code itself and types it only as part of its own sign-in: in the password's own form, on the page its password led to, or once, within 3 minutes and one click from that page (a site that first asks how to send the code). The box must clearly ask for a one-time or authenticator code, sit in the site's own page, and send to the same site, on a page that doesn't say the code was sent by text or email. While the code is sent, a request that would carry it in its address is stopped, and the box is emptied afterwards. Agents never get the key, and no reply carries a code.
 
 **A copied disk.** Every password is sealed with AES-256-GCM under one data key, bound to its site and username. The data key is sealed to two keys made inside your Mac's Secure Enclave, ML-KEM-768 (post-quantum) and P-256, so both would have to be broken. Those keys can't leave the chip, so a copy of the vault folder opens on no other Mac.
 

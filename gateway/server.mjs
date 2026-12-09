@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
-import { login, originOf, codeBoxes, enterCode } from './fill.mjs';
+import { login, originOf, codeBoxes, enterCode, pageText, codePageKind } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
@@ -43,15 +43,28 @@ function capped(origin) {
   return null;
 }
 
-const needsCode = (origin, ref) => ({ result: 'needs_code', origin, ref, why: 'the password was accepted and the site wants a one-time code (email, text or app), and no authenticator key is saved for this login. Get the code, vault type it into this ref, then press Enter' });
-// The code step: the vault types an authenticator code itself if the owner saved the key for this login; otherwise
-// the agent is told where the code goes.
+// The code step. With a saved authenticator key the vault types the code itself, on a page that asks for one; otherwise
+// (or on a page saying a code was sent by text or email) the agent is told where the code goes and what to do.
+const CODE_STEP_MS = 180e3;
+const ASK_OWNER = 'get the code (an email: from the inbox if you can read it; a text or an app: ask the owner), vault type it into this ref, then press Enter';
 async function secondStep(t, s, ref) {
-  if (store.hasCode(s.origin, s.username)) {
+  const hasKey = store.hasCode(s.origin, s.username);
+  if (hasKey) {
     const r = await enterCode(t, store, s, { allowHttpLocal: ALLOW_HTTP_LOCAL });
     if (r.result !== 'needs_code') return r;
+    ref = ref ?? await t.codeBox().catch(() => null);
+    if (r.kind === 'sent') {   // one more try is allowed after the agent picks the app instead
+      t.codeStep = { ...s, at: Date.now(), url: await t.url() };
+      return { result: 'needs_code', origin: s.origin, ref, authenticator: true, why: 'the site sent a code by text or email. An authenticator key is saved for this login: if the page offers an authenticator app instead, pick it, then run vault login again. Otherwise ' + ASK_OWNER };
+    }
+    return { result: 'needs_code', origin: s.origin, ref, authenticator: true, why: 'the site wants a code here, but this does not look like an authenticator code box, so the vault did not type one. ' + ASK_OWNER[0].toUpperCase() + ASK_OWNER.slice(1) };
   }
-  return needsCode(s.origin, ref ?? await t.codeBox().catch(() => null));
+  return { result: 'needs_code', origin: s.origin, ref: ref ?? await t.codeBox().catch(() => null), authenticator: false, why: 'the password was accepted and the site wants a one-time code. No authenticator key is saved for this login: ' + ASK_OWNER };
+}
+// The agent may come back once, within 3 minutes, from the page the vault left it on, after one click (or none, when
+// the page only changed itself): say "how should we check it's you?" -> "Authenticator app".
+async function oneStepFrom(t, url) {
+  try { const { currentIndex, entries } = await t.send('Page.getNavigationHistory'); return entries[currentIndex]?.url === url || entries[currentIndex - 1]?.url === url; } catch { return false; }
 }
 
 const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
@@ -83,21 +96,23 @@ const COMMANDS = {
     t.busy = true;   // the agent is paused on this tab while the vault types
     try {
       let r;
-      // Back for the second step: within 10 minutes of the vault's password on this site, on that site's code page
-      // (say after the agent picked "authenticator app" on a page asking how to send the code).
-      const s = t.signedIn && t.signedIn.origin === origin && Date.now() - t.signedIn.at < 600e3 ? t.signedIn : null;
-      if (s && await codeBoxes(t, origin).catch(() => null)) r = await secondStep(t, s);
+      const s = t.codeStep; t.codeStep = null;   // one use only
+      if (s && s.origin === origin && Date.now() - s.at < CODE_STEP_MS && await oneStepFrom(t, s.url)) r = await secondStep(t, s);
       else {
         r = await login(t, store, { account, allowHttpLocal: ALLOW_HTTP_LOCAL });
         // A page that asks for a one-time code after the password is not "signed in" yet, whatever it looks like.
         if (r.result === 'signed_in' || r.result === 'not_signed_in') {
-          // A code box anywhere on the page, or (from the site itself) a row of one-digit boxes.
-          const code = (await t.codeBox().catch(() => null)) ?? (r.account ? ((await codeBoxes(t, r.origin).catch(() => null)) || [])[0]?.id ?? null : null);
-          if (code && r.account) { t.signedIn = { origin: r.origin, username: r.account, at: Date.now() }; r = await secondStep(t, t.signedIn, code); }
-          else if (code) r = needsCode(r.origin, code);
+          // A code box anywhere on the page, or (from the site itself) a row of one-digit boxes on a page about a code.
+          const box = (await t.codeBox().catch(() => null)) ?? (((await codeBoxes(t, r.origin).catch(() => null)) || [])[0]?.id ?? null);
+          if (box && r.result === 'signed_in') r = await secondStep(t, { origin: r.origin, username: r.account, at: Date.now(), url: await t.url() }, box);
+          else if (box) r = { result: 'needs_code', origin: r.origin, ref: box, why: 'the page asks for a one-time code, and the password may not have been taken: ' + ASK_OWNER };
           else if ((await t.challengeFrames().catch(() => [])).length && !(await t.tokenPresent().catch(() => false)))
             r = { ...r, result: 'bot_check', why: 'the site wants "verify you are human": run tick, then login again' };
-          else if (r.result === 'signed_in') t.signedIn = { origin: r.origin, username: r.account, at: Date.now() };
+          else if (r.result === 'signed_in' && store.hasCode(r.origin, r.account) && codePageKind(await pageText(t))) {
+            // No code box yet, but the page talks about checking it's you: perhaps "how should we send your code?".
+            t.codeStep = { origin: r.origin, username: r.account, at: Date.now(), url: await t.url() };
+            r = { ...r, code_step: 'if this page asks how to check it is you, pick the authenticator app, then run vault login again within 3 minutes: the vault types the code' };
+          }
         }
       }
       if (r.result === 'not_signed_in') { attempt.failed = true; saveFills(); }

@@ -53,6 +53,8 @@ check "nothing the vault runs listens on a network port" "$([ -n "$pids" ] && [ 
 check "the vault command is in /usr/local/bin" "$([ "$(readlink /usr/local/bin/vault-t)" = "$APP/bin/vault" ]; echo $?)"
 st=$(vt status); check "you (in its group) reach the gateway" "$(printf '%s' "$st" | grep -q '"version":"0.0.1"'; echo $?)" "$st"
 check "the self-update job is loaded" "$(launchctl print "system/$LABEL.update" >/dev/null 2>&1; echo $?)"
+chrome_node() { stat -f %i "$APP/chrome/Google Chrome.app" 2>/dev/null || echo none; }
+CH0=$(chrome_node)   # the browser copy made at install: updates keep this very copy, so macOS doesn't check Chrome again
 
 echo "== a real sign-in"
 printf '%s' "$TPASS" | sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" add "$SITE" "$TUSER" >/dev/null
@@ -76,6 +78,7 @@ vt close tab="$tab" >/dev/null
 echo "== self-update"
 serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"
+check "the update kept the vault's own Chrome copy (no new macOS check)" "$([ "$(chrome_node)" = "$CH0" ]; echo $?)" "$CH0 -> $(chrome_node)"
 st=$(vt status); check "every login kept across the update" "$(printf '%s' "$st" | grep -q '"logins":2,'; echo $?)" "$st"
 tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p'); r=$(vt login tab="$tab"); vt close tab="$tab" >/dev/null
 check "signing in still works after the update" "$(printf '%s' "$r" | grep -q '"result":"signed_in"'; echo $?)" "$(printf '%s' "$r" | cut -c1-80)"
@@ -102,6 +105,7 @@ check "updates off: the background check does nothing" "$([ "$(ver)" = 0.0.2 ]; 
 /bin/bash "$APP/bin/vault-root" updates on >/dev/null; rm -f "$STATE/checked"
 /bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
 check "with no tab open, the background check updates" "$([ "$(ver)" = 0.0.6 ]; echo $?)" "$(ver)"
+check "after a rollback and another update, still the same Chrome copy" "$([ "$(chrome_node)" = "$CH0" ] && [ -x "$APP/chrome/Google Chrome.app/Contents/MacOS/Google Chrome" ]; echo $?)" "$CH0 -> $(chrome_node)"
 /bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
 check "it checks at most once a day" "$([ -n "$(find "$STATE/checked" -mmin -5)" ] && grep -c 'updated' "$STATE/update.log" | grep -q '^2$'; echo $?)" "$(tail -2 "$STATE/update.log" | tr '\n' ' ')"
 out=$(/bin/bash "$APP/bin/vault-root" repair 2>&1); st=$(vt status)

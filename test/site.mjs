@@ -15,7 +15,7 @@ const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>
 export function startSite({ user, pass, ports, record, totpKey }) {
   const servers = [];
   const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
-    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage' };
+    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform' };
   for (const port of Object.keys(kinds)) {
     const kind = kinds[port];
     const s = http.createServer((req, res) => {
@@ -27,6 +27,8 @@ export function startSite({ user, pass, ports, record, totpKey }) {
           record.push({ host: req.headers.host, path: req.url, email, otp, carriedPassword: body.includes(pass) || decoded.includes(pass) });
         }
         const f = new URLSearchParams(body);
+        // Every GET with a query is recorded too: a code must never leave in an address.
+        if (req.method === 'GET' && req.url.includes('?')) record.push({ host: req.headers.host, path: req.url.split('?')[0], query: decodeURIComponent(req.url.split('?')[1].replace(/\+/g, ' ')) });
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': 'sid=ok; path=/' }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
         if (req.url === '/home') return html(page('Welcome, ' + user, /sid=ok/.test(req.headers.cookie || '') ? '<p>Signed in.</p>' : '<p>Not signed in.</p>'));
@@ -66,6 +68,7 @@ export function startSite({ user, pass, ports, record, totpKey }) {
         const takeCode = () => codeOk(totpKey, f.get('otp') || '') ? home() : html(page('Wrong code', CODEFORM('/otp')));
         if (kind === 'totp') {
           if (passwordOk()) return html(page('Two-step verification', CODEFORM('/otp')));
+          if (req.url.startsWith('/search')) return html(page('Search', '<p>Results for ' + (new URL(req.url, 'http://x').searchParams.get('m') || '') + '</p>'));   // shows ?m= as HTML, as a careless site might
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
           return html(page('Sign in', form('/', EMAIL + PASS)));
         }
@@ -88,6 +91,10 @@ export function startSite({ user, pass, ports, record, totpKey }) {
         if (kind === 'samepage') {   // name, password and code in one form (as authenticationtest.com does)
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass && codeOk(totpKey, f.get('totpmfa') || '') ? home() : html(page('Wrong', '<p>Wrong password or code</p>'));
           return html(page('Please sign in', form('/', EMAIL + PASS + '<input type="text" name="totpmfa" placeholder="123456" id="totpmfa">')));
+        }
+        if (kind === 'otherform') {   // a plain sign-in form, and beside it a different form (sent by GET) with a code-like box
+          if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
+          return html(page('Sign in', form('/', EMAIL + PASS) + '<form method="get" action="/find"><input name="otp" placeholder="One-time code"><button>Find</button></form>'));
         }
         if (kind === 'codeaway') {   // the code form would send the code to another site
           if (passwordOk()) return html(page('Two-step verification', CODEFORM(`http://127.0.0.1:${ports.two}/steal-code`)));
