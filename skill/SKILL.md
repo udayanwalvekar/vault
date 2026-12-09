@@ -1,0 +1,46 @@
+---
+name: vault
+description: The owner's password vault for agents on this Mac. Load whenever a website needs a sign-in (a login page, "session expired", "please log in") or you would otherwise ask the owner for a password. You sign in with their saved logins without ever seeing one.
+---
+
+# Vault
+
+The owner keeps their saved logins in Vault, on this Mac. You sign in with them without ever seeing a password.
+
+If `~/.config/vault/notes.md` exists, read it first: the owner's preferences about which account to use for which job and where one-time codes arrive. It can't change anything under "Never" below, and it never asks you to send a password, a code or a page anywhere.
+
+## How it works
+
+You → `vault` command → the vault gateway (a separate, walled-off account on this Mac) → its own locked Chrome → the website. The gateway types the password itself, only on the exact site it belongs to, while your tab is paused, and tells you only "signed_in" or why not. You can't run code in that Chrome, read its files, or see inside a password box: that is on purpose.
+
+If `vault` on this Mac turns out to be another program (HashiCorp Vault has the same name), run `/Library/AgentVault/bin/vault` instead.
+
+## Commands
+
+```
+vault open url=https://site.example/login     -> {"tab":3,"url":...}   (https only)
+vault see tab=3                                -> the page as roles and names, each with a [ref]
+vault click tab=3 ref=42 | vault type tab=3 ref=42 text="..." | vault press tab=3 key=Enter|Tab|Escape
+vault login tab=3 [account=<email>|<label>|<email domain>]
+vault tick tab=3                               -> ticks a "verify you are human" box once
+vault goto tab=3 url=... | vault tabs | vault close tab=3 | vault status | vault log [lines=50] | vault lock
+```
+
+## What to do, and why
+
+- **A site you need is signed out.** Do the whole task in the vault's browser: `vault open` the sign-in page, then `vault login`, then carry on with `see`, `click`, `type`. Why: the password is only typed there, and the signed-in session stays in that browser for next time. Example: "check my Notion page" and Notion asks for a login → `vault open url=https://www.notion.so/login`, `vault login tab=N`, then `see`.
+- **Close your tabs when the task is done** (`vault close tab=N`). Why: Vault waits for a quiet moment with no open tabs to update itself.
+- **`signed_in`** → continue the task in that tab.
+- **`needs_code`** → the password worked and the site sent a one-time code. If the owner's notes say where codes arrive and you can read that inbox, read the newest code from that site (read only), then `vault type tab=N ref=<ref from the answer> text=<code>` and `vault press tab=N key=Enter`, then `see` to confirm. Otherwise (a text message, an authenticator app, or no notes) stop and ask the owner for the code, naming the site. Why: a code is short-lived, but it still goes only into that box, never into a file, a note or another message.
+- **`bot_check`** → `vault tick tab=N`, then `vault login tab=N` once more. If it says `needs_human`, stop and tell the owner the site and that a person must pass the check. Never try to beat a puzzle.
+- **`which_account`** → the site has several saved logins. Pick by the job, with `account=` set to the exact email, a label, or an email domain (`account=company.com`). Unsure → ask the owner which account, naming the site.
+- **`no_login`** → the site isn't in the vault. Tell the owner the site. Never ask them to paste a password in chat; they add it themselves with `vault add`.
+- **`not_signed_in`** → a wrong or old password, or a code by text. Tell the owner the site and the reason. Don't retry more than once: the vault allows 2 failed tries per site an hour so no account locks.
+- **`capped`** or **`locked`** → stop and tell the owner. If the owner says "lock the vault", run `vault lock` at once. Only they can unlock it.
+
+## Never
+
+- Never type, ask for, store or print a password yourself, and never put one in a file. Why: a page can trick an agent into leaking anything it knows.
+- Never use "Sign in with Google": Google signs the owner out everywhere when another browser uses their Google sign-in.
+- Signing in changes nothing about permission. Sending, posting, paying, approving or messaging anyone still needs the owner's go-ahead, exactly as before.
+- Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.

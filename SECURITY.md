@@ -1,0 +1,33 @@
+# Security
+
+## What Vault protects against
+
+**An agent reading your passwords, or a web page tricking an agent into it.** The agent never gets a password. It talks to the Vault gateway over a local socket, and the gateway runs as a separate, hidden macOS account (`_agentvault`) whose files your own account can't read. The gateway's browser is controlled over a private pipe, so it has no debugging port anything else could attach to. Agents have no command that runs code in a page, password boxes are never shown to them, and the agent's tab is paused while Vault types. Anything the gateway tells an agent (a page, an address, an error) has every password it typed taken out first, as typed and in the encoded forms a page or an address would carry, and after each sign-in any box on the page still holding the password is emptied.
+
+**A look-alike site, or a form that points elsewhere.** Vault types a password only when the page's real address matches the saved site exactly (scheme, host and port), only into a password box in the page itself (never in a frame), and only when that box's form sends to the same site. If the cursor jumps out of the password box while it types, it stops and clears what it typed.
+
+**A copied disk.** Every password is sealed with AES-256-GCM under one data key, bound to its site and username. The data key is sealed to two keys made inside your Mac's Secure Enclave, ML-KEM-768 (post-quantum) and P-256, so both would have to be broken. Those keys can't leave the chip, so a copy of the vault folder opens on no other Mac.
+
+**A fake update.** An installed Vault only updates to a release signed with both of the maker's keys (ML-DSA-65 and P-256). Those keys live in the maker's Secure Enclave and only sign with his Touch ID, so a stolen GitHub login can't ship an update. An older release is never installed, even with a good signature. Everything that runs as administrator runs from folders only root can write, with root's own settings (never your `~/.curlrc` or the like). The Node.js and Google Chrome copies Vault runs must carry their makers' signatures, and the browser copy never moves to an older Chrome or one below the release's signed minimum. If a new version doesn't answer with every login still there, the old one is put back.
+
+**The Chrome import.** Chrome's saved values aren't tied to their site, so something running as you could copy your bank password's saved value under a site of its own. The import leaves out any value that is also saved for a site that stays out.
+
+**Locked accounts.** At most 15 sign-ins an hour, and 2 failed tries per site an hour.
+
+## What it doesn't protect against
+
+- Once an agent is signed in, it can do anything on that site that you could. Vault guards the password, not what happens after. That's why the Chrome import keeps well-known banks, email, cloud, admin panels, social, shopping and government sites out by default. Its lists can't know every site: check `vault import --list` before you say yes.
+- The site's own pages are trusted. If a saved site itself is broken into, its own scripts can read what is typed into it, as they could from you.
+- Anything running as you can watch what you type into your own Terminal. If an agent you don't trust has run on this Mac, run owner commands like `vault add` by their full path (`/Library/AgentVault/bin/vault add …`) in a fresh Terminal window. The Touch ID prompt for sudo doesn't say which command it approves.
+- Your passwords stay in Chrome too. Vault copies them; it doesn't take them out. If Chrome asks to let something read "Chrome Safe Storage", only allow it when you just ran `vault import`, and never choose "Always Allow".
+- The import trusts Chrome's files as they are in your account. Something running as you before an import could add a row of its own; check `vault import --list`.
+- A site whose sign-in form sends the password in the page address (rare) leaves it in the vault browser's own history, inside the vault account.
+- Anyone who is an administrator on your Mac, or knows your Mac password, can read the vault.
+- The first install trusts GitHub and HTTPS, like any installer. Every update after that needs the maker's signature.
+- Releases are built and signed on the maker's own Mac, from the commit on GitHub. If the maker's Mac is lost, no new signed release can come out until you reinstall with new keys. Someone who controls GitHub can also stop updates from reaching you, though not change them.
+- An agent that keeps a Vault tab open and busy can put off the daily update. `vault update` installs it at once.
+- Sites that send one-time codes by text message or an authenticator app still need you.
+
+## Report a problem
+
+Please use GitHub's private vulnerability reporting on this repo (the Security tab, then "Report a vulnerability"), not a public issue.

@@ -1,0 +1,35 @@
+// Checks for the vault's encryption: round trips, swapped and tampered records refused, re-sealing, no plain text.
+//   TEST_DIR=<new folder> node test/vaultkey.mjs     (build first: swiftc -O gateway/vaultkey.swift -o gateway/vaultkey)
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const bin = join(dirname(fileURLToPath(import.meta.url)), '../gateway/vaultkey');
+const dir = process.env.TEST_DIR; if (!dir) { console.error('set TEST_DIR'); process.exit(2); }
+const run = (a, input) => execFileSync(bin, a, { input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'] });
+const fails = a => { try { run(a); return false; } catch { return true; } };
+const R = []; const ok = (n, c, d = '') => { R.push(c); console.log((c ? 'PASS ' : 'FAIL ') + n + (d ? '  ' + d : '')); };
+const field = s => { const b = Buffer.from(s); const n = Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n, b]); };
+const rec = o => join(dir, 'rec-' + createHash('sha256').update(Buffer.concat([field(o), field('me@example.com')])).digest('hex'));
+const get = o => run(['get', dir, o, 'me@example.com']).toString();
+try {
+  run(['init', dir]);
+  const S = ['plain123', 'with space', 'q"uote', 'back\\slash', '你好 ü é', 'new\nline', 'x'.repeat(4096)];
+  S.forEach((s, i) => run(['put', dir, `https://site${i}.example`, 'me@example.com'], s));
+  ok('round trip, 7 tricky secrets', S.every((s, i) => get(`https://site${i}.example`) === s));
+  run(['put', dir, 'https://site0.example', 'me@example.com'], 'changed'); ok('overwrite', get('https://site0.example') === 'changed');
+  fs.copyFileSync(rec('https://site1.example'), rec('https://site2.example'));
+  ok('swapped record refused', fails(['get', dir, 'https://site2.example', 'me@example.com']));
+  const b = fs.readFileSync(rec('https://site3.example')); b[b.length - 5] ^= 1; fs.writeFileSync(rec('https://site3.example'), b);
+  ok('tampered record refused', fails(['get', dir, 'https://site3.example', 'me@example.com']));
+  const before = fs.readFileSync(join(dir, 'key.sealed')); run(['rewrap', dir]);
+  ok('rewrap: new chip keys, secrets still open', !before.equals(fs.readFileSync(join(dir, 'key.sealed'))) && get('https://site4.example') === S[4]);
+  let plain = 0; for (const f of fs.readdirSync(dir)) { const d = fs.readFileSync(join(dir, f)); for (const s of ['with space', '你好 ü é', 'changed']) if (d.includes(Buffer.from(s))) plain++; }
+  ok('no secret readable in the files', plain === 0);
+  ok('files are owner-only (600)', fs.readdirSync(dir).every(f => (fs.statSync(join(dir, f)).mode & 0o777) === 0o600));
+  const kb = fs.readFileSync(join(dir, 'key.sealed')); const kb2 = Buffer.from(kb); kb2[60] ^= 1; fs.writeFileSync(join(dir, 'key.sealed'), kb2);
+  ok('damaged chip-key blob refused', fails(['get', dir, 'https://site4.example', 'me@example.com']));
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+console.log(`${R.filter(Boolean).length} of ${R.length} passed`); process.exit(R.every(Boolean) ? 0 : 1);

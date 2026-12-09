@@ -1,0 +1,201 @@
+// One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
+// click, type, press a key. There is deliberately no way to run code in a page.
+export class Tab {
+  constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
+    this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
+    this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
+  }
+
+  static async create(browser, id, allowHttpLocal = false) {
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+    const t = new Tab(browser, targetId, sessionId, id, allowHttpLocal);
+    await t.send('Page.enable');
+    await t.send('DOM.enable');
+    return t;
+  }
+
+  send(method, params) { return this.b.send(method, params, this.sessionId); }
+
+  // Only real web pages. javascript:, file:, chrome:, data: and the like would let an agent run code in a page
+  // or read the vault account's files.
+  allowed(url) {
+    let u; try { u = new URL(url); } catch { return false; }
+    if (u.protocol === 'https:') return true;
+    return this.allowHttpLocal && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname);
+  }
+
+  async goto(url) {
+    if (!this.allowed(url)) throw new Error('only https:// pages can be opened');
+    const loaded = this.b.waitFor(m => m.sessionId === this.sessionId && m.method === 'Page.loadEventFired', 20000).catch(() => null);
+    const r = await this.send('Page.navigate', { url });
+    if (r.errorText) throw new Error(r.errorText);
+    await loaded;
+    return this.url();
+  }
+
+  async url() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.url; }
+
+  async mainFrameId() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.id; }
+
+  // What the agent sees: the accessibility view (roles and names), each part with a ref to click or type into.
+  // Password boxes are listed, but their contents never are.
+  async see() {
+    const { nodes } = await this.send('Accessibility.getFullAXTree');
+    // Nothing inside a text box is shown: its text child is its value (a password, if "Show password" was pressed).
+    const byId = new Map(nodes.map(n => [n.nodeId, n])); const inside = new Set();
+    const mark = id => { for (const c of (byId.get(id) || {}).childIds || []) { if (!inside.has(c)) { inside.add(c); mark(c); } } };
+    for (const n of nodes) if (['textbox', 'searchbox', 'combobox'].includes(n.role && n.role.value)) mark(n.nodeId);
+    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);
+    const lines = [];
+    const seenText = new Set();
+    for (const n of nodes) {
+      if (n.ignored || inside.has(n.nodeId)) continue;
+      const role = n.role && n.role.value; if (!keep.has(role)) continue;
+      const name = ((n.name && n.name.value) || '').trim();
+      if (role === 'StaticText') { if (!name || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
+      let line = `[${n.backendDOMNodeId}] ${role}${name ? ' "' + name + '"' : ''}`;
+      if (role === 'textbox' || role === 'searchbox') {
+        // What is in a box is never shown: a page can draw a password into a plain box ("Show password").
+        const isPw = this.filled.has(n.backendDOMNodeId) || await this.isPassword(n.backendDOMNodeId);
+        if (isPw) line += ' (password box: the vault fills it)';
+        else if (n.value && n.value.value) line += ' (has text)';
+      }
+      lines.push(line);
+      if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
+    }
+    return { url: await this.url(), page: lines.join('\n') };
+  }
+
+  async attrs(backendNodeId) {
+    const { node } = await this.send('DOM.describeNode', { backendNodeId });
+    const a = {}; const list = node.attributes || [];
+    for (let i = 0; i < list.length; i += 2) a[list[i].toLowerCase()] = list[i + 1];
+    return { name: node.nodeName, attrs: a };
+  }
+
+  async isPassword(backendNodeId) {
+    try { const { name, attrs } = await this.attrs(backendNodeId); return name === 'INPUT' && (attrs.type || '').toLowerCase() === 'password'; } catch { return false; }
+  }
+
+  async center(backendNodeId) {
+    await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
+    const { model } = await this.send('DOM.getBoxModel', { backendNodeId });
+    const q = model.content; return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 };
+  }
+
+  async click(backendNodeId) {
+    const { x, y } = await this.center(backendNodeId);
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+      await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await new Promise(r => setTimeout(r, 400));
+    return this.url();
+  }
+
+  async type(backendNodeId, text) {
+    if (this.filled.has(backendNodeId) || await this.isPassword(backendNodeId)) throw new Error('password boxes are filled by the vault only');
+    await this.send('DOM.focus', { backendNodeId });
+    await this.send('Input.insertText', { text });
+  }
+
+  async press(key) {
+    const keys = { Enter: [13, '\r'], Tab: [9, ''], Escape: [27, ''] };
+    const k = keys[key]; if (!k) throw new Error('keys allowed: Enter, Tab, Escape');
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: k[0], text: k[1] || undefined });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: k[0] });
+  }
+
+  // "Verify you are human" boxes (Cloudflare Turnstile, hCaptcha, reCAPTCHA): tick the box once, the way a person
+  // would, and report whether the site accepted it. Never solves a puzzle: if one appears, a person must do it.
+  async challengeFrames() {
+    const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
+    const found = [];
+    const walk = n => {
+      if (n.nodeName === 'IFRAME') {
+        const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
+        if (/challenges\.cloudflare\.com|hcaptcha\.com|google\.com\/recaptcha|recaptcha\.net/.test(a.src || '')) found.push(n.backendNodeId);
+      }
+      for (const c of n.children || []) walk(c);
+      for (const c of n.shadowRoots || []) walk(c);
+      if (n.contentDocument) walk(n.contentDocument);
+    };
+    walk(root);
+    return found;
+  }
+
+  async tokenPresent() {
+    // A passed check leaves a token in a hidden box; only its presence is read, never its value.
+    const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
+    let ids = [];
+    const walk = n => {
+      if (n.nodeName === 'INPUT' || n.nodeName === 'TEXTAREA') {
+        const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) if (l[i] === 'name' && /cf-turnstile-response|h-captcha-response|g-recaptcha-response/.test(l[i + 1])) ids.push(n.backendNodeId);
+      }
+      for (const c of n.children || []) walk(c); for (const c of n.shadowRoots || []) walk(c); if (n.contentDocument) walk(n.contentDocument);
+    };
+    walk(root);
+    for (const backendNodeId of ids) {
+      try {
+        const { object } = await this.send('DOM.resolveNode', { backendNodeId });
+        const r = await this.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return (this.value || "").length > 0; }', returnByValue: true });
+        if (r.result.value) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  // A box asking for a one-time code (sent by email, text or an app), visible on the page.
+  async codeBox() {
+    const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
+    const cands = [];
+    const walk = n => {
+      if (n.nodeName === 'INPUT') {
+        const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
+        const type = (a.type || 'text').toLowerCase();
+        const hint = [a.autocomplete, a.name, a.id, a.placeholder, a['aria-label'], a.inputmode].join(' ');
+        if (type !== 'password' && type !== 'hidden' && (/one-time-code/i.test(a.autocomplete || '') || /\b(otp|code|verification|passcode|2fa|one.?time)\b/i.test(hint))) cands.push(n.backendNodeId);
+      }
+      for (const c of n.children || []) walk(c); for (const c of n.shadowRoots || []) walk(c); if (n.contentDocument) walk(n.contentDocument);
+    };
+    walk(root);
+    for (const backendNodeId of cands) { try { const { model } = await this.send('DOM.getBoxModel', { backendNodeId }); if (model.width > 0 && model.height > 0) return backendNodeId; } catch {} }
+    return null;
+  }
+
+  async tick() {
+    const frames = await this.challengeFrames();
+    if (!frames.length) return { result: 'no_check', why: 'no "verify you are human" box on this page' };
+    if (await this.tokenPresent()) return { result: 'passed', why: 'already passed' };
+    for (const backendNodeId of frames) {
+      try {
+        await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
+        const { model } = await this.send('DOM.getBoxModel', { backendNodeId });
+        const q = model.border; const left = Math.min(q[0], q[6]), top = Math.min(q[1], q[3]), h = Math.abs(q[7] - q[1]);
+        const x = left + Math.min(30, (q[2] - q[0]) / 2), y = top + h / 2;
+        for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+          await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      } catch {}
+    }
+    for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 500)); if (await this.tokenPresent()) return { result: 'passed' }; }
+    return { result: 'needs_human', why: 'the check did not pass after one tick; a person has to do it' };
+  }
+
+  // Stops any request from this tab whose address carries the secret, as typed or encoded. On only while a form
+  // the vault filled is being sent; every other request goes on untouched.
+  async guardAddresses(secret) {
+    const forms = [...new Set([secret, encodeURIComponent(secret), new URLSearchParams({ x: secret }).toString().slice(2)])];
+    const g = { blocked: false };
+    const off = this.b.on(async m => {
+      if (m.sessionId !== this.sessionId || m.method !== 'Fetch.requestPaused') return;
+      const { requestId, request } = m.params;
+      const hit = forms.some(f => request.url.includes(f));
+      if (hit) g.blocked = true;
+      await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
+    });
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); off(); forms.length = 0; };
+    return g;
+  }
+
+  async close() { await this.b.send('Target.closeTarget', { targetId: this.targetId }).catch(() => {}); }
+}

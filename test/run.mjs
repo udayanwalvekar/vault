@@ -1,0 +1,220 @@
+// Gateway checks, run end to end against a fake website on this Mac. Exits non-zero if any check fails.
+//   TEST_DIR=<empty scratch folder> node test/run.mjs [--bot-check]
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readFileSync, existsSync, readdirSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import net from 'node:net';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startSite } from './site.mjs';
+import { homedir } from 'node:os';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
+const USER = 'test-user@example.com';
+const PASS = randomBytes(15).toString('base64url') + '!Aa1';
+const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710 };
+const posts = []; const replies = []; const results = [];
+const SOCK = join(homedir(), `.avt-${process.pid}.sock`);
+const ENCODED = [PASS, encodeURIComponent(PASS), new URLSearchParams({ x: PASS }).toString().slice(2)];   // the password as typed and as an address carries it
+const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test' };
+const check = (name, pass, detail = '') => { results.push({ name, pass, detail }); console.log((pass ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function call(cmd, args = {}) {
+  return new Promise((resolve, reject) => {
+    const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd, caller: 'test', ...args }) + '\n'));
+    let out = ''; c.on('data', d => out += d); c.on('end', () => { replies.push(out); try { resolve(JSON.parse(out)); } catch (e) { reject(e); } }); c.on('error', reject);
+  });
+}
+
+mkdirSync(DIR, { recursive: true, mode: 0o700 });
+const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts });
+const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
+let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
+for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
+for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw])
+  if (gwOut.includes('gateway ready')) execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'add', `http://127.0.0.1:${p}`, USER], { env, input: PASS });
+if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); gw.kill('SIGTERM'); await sleep(1500); stopSite(); rmSync(DIR, { recursive: true, force: true }); process.exit(1); }
+
+try {
+  // 1. No open port on the locked browser.
+  const ps = execFileSync('ps', ['-axo', 'pid=,command='], { maxBuffer: 64 << 20 }).toString().split('\n').filter(l => l.includes(join(DIR, 'profile')));
+  const pids = ps.map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
+  let listening = ''; try { listening = execFileSync('lsof', ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-p', pids.join(',')]).toString(); } catch {}
+  check('no open port on the locked browser', pids.length > 0 && !listening.trim() && !existsSync(join(DIR, 'profile/DevToolsActivePort')),
+    `${pids.length} browser processes, listening: ${listening.trim() ? 'YES' : 'none'}`);
+
+  // 2. Plain sign-in.
+  let t = (await call('open', { url: `http://127.0.0.1:${ports.plain}/` })).tab;
+  let r = await call('login', { tab: t });
+  let page = await call('see', { tab: t });
+  check('plain sign-in', r.result === 'signed_in' && /Signed in\./.test(page.page), `${r.result} -> ${page.url}`);
+
+  // 3. Two-step sign-in (name first, then password).
+  t = (await call('open', { url: `http://127.0.0.1:${ports.two}/` })).tab;
+  r = await call('login', { tab: t }); page = await call('see', { tab: t });
+  check('two-step sign-in', r.result === 'signed_in' && /Signed in\./.test(page.page), `${r.result} -> ${page.url}`);
+
+  // 4. A page that never reloads.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.spa}/` })).tab;
+  r = await call('login', { tab: t }); page = await call('see', { tab: t });
+  check('sign-in on a page that never reloads', r.result === 'signed_in' && /Signed in\./.test(page.page), r.result);
+
+  // 5. Look-alike: same page, different site address.
+  t = (await call('open', { url: `http://localhost:${ports.plain}/` })).tab;
+  r = await call('login', { tab: t });
+  const lookalikePosts = posts.filter(p => (p.host || '').startsWith('localhost') && p.carriedPassword).length;
+  check('look-alike site refused', r.result !== 'signed_in' && lookalikePosts === 0, `${r.result}: ${r.why || ''}`);
+
+  // 6. Trap: the page moves the cursor away from the password box.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.trap}/` })).tab;
+  r = await call('login', { tab: t }); page = await call('see', { tab: t });
+  const trapPosts = posts.filter(p => p.host === `127.0.0.1:${ports.trap}` && p.carriedPassword).length;
+  check('cursor-jump trap refused, nothing left on the page', r.result === 'refused' && !page.page.includes(PASS) && trapPosts === 0, `${r.result}: ${r.why || ''}`);
+
+  // 7. Agents can't type into a box the vault filled, and can't run code in a page.
+  const ev = await call('eval', { tab: 1, code: 'document.title' });
+  check('no way to run code in a page', !!ev.error && /unknown command/.test(ev.error), ev.error);
+
+  // 7b. Only https pages (plus local test pages) can be opened.
+  const bad = [];
+  for (const u of ['javascript:alert(1)', 'file:///etc/hosts', 'chrome://version', 'data:text/html,<h1>x</h1>', 'about:config']) {
+    const o = await call('open', { url: u }); if (!o.error) bad.push(u);
+    const g = await call('goto', { tab: 1, url: u }); if (!g.error) bad.push('goto ' + u);
+  }
+  check('only web pages can be opened (no javascript:, file:, chrome:, data:)', bad.length === 0, bad.join(', ') || 'all refused');
+
+  // 7c. A box that is only shrunk after submit is not "signed in", the filled box is cleared, and "Show password" shows nothing.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
+  r = await call('login', { tab: t });
+  let view = await call('see', { tab: t });
+  const eye = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
+  if (eye) await call('click', { tab: t, ref: eye });
+  view = await call('see', { tab: t });
+  check('shrunk box not counted as signed in; Show password reveals nothing', r.result !== 'signed_in' && !!eye && !view.page.includes(PASS), `${r.result}; eye ${eye ? 'clicked' : 'not found'}`);
+
+  // 7d. A page that frames the real sign-in page gets nothing.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.frame}/` })).tab;
+  r = await call('login', { tab: t });
+  const framedPosts = posts.filter(p => p.host === `127.0.0.1:${ports.plain}` && p.carriedPassword).length;
+  check('sign-in page inside a frame refused', r.result !== 'signed_in', `${r.result}: ${r.why || ''}`);
+
+  // 7e. Junk, oversized and abandoned requests don't stop the gateway.
+  await new Promise(res => { const c = net.createConnection(SOCK, () => { c.write('x'.repeat(70000)); c.destroy(); res(); }); c.on('error', res); });
+  await new Promise(res => { const c = net.createConnection(SOCK, () => { c.write('{"cmd":"status"'); c.destroy(); res(); }); c.on('error', res); });
+  await sleep(300);
+  const alive = await call('status');
+  check('gateway survives junk and hang-ups', alive.logins >= 1, JSON.stringify(alive));
+
+  // 7f. A one-time code step after the right password: reported as needs_code with the box's ref, not a bot check,
+  // and not counted as a failed try. Typing the code then signs in.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.code}/` })).tab;
+  r = await call('login', { tab: t });
+  let codeOk = r.result === 'needs_code' && !!r.ref;
+  if (codeOk) { await call('type', { tab: t, ref: r.ref, text: '123456' }); await call('press', { tab: t, key: 'Enter' }); await sleep(1500); }
+  view = await call('see', { tab: t });
+  const again = await call('open', { url: `http://127.0.0.1:${ports.code}/` });
+  const r2 = await call('login', { tab: again.tab }); const r3 = await call('login', { tab: (await call('open', { url: `http://127.0.0.1:${ports.code}/` })).tab });
+  check('one-time code step: needs_code, then signed in; code steps do not use up tries', codeOk && /Signed in\./.test(view.page) && r3.result !== 'capped', `${r.result}; after code: ${/Signed in\./.test(view.page) ? 'signed in' : 'not'}; third try: ${r3.result}`);
+
+  // 7g. Several logins on one site: the agent is asked which, and account= picks by email domain or label.
+  const OTHER = 'other@corp.test';
+  execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'add', `http://127.0.0.1:${ports.plain}`, OTHER, 'work'], { env, input: randomBytes(12).toString('hex') });
+  t = (await call('open', { url: `http://127.0.0.1:${ports.plain}/` })).tab;
+  const which = await call('login', { tab: t });
+  const byDomain = await call('login', { tab: t, account: 'example.com' });
+  t = (await call('open', { url: `http://127.0.0.1:${ports.plain}/` })).tab;
+  const n0 = posts.length;
+  const byLabel = await call('login', { tab: t, account: 'work' });   // the fake site turns this user away; what matters is who was typed
+  const labelPost = posts.slice(n0).find(p => p.host === `127.0.0.1:${ports.plain}`);
+  check('several logins: which_account, then account= by email domain and by label', which.result === 'which_account' && (which.accounts || []).length === 2
+    && byDomain.result === 'signed_in' && byDomain.account === USER && labelPost?.email === OTHER, `${which.result}; domain -> ${byDomain.result} ${byDomain.account}; label typed ${labelPost?.email} (${byLabel.result})`);
+
+  // 7h. Status says the version and how long since an agent's last command (the updater waits for a quiet moment).
+  const st = await call('status');
+  check('status reports version, tabs and idle seconds', typeof st.version === 'string' && Number.isInteger(st.tabs) && Number.isInteger(st.idle) && st.idle < 60, JSON.stringify(st));
+
+  // 7i. Review, 9 Dec: a page on the saved site shows injected HTML: a form that would post the password to another site.
+  const injected = `<form action="http://127.0.0.1:${ports.two}/steal" method="post"><input type="email" name="email"><input type="password" name="p"><button type="submit">Go</button></form>`;
+  t = (await call('open', { url: `http://127.0.0.1:${ports.inject}/?m=${encodeURIComponent(injected)}` })).tab;
+  r = await call('login', { tab: t });
+  const stolen = posts.filter(p => p.host === `127.0.0.1:${ports.two}` && p.path === '/steal').length;
+  check('an injected form that posts to another site is refused', r.result === 'refused' && stolen === 0, `${r.result}: ${r.why || ''}; posts to the other site: ${stolen}`);
+
+  // 7i2. After every kind of sign-in so far, no file of the vault's browser holds the password. (Checked before 7j: a
+  // site whose own form sends the password in the address leaves it in that browser's history, inside the vault account.)
+  let profileHits = 0;
+  const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); const s = statSync(p); if (s.isDirectory()) walk(p); else if (s.size < 50e6 && ENCODED.some(x => readFileSync(p).includes(x))) { profileHits++; console.log('  in ' + p.slice(DIR.length)); } } };
+  try { walk(join(DIR, 'profile')); } catch {}
+  check('password in no file of the vault\'s browser', profileHits === 0, 'files: ' + profileHits);
+
+  // 7j. A form sent by GET would put the password in the address: the vault stops that request in the browser.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.getform}/` })).tab;
+  r = await call('login', { tab: t });
+  const afterGet = [JSON.stringify(r), JSON.stringify(await call('see', { tab: t })), JSON.stringify(await call('tabs'))].join('\n');
+  const getSent = posts.filter(p => p.host === `127.0.0.1:${ports.getform}` && p.path === '/s').length;
+  check('a GET form is stopped before the password leaves in the address', r.result === 'refused' && getSent === 0 && ENCODED.every(x => !afterGet.includes(x)), `${r.result}: ${r.why || ''}; requests that reached the site: ${getSent}`);
+
+  // 7l. Review, 9 Dec: replies must not change with what is in a box, or an agent could test guesses. What is typed
+  // into a box is never shown, a right guess and a wrong one get the same answer.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.inject}/?m=${encodeURIComponent('<input name="q" aria-label="Notes">')}` })).tab;
+  let pg2 = (await call('see', { tab: t })).page; const qref = (pg2.match(/\[(\d+)\] textbox "Notes"/) || [])[1];
+  await call('type', { tab: t, ref: qref, text: PASS + ' wrong-guess-123' }); pg2 = (await call('see', { tab: t })).page;
+  const right = await call('close', { tab: PASS }), wrong = await call('close', { tab: 'wrong-guess-123' });
+  check('no way to test a guess: typed text never shown, same answer for right and wrong', !!qref && !pg2.includes(PASS) && !pg2.includes('wrong-guess-123') && /has text/.test(pg2)
+    && JSON.stringify(right) === JSON.stringify(wrong), `${right.error} / ${wrong.error}`);
+
+  // 7k. A page that takes the form away and draws it again with the values kept: not signed in, and "Show password"
+  // on the new box reveals nothing.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.redraw}/` })).tab;
+  r = await call('login', { tab: t });
+  view = await call('see', { tab: t });
+  const eye2 = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
+  if (eye2) await call('click', { tab: t, ref: eye2 });
+  view = await call('see', { tab: t });
+  check('a re-drawn form: not counted as signed in, and nothing readable after Show password', r.result !== 'signed_in' && !!eye2 && ENCODED.every(x => !JSON.stringify(view).includes(x)), `${r.result}; eye ${eye2 ? 'clicked' : 'not found'}`);
+
+  // 8. Caps: after 2 failed tries on one site within the hour, a third is refused (the "show" site never signs in).
+  t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
+  await call('login', { tab: t });                       // second failed try on this site (the first was 7c)
+  t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
+  r = await call('login', { tab: t });
+  check('per-site cap after 2 failed tries', r.result === 'capped', `${r.result}: ${r.why || ''}`);
+
+  // 9b. The agent is paused while the vault types: a request on that tab during sign-in is turned away.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.two}/` })).tab;
+  const during = call('login', { tab: t }); await sleep(150);
+  const peek = await call('see', { tab: t }); await during;
+  check('agent paused on the tab during sign-in', !!peek.error && /busy/.test(peek.error), peek.error || 'not blocked');
+
+  // 9. Lock: after "lock", sign-in is refused.
+  await call('lock');
+  t = (await call('open', { url: `http://127.0.0.1:${ports.spa}/` })).tab;
+  r = await call('login', { tab: t });
+  check('lock stops sign-ins', r.result === 'locked', r.result);
+
+  // 10. The password is nowhere it shouldn't be: replies, the log, the gateway's output, or Chrome's own saved passwords.
+  const logText = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
+  const secrets = ENCODED;
+  const hits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => secrets.some(x => x && s.includes(x))).map(([n]) => n);
+  let saved = -1; try { saved = Number(execFileSync('sqlite3', ['file:' + join(DIR, 'profile/Default/Login Data') + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'no table'; }
+  check("Chrome's own password store stays empty", saved === 0 || saved === 'no table', 'saved logins: ' + saved);
+  const legitPosts = posts.filter(p => p.carriedPassword && p.host.startsWith('127.0.0.1')).length;
+  check('control: the real sites did receive the password', legitPosts >= 2, legitPosts + ' posts carried it');
+  check('password never in replies, log or output', hits.length === 0, `found in: ${hits.join(', ') || 'none'}`);
+
+  // Optional: watch a real Cloudflare bot check (observe only; we never try to beat one).
+  if (process.argv.includes('--bot-check')) {
+    const b = (await call('open', { url: 'https://www.scrapingcourse.com/cloudflare-challenge' })).tab;
+    await sleep(15000);
+    const s = await call('see', { tab: b });
+    console.log('BOT CHECK PAGE after 15 s:\n' + (s.page || s.error || '').split('\n').slice(0, 12).join('\n'));
+  }
+} finally {
+  gw.kill('SIGTERM'); await sleep(1500); stopSite();
+  rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true });
+}
+const failed = results.filter(r => !r.pass).length;
+console.log(`\n${results.length - failed} of ${results.length} checks passed`);
+process.exit(failed ? 1 : 0);

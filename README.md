@@ -1,0 +1,43 @@
+# Vault
+
+Your AI agents sign in to websites with your saved passwords, without ever seeing one.
+
+```
+curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
+```
+
+Needs a Mac with Apple silicon on macOS 26 or newer, and Google Chrome. It asks for your Mac password (or Touch ID) once.
+
+<img src="docs/welcome.png" width="760" alt="Vault's first run in Terminal: installed, updates itself, and one question about bringing in your Chrome passwords">
+
+## What it does
+
+Vault does three things:
+
+1. **Your agents sign in by themselves.** When Claude Code or Codex hits a login page, it asks Vault. Vault types the password and the agent carries on with the job. No more stopping to ask you for a password, and no more pasting one into a chat.
+2. **They never see the password.** Vault runs in its own hidden account on your Mac, with its own browser. It types a password only on the exact site it was saved for, and the agent's tab is paused while it types. The agent can read the page, click and type, but it can't run code in the page or look inside the password box.
+3. **Your Chrome passwords come in with one question.** Vault sorts them first. Well-known banks, email, cloud, admin panels, social, shopping and government sites stay out, and you can add any of those by hand. The lists can't know every site, so `vault import --list` shows where each one goes before you say yes.
+
+It updates itself once a day, and only to a release I signed with my fingerprint. Your passwords are sealed with keys that never leave your Mac's chip (post-quantum ML-KEM plus P-256), so a copy of the vault opens on no other Mac.
+
+| Type | What it does |
+|---|---|
+| `vault add https://site.com you@mail.com` | Saves one login. You type the password and it's never shown. |
+| `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
+| `vault list` | Every saved login: the site and the username, never the password. |
+| `vault remove https://site.com you@mail.com` | Deletes one login. |
+| `vault lock` | Stops every sign-in at once. Anyone can lock it, an agent too. Only you can unlock it. |
+| `vault unlock` | Opens it again. |
+| `vault update` | Updates right now. You rarely need it, since it updates itself. |
+| `vault updates off` | Stops the self-updates. `vault updates on` starts them again. |
+| `vault uninstall` | Removes Vault and every password in it. |
+
+The commands above are yours, and each asks for your Mac password or Touch ID. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
+
+## Why I built it
+
+I run Claude Code and Codex all day, and they kept stopping at login pages to ask me for a password. I wanted something like 1Password that my agents could use to log in with my passwords, on their own, without me in the loop. So I looked at what's out there. The tools I found either keep your passwords in their cloud, or work only inside their own browser, or let the agent run code in the same page where the password sits, which means a tricked agent can read it.
+
+So I built one where the agent can't see the password even if it tries. The password lives in a separate, locked account on my Mac. Only that account types it, only on the site it belongs to, and the agent waits while it does. My own laptop runs it with a few hundred logins, and my agents now sign in without asking me.
+
+It's new, and nobody outside has audited it yet. [SECURITY.md](SECURITY.md) says what it protects against, what it doesn't, and how to report a problem.

@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+// `vault`: what agents run to use websites with your saved logins, and what you run to look after the vault.
+// Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
+import net from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const APP = process.env.VAULT_APP || '';
+const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log'];
+const OWNER = ['add', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
+const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
+
+const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords, without ever seeing one.
+
+For agents (the skill explains each step):
+  vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
+  vault see tab=N                               the page as roles and names, each with a [ref]
+  vault click tab=N ref=R | type tab=N ref=R text="..." | press tab=N key=Enter|Tab|Escape
+  vault login tab=N [account=<email|label|domain>]   the vault types the password itself
+  vault tick tab=N                              tick a "verify you are human" box once
+  vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
+
+For you (each asks for your Mac password or Touch ID):
+  vault add https://site.example you@example.com [label]   save one login (typed, never shown)
+  vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
+  vault list                   every saved login: site and username, never the password
+  vault remove https://site.example you@example.com
+  vault unlock                 open the vault after someone ran "vault lock"
+  vault update                 update now (it also updates itself once a day)
+  vault updates on|off         turn self-updates on or off
+  vault repair                 put the installed version back in place (if the vault stops answering)
+  vault uninstall              remove Vault and every password in it`;
+
+const [cmd, ...rest] = process.argv.slice(2);
+const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+// Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote),
+// and the first command after an update says so once.
+function keepUp() {
+  if (asRoot || !APP) return;
+  try {
+    const want = readFileSync(join(APP, 'skill/SKILL.md'), 'utf8');
+    for (const base of ['.claude/skills', '.codex/skills']) {
+      const dir = join(homedir(), base, 'vault');
+      if (!existsSync(join(dir, '.from-vault'))) continue;
+      let have = ''; try { have = readFileSync(join(dir, 'SKILL.md'), 'utf8'); } catch {}
+      if (have !== want) writeFileSync(join(dir, 'SKILL.md'), want);
+    }
+  } catch {}
+  try {
+    const f = join(homedir(), '.config/vault/seen-version');
+    const seen = existsSync(f) ? readFileSync(f, 'utf8').trim() : '';
+    if (seen !== VERSION) {
+      if (seen) process.stderr.write(`Vault updated to ${VERSION}.\n`);
+      mkdirSync(join(homedir(), '.config/vault'), { recursive: true }); writeFileSync(f, VERSION + '\n');
+    }
+  } catch {}
+}
+
+function asOwner(args) {
+  if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
+  const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], { stdio: 'inherit' });
+  return r.status ?? 1;
+}
+
+if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
+if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
+keepUp();
+
+if (OWNER.includes(cmd)) {
+  if (cmd === 'import') {
+    const { importFlow } = await import('./setup.mjs');
+    process.exit(await importFlow({ list: rest.includes('--list'), app: APP, run: asOwner }));
+  }
+  if (cmd === 'add' && rest.length < 2) { console.error('usage: vault add https://site.example you@example.com [label]'); process.exit(1); }
+  if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
+  if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
+  const code = asOwner([cmd, ...rest]);
+  if (cmd === 'uninstall' && code === 0) {
+    for (const base of ['.claude/skills', '.codex/skills']) {
+      const dir = join(homedir(), base, 'vault'); if (existsSync(join(dir, '.from-vault'))) rmSync(dir, { recursive: true, force: true });
+    }
+    rmSync(join(homedir(), '.config/vault/seen-version'), { force: true });
+  }
+  process.exit(code);
+}
+
+if (!AGENT.includes(cmd)) { console.error(`vault: no command "${cmd}". vault help lists them.`); process.exit(1); }
+const req = { cmd, caller: process.env.VAULT_CALLER || `pid ${process.ppid}` };
+for (const a of rest) { const i = a.indexOf('='); if (i > 0) req[a.slice(0, i)] = a.slice(i + 1); }
+const c = net.createConnection(SOCK, () => c.write(JSON.stringify(req) + '\n'));
+let out = ''; c.on('data', d => out += d); c.on('end', () => { process.stdout.write(out); });
+c.on('error', e => { console.error('vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '')); process.exit(2); });
