@@ -13,7 +13,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
 const USER = 'test-user@example.com';
 const PASS = randomBytes(15).toString('base64url') + '!Aa1';
-const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710 };
+const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710,
+  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716 };
+const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
+const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key, and one that isn't
 const posts = []; const replies = []; const results = [];
 const SOCK = join(homedir(), `.avt-${process.pid}.sock`);
 const ENCODED = [PASS, encodeURIComponent(PASS), new URLSearchParams({ x: PASS }).toString().slice(2)];   // the password as typed and as an address carries it
@@ -29,12 +32,19 @@ function call(cmd, args = {}) {
 }
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
-const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts });
+const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY });
 const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
-for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw])
-  if (gwOut.includes('gateway ready')) execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'add', `http://127.0.0.1:${p}`, USER], { env, input: PASS });
+const admin = (args, input) => execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env, input: input ?? '' }).toString();
+const ownerOut = [];   // what the owner's terminal showed (it may show a code; agents never get it)
+for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw, ports.totp, ports.choose, ports.digits, ports.codeaway, ports.totpwrong, ports.samepage])
+  if (gwOut.includes('gateway ready')) admin(['add', `http://127.0.0.1:${p}`, USER], PASS);
+if (gwOut.includes('gateway ready')) {
+  for (const p of [ports.choose, ports.digits, ports.codeaway, ports.samepage]) ownerOut.push(admin(['2fa', `http://127.0.0.1:${p}`, USER], TOTP_KEY));
+  ownerOut.push(admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER], `otpauth://totp/Test:${encodeURIComponent(USER)}?secret=${TOTP_KEY}&issuer=Test`));
+  ownerOut.push(admin(['2fa', `http://127.0.0.1:${ports.totpwrong}`, USER], WRONG_KEY.toLowerCase().replace(/(.{4})/g, '$1 ')));
+}
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); gw.kill('SIGTERM'); await sleep(1500); stopSite(); rmSync(DIR, { recursive: true, force: true }); process.exit(1); }
 
 try {
@@ -118,6 +128,52 @@ try {
   const r2 = await call('login', { tab: again.tab }); const r3 = await call('login', { tab: (await call('open', { url: `http://127.0.0.1:${ports.code}/` })).tab });
   check('one-time code step: needs_code, then signed in; code steps do not use up tries', codeOk && /Signed in\./.test(view.page) && r3.result !== 'capped', `${r.result}; after code: ${/Signed in\./.test(view.page) ? 'signed in' : 'not'}; third try: ${r3.result}`);
 
+  // 7m. Authenticator codes: with the key saved by the owner, the vault types the code itself after the password,
+  // and the agent only hears signed_in.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  check('authenticator code typed by the vault after the password', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.two_step || r.why || ''}`);
+
+  // 7n. A site that asks how to send the code: the agent picks the app, runs login again, the vault types the code.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.choose}/` })).tab;
+  const r1 = await call('login', { tab: t });
+  const pick = ((await call('see', { tab: t })).page.match(/\[(\d+)\] link "Authenticator app"/) || [])[1];
+  if (pick) await call('click', { tab: t, ref: pick });
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  check('"how should we send your code?": pick the app, login again, the vault types it', !!pick && r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r1.result}, then ${r.result} ${r.why || ''}`);
+
+  // 7o. Six one-digit boxes that move the cursor along and send the form at the last digit.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.digits}/` })).tab;
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  check('six one-digit code boxes', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.why || ''}`);
+
+  // 7o2. The code box on the same page as the password: the vault fills both, then sends the form once.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.samepage}/` })).tab;
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  check('code box on the same page as the password', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.why || ''}`);
+
+  // 7p. A code form that would send the code to another site: refused, nothing sent there.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.codeaway}/` })).tab;
+  r = await call('login', { tab: t });
+  const codeSent = posts.filter(p => p.path === '/steal-code').length;
+  check('a code form that posts to another site is refused', r.result === 'refused' && codeSent === 0, `${r.result}: ${r.why || ''}; sent: ${codeSent}`);
+
+  // 7q. A wrong saved key: not signed in, said plainly, counted as a failed try.
+  t = (await call('open', { url: `http://127.0.0.1:${ports.totpwrong}/` })).tab;
+  r = await call('login', { tab: t });
+  check('a wrong authenticator key: not signed in, and the agent is told why', r.result === 'not_signed_in' && /authenticator/.test(r.why || ''), `${r.result}: ${r.why || ''}`);
+
+  // 7r. The owner's side: a bad key is turned away, the list marks logins with a key, "off" forgets it (then the
+  // agent is asked for the code again).
+  let badKey = ''; try { admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER], 'not a key'); badKey = 'accepted'; } catch (e) { badKey = String(e.stderr || ''); }
+  const listed = admin(['list']);
+  const offOut = admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER, 'off']);
+  t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
+  r = await call('login', { tab: t });
+  check('owner: bad key refused, list marks keys, off forgets the key', /not an authenticator key/.test(badKey) && /8711  test-user@example.com  \+ authenticator code/.test(listed)
+    && /no longer types/.test(offOut) && r.result === 'needs_code', `bad: ${badKey ? 'refused' : '?'}; off -> ${r.result}`);
+  ownerOut.push(badKey, listed, offOut);
+
   // 7g. Several logins on one site: the agent is asked which, and account= picks by email domain or label.
   const OTHER = 'other@corp.test';
   execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'add', `http://127.0.0.1:${ports.plain}`, OTHER, 'work'], { env, input: randomBytes(12).toString('hex') });
@@ -198,6 +254,11 @@ try {
   const logText = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   const secrets = ENCODED;
   const hits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => secrets.some(x => x && s.includes(x))).map(([n]) => n);
+  // Authenticator codes and keys: the codes the sites received, and both keys, appear in no reply, log or output.
+  const codeSecrets = [...new Set(posts.filter(p => p.otp && p.path === '/otp').map(p => p.otp))].concat([TOTP_KEY, WRONG_KEY]);
+  const codeHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => codeSecrets.some(x => x && s.includes(x))).map(([n]) => n);
+  const codePosts = posts.filter(p => p.otp && p.path === '/otp').length;   // totp, choose, digits, wrong key
+  check('authenticator codes and keys never in replies, log or output', codePosts >= 4 && codeHits.length === 0, `${codePosts} codes sent, ${codeSecrets.length - 2} different; found in: ${codeHits.join(', ') || 'none'}`);
   let saved = -1; try { saved = Number(execFileSync('sqlite3', ['file:' + join(DIR, 'profile/Default/Login Data') + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'no table'; }
   check("Chrome's own password store stays empty", saved === 0 || saved === 'no table', 'saved logins: ' + saved);
   const legitPosts = posts.filter(p => p.carriedPassword && p.host.startsWith('127.0.0.1')).length;

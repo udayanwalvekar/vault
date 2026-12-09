@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
-import { login, originOf } from './fill.mjs';
+import { login, originOf, codeBoxes, enterCode } from './fill.mjs';
+import { parseKey, totp } from './totp.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
 const ALLOW_HTTP_LOCAL = process.env.VAULT_ALLOW_HTTP_LOCAL === '1';   // tests only
@@ -42,6 +43,17 @@ function capped(origin) {
   return null;
 }
 
+const needsCode = (origin, ref) => ({ result: 'needs_code', origin, ref, why: 'the password was accepted and the site wants a one-time code (email, text or app), and no authenticator key is saved for this login. Get the code, vault type it into this ref, then press Enter' });
+// The code step: the vault types an authenticator code itself if the owner saved the key for this login; otherwise
+// the agent is told where the code goes.
+async function secondStep(t, s, ref) {
+  if (store.hasCode(s.origin, s.username)) {
+    const r = await enterCode(t, store, s, { allowHttpLocal: ALLOW_HTTP_LOCAL });
+    if (r.result !== 'needs_code') return r;
+  }
+  return needsCode(s.origin, ref ?? await t.codeBox().catch(() => null));
+}
+
 const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
 
 const COMMANDS = {
@@ -70,13 +82,23 @@ const COMMANDS = {
     const attempt = { at: Date.now(), origin }; fills.push(attempt); saveFills();
     t.busy = true;   // the agent is paused on this tab while the vault types
     try {
-      let r = await login(t, store, { account, allowHttpLocal: ALLOW_HTTP_LOCAL });
-      // A page that asks for a one-time code after the password is not "signed in" yet, whatever it looks like.
-      if (r.result === 'signed_in' || r.result === 'not_signed_in') {
-        const code = await t.codeBox().catch(() => null);
-        if (code) r = { ...r, result: 'needs_code', ref: code, why: 'the password was accepted and the site sent a one-time code (email, text or app). Get the code, vault type it into this ref, then press Enter' };
-        else if ((await t.challengeFrames().catch(() => [])).length && !(await t.tokenPresent().catch(() => false)))
-          r = { ...r, result: 'bot_check', why: 'the site wants "verify you are human": run tick, then login again' };
+      let r;
+      // Back for the second step: within 10 minutes of the vault's password on this site, on that site's code page
+      // (say after the agent picked "authenticator app" on a page asking how to send the code).
+      const s = t.signedIn && t.signedIn.origin === origin && Date.now() - t.signedIn.at < 600e3 ? t.signedIn : null;
+      if (s && await codeBoxes(t, origin).catch(() => null)) r = await secondStep(t, s);
+      else {
+        r = await login(t, store, { account, allowHttpLocal: ALLOW_HTTP_LOCAL });
+        // A page that asks for a one-time code after the password is not "signed in" yet, whatever it looks like.
+        if (r.result === 'signed_in' || r.result === 'not_signed_in') {
+          // A code box anywhere on the page, or (from the site itself) a row of one-digit boxes.
+          const code = (await t.codeBox().catch(() => null)) ?? (r.account ? ((await codeBoxes(t, r.origin).catch(() => null)) || [])[0]?.id ?? null : null);
+          if (code && r.account) { t.signedIn = { origin: r.origin, username: r.account, at: Date.now() }; r = await secondStep(t, t.signedIn, code); }
+          else if (code) r = needsCode(r.origin, code);
+          else if ((await t.challengeFrames().catch(() => [])).length && !(await t.tokenPresent().catch(() => false)))
+            r = { ...r, result: 'bot_check', why: 'the site wants "verify you are human": run tick, then login again' };
+          else if (r.result === 'signed_in') t.signedIn = { origin: r.origin, username: r.account, at: Date.now() };
+        }
       }
       if (r.result === 'not_signed_in') { attempt.failed = true; saveFills(); }
       return r;
@@ -115,7 +137,7 @@ if (existsSync(ADMIN_SOCK)) rmSync(ADMIN_SOCK);
 // allowHalfOpen: the owner's tool sends its request and closes its side; the answer still has to go back.
 const admin = net.createServer({ allowHalfOpen: true }, conn => {
   conn.on('error', () => {});
-  let head = null, buf = '', added = 0, skipped = 0; const sites = new Set(); let chain = Promise.resolve();
+  let head = null, buf = '', body = '', added = 0, skipped = 0; const sites = new Set(); let chain = Promise.resolve();
   const entry = line => chain = chain.then(async () => {
     let e; try { e = JSON.parse(line); } catch { skipped++; return; }
     let o; try { o = new URL(e.origin).origin; } catch { skipped++; return; }
@@ -130,10 +152,12 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       const line = buf.slice(0, i); buf = buf.slice(i + 1);
       if (!head) { try { head = JSON.parse(line); } catch { head = { cmd: 'bad' }; } continue; }
       if (line.trim() && head.cmd === 'import') entry(line);
+      else if (head.cmd === '2fa') body += line;
     }
   });
   conn.on('end', async () => {
     if (buf.trim() && head && head.cmd === 'import') entry(buf);
+    else if (head && head.cmd === '2fa') body += buf;
     await chain;
     let res;
     try {
@@ -141,11 +165,22 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else if (head.cmd === 'import') res = { imported: added, sites: sites.size, skipped };
       else if (head.cmd === 'unlock') { await store.unlock(); res = { unlocked: true }; }
       else if (head.cmd === 'remove' && head.origin && head.username) res = { removed: await store.remove(head.origin, head.username) };
-      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag })) };
+      else if (head.cmd === '2fa' && head.origin && head.username) {
+        // The owner's authenticator key for one saved login. The reply has the code for now (the site asks for one to
+        // finish turning two-step sign-in on); it goes to the owner's terminal only, never to an agent or the log.
+        if (head.off) res = { removed: await store.dropCode(head.origin, head.username) };
+        else {
+          let k = null; try { k = parseKey(JSON.parse(body).key); } catch {}
+          body = '';
+          if (!k) res = { error: 'that is not an authenticator key. Paste the key the site shows next to its QR code (letters A to Z and digits 2 to 7), or an otpauth:// link' };
+          else { await store.setCode(head.origin, head.username, k); res = { saved: true, ...totp(k) }; }
+        }
+      }
+      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp })) };
       else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.index().length };
-      else res = { error: 'admin commands: import, remove, list, unlock, status' };
+      else res = { error: 'admin commands: import, remove, 2fa, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: 'admin ' + (head && head.cmd), result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
+    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: 'admin ' + String(head.cmd).slice(0, 20), result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

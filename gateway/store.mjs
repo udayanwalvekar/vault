@@ -6,8 +6,11 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { totp } from './totp.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), 'vaultkey');
+// An authenticator key is sealed under a name no saved site can have: a site is a URL origin, which has no spaces.
+const KEYNAME = origin => 'totp ' + origin;
 
 const exec = (args, input) => new Promise((resolve, reject) => {
   const p = execFile(BIN, args, { maxBuffer: 1 << 20, encoding: 'buffer' }, (err, stdout, stderr) =>
@@ -41,9 +44,30 @@ export class Store {
 
   async add({ origin, username, secret, tag, madeByAgent = false }) {
     await exec(['put', this.dir, origin, username], secret);
-    const list = this.index().filter(e => !(e.origin === origin && e.username === username));
-    list.push({ origin, username, tag, madeByAgent, added: new Date().toISOString() });
+    const all = this.index(); const old = all.find(e => e.origin === origin && e.username === username);
+    const list = all.filter(e => e !== old);
+    list.push({ origin, username, tag, madeByAgent, added: new Date().toISOString(), ...(old && old.totp ? { totp: true } : {}) });   // a new password keeps its authenticator key
     this.saveIndex(list);
+  }
+
+  // Authenticator keys: one per saved login, put in and taken out by the owner only.
+  hasCode(origin, username) { return this.index().some(e => e.origin === origin && e.username === username && e.totp); }
+  async setCode(origin, username, key) {
+    const list = this.index(); const e = list.find(x => x.origin === origin && x.username === username);
+    if (!e) throw new Error('no saved login for that site and username: save it first with vault add');
+    await exec(['put', this.dir, KEYNAME(origin), username], JSON.stringify(key));
+    e.totp = true; this.saveIndex(list);
+  }
+  async dropCode(origin, username) {
+    try { await exec(['del', this.dir, KEYNAME(origin), username]); } catch {}
+    const list = this.index(); const e = list.find(x => x.origin === origin && x.username === username && x.totp);
+    if (!e) return 0;
+    delete e.totp; this.saveIndex(list); return 1;
+  }
+  // The code for now, into the gateway's memory only. Never logged, never sent to an agent.
+  async code(origin, username, at = Date.now()) {
+    if (this.locked) throw new Error('vault is locked');
+    return totp(JSON.parse((await exec(['get', this.dir, KEYNAME(origin), username])).toString('utf8')), at);
   }
 
   // At every start: seal and open a throwaway secret, so a broken chip key or vault fails loudly, not at first sign-in.
@@ -57,6 +81,7 @@ export class Store {
 
   async remove(origin, username) {
     try { await exec(['del', this.dir, origin, username]); } catch {}
+    try { await exec(['del', this.dir, KEYNAME(origin), username]); } catch {}
     const list = this.index(); const left = list.filter(e => !(e.origin === origin && e.username === username));
     this.saveIndex(left); return list.length - left.length;
   }

@@ -2,9 +2,11 @@
 
 ## What Vault protects against
 
-**An agent reading your passwords, or a web page tricking an agent into it.** The agent never gets a password. It talks to the Vault gateway over a local socket, and the gateway runs as a separate, hidden macOS account (`_agentvault`) whose files your own account can't read. The gateway's browser is controlled over a private pipe, so it has no debugging port anything else could attach to. Agents have no command that runs code in a page, password boxes are never shown to them, and the agent's tab is paused while Vault types. Anything the gateway tells an agent (a page, an address, an error) has every password it typed taken out first, as typed and in the encoded forms a page or an address would carry, and after each sign-in any box on the page still holding the password is emptied.
+**An agent reading your passwords, or a web page tricking an agent into it.** The agent never gets a password. It talks to the Vault gateway over a local socket, and the gateway runs as a separate, hidden macOS account (`_agentvault`) whose files your own account can't read. The gateway's browser is controlled over a private pipe, so it has no debugging port anything else could attach to. Agents have no command that runs code in a page, what is in a box is never shown to them, and the agent's tab is paused while Vault types. Errors and the log never repeat what an agent typed. While Vault sends a sign-in form, any request that would carry the password in its address is stopped before it leaves the browser, and after each sign-in every password box on the page is emptied.
 
 **A look-alike site, or a form that points elsewhere.** Vault types a password only when the page's real address matches the saved site exactly (scheme, host and port), only into a password box in the page itself (never in a frame), and only when that box's form sends to the same site. If the cursor jumps out of the password box while it types, it stops and clears what it typed.
+
+**Authenticator codes.** A key you save with `vault 2fa` is sealed like a password and never shown again. Vault makes the code itself and types it only right after its own password on the same site, only into a code box in that site's page, and only when that box's form sends to the same site. Agents never see the key or the code.
 
 **A copied disk.** Every password is sealed with AES-256-GCM under one data key, bound to its site and username. The data key is sealed to two keys made inside your Mac's Secure Enclave, ML-KEM-768 (post-quantum) and P-256, so both would have to be broken. Those keys can't leave the chip, so a copy of the vault folder opens on no other Mac.
 
@@ -26,7 +28,8 @@
 - The first install trusts GitHub and HTTPS, like any installer. Every update after that needs the maker's signature.
 - Releases are built and signed on the maker's own Mac, from the commit on GitHub. If the maker's Mac is lost, no new signed release can come out until you reinstall with new keys. Someone who controls GitHub can also stop updates from reaching you, though not change them.
 - An agent that keeps a Vault tab open and busy can put off the daily update. `vault update` installs it at once.
-- Sites that send one-time codes by text message or an authenticator app still need you.
+- With an authenticator key saved, the password and the second step live on the same Mac, so that site's two-step sign-in no longer protects you from someone who controls this Mac. Save keys only where that is fine; keep banks and your main email on your phone.
+- Codes sent by text message still need you.
 
 ## Report a problem
 

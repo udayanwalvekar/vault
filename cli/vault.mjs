@@ -10,7 +10,7 @@ import { join } from 'node:path';
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
 const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log'];
-const OWNER = ['add', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
+const OWNER = ['add', '2fa', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords, without ever seeing one.
@@ -19,12 +19,13 @@ For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
   vault see tab=N                               the page as roles and names, each with a [ref]
   vault click tab=N ref=R | type tab=N ref=R text="..." | press tab=N key=Enter|Tab|Escape
-  vault login tab=N [account=<email|label|domain>]   the vault types the password itself
+  vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
   vault tick tab=N                              tick a "verify you are human" box once
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
 
 For you (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
+  vault 2fa https://site.example you@example.com [off]     save its authenticator key: Vault types the codes itself
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
@@ -76,6 +77,7 @@ if (OWNER.includes(cmd)) {
     process.exit(await importFlow({ list: rest.includes('--list'), app: APP, run: asOwner }));
   }
   if (cmd === 'add' && rest.length < 2) { console.error('usage: vault add https://site.example you@example.com [label]'); process.exit(1); }
+  if (cmd === '2fa' && !(rest.length === 2 || (rest.length === 3 && rest[2] === 'off'))) { console.error('usage: vault 2fa https://site.example you@example.com [off]'); process.exit(1); }
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   const code = asOwner([cmd, ...rest]);

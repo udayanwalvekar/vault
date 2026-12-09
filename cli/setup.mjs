@@ -31,6 +31,7 @@ function otherVault(app) {
 
 const HOW_TO = [
   ['vault add <site> <you@…>', 'save one login by hand (typed, never shown)'],
+  ['vault 2fa <site> <you@…>', 'save its authenticator key; Vault types codes'],
   ['vault import', 'bring in your saved Chrome passwords'],
   ['vault list', 'what is saved: sites and usernames, never passwords'],
   ['vault lock', 'stop every sign-in; only you unlock'],

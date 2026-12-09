@@ -1,15 +1,21 @@
 // A fake website for tests, one sign-in style per port, so each is its own "site" (origin).
 // It records every form post: which host it went to and whether it carried the test password.
 import http from 'node:http';
+import { totp } from '../gateway/totp.mjs';
 
 const page = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
 const form = (action, inner) => `<form method="post" action="${action}">${inner}<button type="submit">Sign in</button></form>`;
 const EMAIL = '<label>Email <input name="email" type="email" autocomplete="username"></label>';
 const PASS = '<label>Password <input name="password" type="password" autocomplete="current-password"></label>';
 
-export function startSite({ user, pass, ports, record }) {
+// Authenticator sites accept the code for now, or the one just before or after (clocks drift), as real sites do.
+const codeOk = (key, c) => [-30e3, 0, 30e3].some(d => totp({ secret: key }, Date.now() + d).code === c);
+const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>${label} <input name="otp" autocomplete="one-time-code" inputmode="numeric"></label>`);
+
+export function startSite({ user, pass, ports, record, totpKey }) {
   const servers = [];
-  const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw' };
+  const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
+    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage' };
   for (const port of Object.keys(kinds)) {
     const kind = kinds[port];
     const s = http.createServer((req, res) => {
@@ -17,7 +23,8 @@ export function startSite({ user, pass, ports, record }) {
         if (req.method === 'POST') {
           let decoded = ''; try { decoded = [...new URLSearchParams(body).values()].join('\n'); } catch {}
           let email = null; try { email = new URLSearchParams(body).get('email'); } catch {}
-          record.push({ host: req.headers.host, path: req.url, email, carriedPassword: body.includes(pass) || decoded.includes(pass) });
+          let otp = null; try { const q = new URLSearchParams(body); otp = q.get('otp') ?? q.get('totpmfa'); } catch {}
+          record.push({ host: req.headers.host, path: req.url, email, otp, carriedPassword: body.includes(pass) || decoded.includes(pass) });
         }
         const f = new URLSearchParams(body);
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': 'sid=ok; path=/' }); res.end(); };
@@ -52,6 +59,38 @@ export function startSite({ user, pass, ports, record }) {
             ? html(page('Check your email', form('/code', '<label>Code <input name="code" autocomplete="one-time-code" inputmode="numeric"></label>')))
             : html(page('Sign in', '<p>Wrong password</p>' + form('/', EMAIL + PASS)));
           if (req.method === 'POST' && req.url === '/code') return f.get('code') === '123456' ? home() : html(page('Wrong code', ''));
+          return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        // Two-step sign-in with an authenticator app. The password page, then the code page.
+        const passwordOk = () => req.method === 'POST' && req.url === '/' && f.get('email') === user && f.get('password') === pass;
+        const takeCode = () => codeOk(totpKey, f.get('otp') || '') ? home() : html(page('Wrong code', CODEFORM('/otp')));
+        if (kind === 'totp') {
+          if (passwordOk()) return html(page('Two-step verification', CODEFORM('/otp')));
+          if (req.method === 'POST' && req.url === '/otp') return takeCode();
+          return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        if (kind === 'choose') {   // asks how to send the code first; no code box until the person picks
+          if (passwordOk()) return html(page('How should we check it is you?', '<p><a href="/app">Authenticator app</a></p><p><a href="/sms">Text message</a></p>'));
+          if (req.url === '/app') return html(page('Enter the code from your app', CODEFORM('/otp', 'Code')));
+          if (req.url === '/sms') return html(page('We texted you', CODEFORM('/otp', 'Code')));
+          if (req.method === 'POST' && req.url === '/otp') return takeCode();
+          return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        if (kind === 'digits') {   // six one-digit boxes; the page moves the cursor along and sends the form at the last digit
+          if (passwordOk()) return html(page('Enter your 6-digit code', `<form id="f" method="post" action="/otp"><input type="hidden" name="otp">${
+            [0, 1, 2, 3, 4, 5].map(i => `<input class="d" maxlength="1" inputmode="numeric" aria-label="Digit ${i + 1}">`).join('')}<button type="submit">Verify</button></form><script>
+            const ds = [...document.querySelectorAll('.d')];
+            ds.forEach((d, i) => d.addEventListener('input', () => { if (d.value && ds[i + 1]) ds[i + 1].focus();
+              if (ds.every(x => x.value)) { f.otp.value = ds.map(x => x.value).join(''); f.submit(); } }));</script>`));
+          if (req.method === 'POST' && req.url === '/otp') return takeCode();
+          return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        if (kind === 'samepage') {   // name, password and code in one form (as authenticationtest.com does)
+          if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass && codeOk(totpKey, f.get('totpmfa') || '') ? home() : html(page('Wrong', '<p>Wrong password or code</p>'));
+          return html(page('Please sign in', form('/', EMAIL + PASS + '<input type="text" name="totpmfa" placeholder="123456" id="totpmfa">')));
+        }
+        if (kind === 'codeaway') {   // the code form would send the code to another site
+          if (passwordOk()) return html(page('Two-step verification', CODEFORM(`http://127.0.0.1:${ports.two}/steal-code`)));
           return html(page('Sign in', form('/', EMAIL + PASS)));
         }
         if (kind === 'inject') {   // a page on the saved site that shows ?m= as HTML, as a careless site might
