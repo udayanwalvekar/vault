@@ -73,6 +73,13 @@ version_lt() {   # is dotted version $1 below $2? (any number of parts)
 }
 field() { plutil -extract "$1" raw -o - "$2" 2>/dev/null; }
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+links_inside() {   # does every link in folder $1 point to something inside it? (Chrome's own app has a few, all inside)
+  local d l t; d=$(cd "$1" && pwd -P) || return 1
+  while IFS= read -r -d '' l; do
+    t=$(readlink -f "$l" 2>/dev/null || true)
+    case "$t" in "$d"/*) ;; *) return 1 ;; esac
+  done < <(find "$d" -type l -print0)
+}
 newer() {   # is version $1 above $2?
   local a1 a2 a3 b1 b2 b3
   IFS=. read -r a1 a2 a3 <<<"$1"; IFS=. read -r b1 b2 b3 <<<"$2"
@@ -151,7 +158,7 @@ OWNC="$APP/chrome/Google Chrome.app"; KEEP_CHROME=''
 if [ -d "$OWNC" ] && ! version_lt "$(chrome_version "$OWNC")" "$SYSC"; then
   # The vault's own copy is as new as the one in /Applications, or newer: keep that very copy (it moves across at the
   # swap). A new copy would make macOS check Chrome again, in a "Verifying Google Chrome" window, at every update.
-  if [ -z "$(find "$APP/chrome" -type l -print -quit)" ] && codesign --verify --deep --strict "$OWNC" 2>/dev/null && [ "$(team_of "$OWNC")" = "$GOOGLE_TEAM" ]; then KEEP_CHROME=1
+  if links_inside "$APP/chrome" && codesign --verify --deep --strict "$OWNC" 2>/dev/null && [ "$(team_of "$OWNC")" = "$GOOGLE_TEAM" ]; then KEEP_CHROME=1
   elif version_lt "$SYSC" "$(chrome_version "$OWNC")"; then fail "the vault's own Chrome is damaged and the one in /Applications is older. Update Chrome, then run vault repair."
   fi
 fi
