@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -122,6 +122,15 @@ case "$cmd" in
     printf '%s' "$key" | admin 2fa "$1" "$2"; key=''
     ;;
   list|unlock) admin "$cmd" ;;
+  codes)   # authenticator codes between two of your Macs, over Tailscale; vault resolves the addresses before sudo
+    case "${1:-}" in
+      '') admin codes ;;
+      serve) [ $# -eq 3 ] || fail "usage: vault codes serve"; admin codes serve "$2" "$3" ;;
+      from) [ $# -eq 4 ] || fail "usage: vault codes from <the other Mac's Tailscale name> <pairing code>"; admin codes from "$2" "$3" "$4" ;;
+      stop) admin codes stop ;;
+      *) fail "usage: vault codes [serve | from <the other Mac> <pairing code> | stop]" ;;
+    esac
+    ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;
   import)
     # Chrome's list and key are read as you (macOS asks you once), decrypted in memory and piped straight to the
@@ -158,5 +167,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, 2fa, codes, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

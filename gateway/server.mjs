@@ -10,6 +10,7 @@ import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
 import { login, originOf, codeBoxes, enterCode, pageText, codePageKind } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
+import { Codes } from './codes.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
 const ALLOW_HTTP_LOCAL = process.env.VAULT_ALLOW_HTTP_LOCAL === '1';   // tests only
@@ -26,6 +27,9 @@ const log = rec => { appendFileSync(LOG, JSON.stringify({ ts: new Date().toISOSt
 
 const store = await new Store(join(DIR, 'store')).open();
 await store.selfTest();
+// Authenticator codes from another Mac you own, or kept here for one (vault codes): off until the owner pairs two Macs.
+const codes = new Codes({ dir: DIR, store, log, allowLocal: ALLOW_HTTP_LOCAL });
+store.remote = codes; codes.start();
 const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1' }).start();
 const tabs = new Map(); let nextTab = 1;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
@@ -48,11 +52,13 @@ function capped(origin) {
 const CODE_STEP_MS = 180e3;
 const ASK_OWNER = 'get the code (an email: from the inbox if you can read it; a text or an app: ask the owner), vault type it into this ref, then press Enter';
 async function secondStep(t, s, ref) {
+  if (!store.hasCode(s.origin, s.username) && codes.state.from) await codes.sync();   // a key just saved on the other Mac
   const hasKey = store.hasCode(s.origin, s.username);
   if (hasKey) {
     const r = await enterCode(t, store, s, { allowHttpLocal: ALLOW_HTTP_LOCAL });
     if (r.result !== 'needs_code') return r;
     ref = ref ?? await t.codeBox().catch(() => null);
+    if (r.keeper) return { result: 'needs_code', origin: s.origin, ref, authenticator: true, why: `the authenticator key for this login is on the owner's other Mac, and it gave no code: ${r.keeper}. Tell the owner the site and that reason; or ${ASK_OWNER}` };
     if (r.kind === 'sent') {   // one more try is allowed after the agent picks the app instead
       t.codeStep = { ...s, at: Date.now(), url: await t.url() };
       return { result: 'needs_code', origin: s.origin, ref, authenticator: true, why: 'the site sent a code by text or email. An authenticator key is saved for this login: if the page offers an authenticator app instead, pick it, then run vault login again. Otherwise ' + ASK_OWNER };
@@ -83,7 +89,7 @@ const COMMANDS = {
   async tick({ tab }) { return tabOf(tab).tick(); },
   async close({ tab }) { const t = tabOf(tab); await t.close(); tabs.delete(t.id); return { ok: true }; },
   async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?') }))) }; },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.logins().length, tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   async lock() { await store.lock(); return { locked: true }; },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
@@ -188,14 +194,21 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
           let k = null; try { k = parseKey(JSON.parse(body).key); } catch {}
           body = '';
           if (!k) res = { error: 'that is not an authenticator key. Paste the key the site shows next to its QR code (letters A to Z and digits 2 to 7), or an otpauth:// link' };
-          else { await store.setCode(head.origin, head.username, k); res = { saved: true, ...totp(k) }; }
+          else { const { keyOnly } = await store.setCode(head.origin, head.username, k, { keyOnly: codes.serving }); res = { saved: true, keyOnly, ...totp(k) }; }
         }
       }
-      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp })) };
-      else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.index().length };
-      else res = { error: 'admin commands: import, remove, 2fa, list, unlock, status' };
+      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp, keyOnly: !!e.keyOnly, fromOther: !e.totp && codes.has(e.origin, e.username) ? codes.state.from.name : undefined })) };
+      else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.logins().length };
+      else if (head.cmd === 'codes') {
+        // Authenticator codes between two of the owner's Macs, over Tailscale (gateway/codes.mjs).
+        if (head.action === 'serve') res = await codes.serve(String(head.host ?? ''), String(head.name ?? ''));
+        else if (head.action === 'from') res = await codes.pairWith(String(head.host ?? ''), String(head.code ?? ''), String(head.name ?? ''));
+        else if (head.action === 'stop') res = await codes.stop();
+        else { await codes.sync(); res = codes.status(); }
+      }
+      else res = { error: 'admin commands: import, remove, 2fa, codes, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: 'admin ' + String(head.cmd).slice(0, 20), result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
+    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (head.cmd === 'codes' && head.action ? ' ' + String(head.action) : '')).slice(0, 30), result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
     conn.end(JSON.stringify(res) + '\n');
   });
 });
@@ -204,5 +217,5 @@ admin.listen(ADMIN_SOCK, () => chmodSync(ADMIN_SOCK, 0o600));
 // Installed, the owner's group may connect to the socket; in tests only the owner.
 server.listen(SOCK, () => { chmodSync(SOCK, process.env.VAULT_SOCK_GROUP === '1' ? 0o660 : 0o600); log({ event: 'started' }); console.log('gateway ready'); });
 
-const stop = async () => { server.close(); admin.close(); await browser.stop(); process.exit(0); };
+const stop = async () => { server.close(); admin.close(); codes.close(); await browser.stop(); process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

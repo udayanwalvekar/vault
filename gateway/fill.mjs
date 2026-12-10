@@ -180,7 +180,14 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   let code = null, codeBox = null;
   if (store.hasCode(origin, entry.username)) {
     const b = ((await codeBoxes(tab, origin, { strictText: false })) || []).filter(x => x.id !== pw.id && x.id !== userBox?.id);
-    if (b.length === 1 && await sameForm(tab, b[0], pw)) { codeBox = b; code = await freshCode(store, origin, entry.username); track(null, null, codeBox); }
+    if (b.length === 1 && await sameForm(tab, b[0], pw)) {
+      try { code = await freshCode(store, origin, entry.username); }
+      catch (e) {   // the key is on the owner's other Mac (vault codes), and it gave no code
+        if (store.localHas(origin, entry.username)) throw e;
+        secret = null; return { result: 'needs_code', origin, account: entry.username, authenticator: true, why: `the authenticator key for this login is on the owner's other Mac, and it gave no code: ${e.message}. Nothing was sent; tell the owner the site and that reason` };
+      }
+      codeBox = b; track(null, null, codeBox);
+    }
   }
   // While the form is sent, no request may carry the password (or the code) in its address: a form sent by GET would put
   // it in the address bar, the history and every reply about the page. Such a request is stopped before it leaves.
@@ -269,8 +276,9 @@ async function sameForm(tab, a, b) {
 
 // The code for now. One about to run out may be stale by the time the site checks it: wait for the next one.
 async function freshCode(store, origin, username) {
-  const { left } = await store.code(origin, username);
-  if (left < 4) await sleep(left * 1000 + 500);
+  const first = await store.code(origin, username);   // one ask only, unless it is about to run out (the key may be on another Mac)
+  if (first.left >= 4) return first.code;
+  await sleep(first.left * 1000 + 500);
   return (await store.code(origin, username)).code;
 }
 
@@ -308,7 +316,8 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
   const boxes = kind === 'app' || kind === 'ask' ? await codeBoxes(tab, origin, { strictText: true }) : null;
   if (!boxes) return { result: 'needs_code', origin, kind };
   const before = await tab.url();
-  let code = await freshCode(store, origin, username);
+  let code; try { code = await freshCode(store, origin, username); }
+  catch (e) { if (store.localHas(origin, username)) throw e; return { result: 'needs_code', origin, kind, keeper: e.message }; }   // the other Mac gave no code
   const guard = await tab.guardAddresses([code]);
   try {
     const no = await typeCode(tab, origin, boxes, code);

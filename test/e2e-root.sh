@@ -75,6 +75,26 @@ r=$(vt login tab="$tab"); page=$(vt see tab="$tab")
 check "signed in with password and authenticator code, typed by the vault" "$(printf '%s' "$r" | grep -q '"result":"signed_in"' && printf '%s' "$r" | grep -q '"two_step"' && printf '%s' "$page" | grep -q 'Login Success'; echo $?)" "$(printf '%s' "$r" | cut -c1-140) | page: $(printf '%s' "$page" | grep -oi '[^"]\{0,30\}success[^"]\{0,30\}' | head -1)"
 vt close tab="$tab" >/dev/null
 
+echo "== codes between two Macs, over Tailscale (this Mac plays both)"
+TS=''; for b in /usr/local/bin/tailscale /opt/homebrew/bin/tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do [ -x "$b" ] && { TS=$b; break; }; done
+TSIP=$( [ -n "$TS" ] && sudo -u "$U" "$TS" ip -4 2>/dev/null | head -1 || true)
+if [ -z "$TSIP" ]; then echo "  (skipped: Tailscale is not running on this Mac)"; else
+  vr() { /bin/bash "$APP/bin/vault-root" "$@" 2>&1; }
+  s=$(vr codes serve "$TSIP" "E2E Key Mac"); pc=$(printf '%s' "$s" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' | head -1)
+  check "the key Mac listens on its Tailscale address, from the hidden account" "$(lsof -nP -a -u "$ACCT" -iTCP@"$TSIP":47465 -sTCP:LISTEN >/dev/null 2>&1; echo $?)" "$TSIP, pairing code ${pc:+shown}"
+  p=$(vr codes from "$TSIP" "${pc:-none}" "E2E Agent Mac")
+  check "paired over Tailscale; the agents' Mac sees the key kept there" "$(printf '%s' "$p" | grep -q 'Paired with E2E Key Mac. It keeps 1 authenticator key'; echo $?)" "$(printf '%s' "$p" | head -1)"
+  st=$(vr codes)
+  check "vault codes shows both sides" "$(printf '%s' "$st" | grep -q 'keeps 1 authenticator key for E2E Agent Mac' && printf '%s' "$st" | grep -q 'gets codes from E2E Key Mac'; echo $?)" "$(printf '%s' "$st" | head -1 | cut -c1-100)"
+  s=$(vr codes serve "$TSIP" "E2E Key Mac"); pc=$(printf '%s' "$s" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' | head -1)
+  x=$("$APP/node" "$REPO/test/e2e-codes.mjs" "$TSIP" "${pc:-none}" "$ASITE" "$AUSER" "$AKEY" 2>&1)
+  check "a stand-in other Mac gets the right code over Tailscale, and only the code" "$(printf '%s' "$x" | grep -q '"match":true'; echo $?)" "$x"
+  g=$(grep -c '"codes code".*"given"' "$DATA/log.jsonl" 2>/dev/null || true)
+  x=$(vr codes stop)
+  check "codes stop: the key Mac stops listening and logged the code it gave" "$(printf '%s' "$x" | grep -q 'no longer gives codes' && ! lsof -nP -iTCP@"$TSIP":47465 -sTCP:LISTEN >/dev/null 2>&1 && [ "${g:-0}" -ge 1 ]; echo $?)" "$(printf '%s' "$x" | head -1); codes logged: ${g:-0}"
+  OUTS="${OUTS:-}$s$p$st$x"
+fi
+
 echo "== self-update"
 serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"
