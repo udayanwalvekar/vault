@@ -17,6 +17,7 @@ APP=/Library/AgentVault-t DATA=/Library/AgentVault-t-data RUN=/Library/AgentVaul
 LABEL=club.udayan.agent-vault.t ACCT=_agentvault_t GRP=_agentvaultusers_t
 TR=/Library/AgentVault-testrel SRC=/Library/AgentVault-testrel-src
 SITE=https://the-internet.herokuapp.com TUSER=tomsmith TPASS='SuperSecretPassword!'   # public practice login, printed on that page
+ASITE=https://authenticationtest.com AUSER=totp@authenticationtest.com APASS='pa$$w0rd' AKEY=I65VU7K5ZQL7WB4E   # public practice login + authenticator key, printed on its page
 PASSES=0 FAILS=0 OUTS=''
 check() { if [ "$2" = 0 ]; then PASSES=$((PASSES+1)); echo "PASS $1${3:+  $3}"; else FAILS=$((FAILS+1)); echo "FAIL $1${3:+  $3}"; fi; }
 as_user() { sudo -u "$U" "$@"; }
@@ -52,6 +53,8 @@ check "nothing the vault runs listens on a network port" "$([ -n "$pids" ] && [ 
 check "the vault command is in /usr/local/bin" "$([ "$(readlink /usr/local/bin/vault-t)" = "$APP/bin/vault" ]; echo $?)"
 st=$(vt status); check "you (in its group) reach the gateway" "$(printf '%s' "$st" | grep -q '"version":"0.0.1"'; echo $?)" "$st"
 check "the self-update job is loaded" "$(launchctl print "system/$LABEL.update" >/dev/null 2>&1; echo $?)"
+chrome_node() { stat -f %i "$APP/chrome/Google Chrome.app" 2>/dev/null || echo none; }
+CH0=$(chrome_node)   # the browser copy made at install: updates keep this very copy, so macOS doesn't check Chrome again
 
 echo "== a real sign-in"
 printf '%s' "$TPASS" | sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" add "$SITE" "$TUSER" >/dev/null
@@ -62,10 +65,21 @@ ev=$(vt eval tab="$tab" code=1 2>&1); check "no way to run code in the page" "$(
 fo=$(vt open url=file:///etc/hosts); check "file:// refused" "$(printf '%s' "$fo" | grep -q 'only https'; echo $?)"
 vt close tab="$tab" >/dev/null; for t in $(vt tabs | grep -o '"tab":[0-9]*' | cut -d: -f2); do vt close tab="$t" >/dev/null; done
 
+echo "== a real sign-in with an authenticator code"
+admin_t() { sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
+printf '%s' "$APASS" | admin_t add "$ASITE" "$AUSER" >/dev/null
+k=$(printf '%s' "$AKEY" | admin_t 2fa "$ASITE" "$AUSER" 2>&1)
+check "the owner saves the site's authenticator key" "$(printf '%s' "$k" | grep -q '^Saved'; echo $?)" "$(printf '%s' "$k" | head -1)"
+tab=$(vt open url="$ASITE/totpChallenge/" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
+r=$(vt login tab="$tab"); page=$(vt see tab="$tab")
+check "signed in with password and authenticator code, typed by the vault" "$(printf '%s' "$r" | grep -q '"result":"signed_in"' && printf '%s' "$r" | grep -q '"two_step"' && printf '%s' "$page" | grep -q 'Login Success'; echo $?)" "$(printf '%s' "$r" | cut -c1-140) | page: $(printf '%s' "$page" | grep -oi '[^"]\{0,30\}success[^"]\{0,30\}' | head -1)"
+vt close tab="$tab" >/dev/null
+
 echo "== self-update"
 serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"
-st=$(vt status); check "every login kept across the update" "$(printf '%s' "$st" | grep -q '"logins":1,'; echo $?)" "$st"
+check "the update kept the vault's own Chrome copy (no new macOS check)" "$([ "$(chrome_node)" = "$CH0" ]; echo $?)" "$CH0 -> $(chrome_node)"
+st=$(vt status); check "every login kept across the update" "$(printf '%s' "$st" | grep -q '"logins":2,'; echo $?)" "$st"
 tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p'); r=$(vt login tab="$tab"); vt close tab="$tab" >/dev/null
 check "signing in still works after the update" "$(printf '%s' "$r" | grep -q '"result":"signed_in"'; echo $?)" "$(printf '%s' "$r" | cut -c1-80)"
 serve "$SRC/tampered"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
@@ -91,20 +105,23 @@ check "updates off: the background check does nothing" "$([ "$(ver)" = 0.0.2 ]; 
 /bin/bash "$APP/bin/vault-root" updates on >/dev/null; rm -f "$STATE/checked"
 /bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
 check "with no tab open, the background check updates" "$([ "$(ver)" = 0.0.6 ]; echo $?)" "$(ver)"
+check "after a rollback and another update, still the same Chrome copy" "$([ "$(chrome_node)" = "$CH0" ] && [ -x "$APP/chrome/Google Chrome.app/Contents/MacOS/Google Chrome" ]; echo $?)" "$CH0 -> $(chrome_node)"
 /bin/bash "$APP/bin/vault-root" update --background >/dev/null 2>&1
 check "it checks at most once a day" "$([ -n "$(find "$STATE/checked" -mmin -5)" ] && grep -c 'updated' "$STATE/update.log" | grep -q '^2$'; echo $?)" "$(tail -2 "$STATE/update.log" | tr '\n' ' ')"
 out=$(/bin/bash "$APP/bin/vault-root" repair 2>&1); st=$(vt status)
-check "repair puts the same version back and keeps every login" "$(printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":1'; echo $?)" "$st"
+check "repair puts the same version back and keeps every login" "$(printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":2'; echo $?)" "$st"
 [ "$FAILS" = 0 ] || printf '%s\n' "$out" | tail -8
 
 echo "== the installer, run again"
 out=$(as_user env HOME="$UHOME" VAULT_INSTANCE=t /bin/bash "$REPO/install.sh" </dev/null 2>&1); st=$(vt status)
-check "run again on the newest version: repairs, every login kept" "$(printf '%s' "$out" | grep -q 'repairing' && printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":1'; echo $?)" "$st"
+check "run again on the newest version: repairs, every login kept" "$(printf '%s' "$out" | grep -q 'repairing' && printf '%s' "$st" | grep -q '"version":"0.0.6","locked":false,"logins":2'; echo $?)" "$st"
 
 echo "== the password never leaves the vault"
 leaks=0
 for f in "$DATA/log.jsonl" "$DATA/gateway.out" "$DATA/gateway.err" "$STATE/update.log" "$STATE/update.out"; do [ -f "$f" ] && grep -qF "$TPASS" "$f" && { echo "  found in $f"; leaks=1; }; done
 printf '%s' "$OUTS" | grep -qF "$TPASS" && { echo "  found in command output"; leaks=1; }
+for f in "$DATA/log.jsonl" "$DATA/gateway.out" "$DATA/gateway.err"; do [ -f "$f" ] && grep -qF "$AKEY" "$f" && { echo "  authenticator key found in $f"; leaks=1; }; done
+printf '%s' "$OUTS" | grep -qF "$AKEY" && { echo "  authenticator key found in command output"; leaks=1; }
 # The practice page prints its own test password, so Chrome's page cache holds it; everything else must not.
 grep -rlF "$TPASS" "$DATA/profile" 2>/dev/null | grep -vE '/(Cache|Code Cache)/' | head -3 | sed 's/^/  found in /' | grep . && leaks=1
 check "not in any reply, log or browser file" "$leaks"

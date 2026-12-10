@@ -115,13 +115,14 @@ async function waitFor(tab, test, ms) {
 async function onPage(tab, field) { try { return await inPage(tab, field, 'function () { return this.isConnected; }') === true; } catch { return false; } }
 
 export async function login(tab, store, opts = {}) {
-  let pw = null, secret = null;
-  try { return await signIn(tab, store, opts, (f, s) => { pw = f; secret = s; }); }
+  let pw = null, secret = null, codeBox = null;
+  try { return await signIn(tab, store, opts, (f, s, c) => { if (f) { pw = f; secret = s; } if (c) codeBox = c; }); }
   finally {
     // Whatever happened, a password box the vault filled never outlives the sign-in with its value in it, and no other
-    // box on the page keeps the password either.
+    // box on the page keeps the password either. A code box it filled is emptied too.
     if (pw && await onPage(tab, pw)) { try { await inPage(tab, pw, CLEAR); } catch {} }
     if (secret) await emptyPasswordBoxes(tab);
+    await emptyBoxes(tab, codeBox);
     secret = null;
   }
 }
@@ -143,8 +144,10 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
 
+  let userBox = null;   // the box the vault typed the username into, never taken for a code box
   // Two-step sign-in: the name first, then the password on the next screen.
   if (!pw) {
+    userBox = anchor;
     const r = await typeSecretInto(tab, anchor, entry.username, false);
     if (r !== 'ok') return { result: 'refused', why: 'the cursor jumped to another box', origin };
     if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
@@ -156,6 +159,7 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
     if (originOf(pw.docUrl) !== origin) return { result: 'refused', why: 'password box is on a different site', origin };
     const user = fields.filter(f => isUserBox(f) && f.frameId === pw.frameId && f.order < pw.order).pop();
     if (user) {
+      userBox = user;
       const r = await typeSecretInto(tab, user, entry.username, false);
       if (r !== 'ok') return { result: 'refused', why: 'the cursor jumped to another box', origin };
     }
@@ -172,12 +176,27 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   if (r !== 'ok') { secret = null; return { result: 'refused', why: 'the cursor jumped away from the password box; nothing was left on the page', origin }; }
   tab.filled.add(pw.id);
   if (!(await checkPassed(tab))) { secret = null; return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin }; }
-  // While the form is sent, no request may carry the password in its address (a form sent by GET would put it in the
-  // address bar, the history and every reply about the page). Such a request is stopped before it leaves the browser.
-  const guard = await tab.guardAddresses(secret);
+  // A code box in the password's own form (some sites ask for both at once): with a saved key, the vault fills it too.
+  let code = null, codeBox = null;
+  if (store.hasCode(origin, entry.username)) {
+    const b = ((await codeBoxes(tab, origin, { strictText: false })) || []).filter(x => x.id !== pw.id && x.id !== userBox?.id);
+    if (b.length === 1 && await sameForm(tab, b[0], pw)) { codeBox = b; code = await freshCode(store, origin, entry.username); track(null, null, codeBox); }
+  }
+  // While the form is sent, no request may carry the password (or the code) in its address: a form sent by GET would put
+  // it in the address bar, the history and every reply about the page. Such a request is stopped before it leaves.
+  const guard = await tab.guardAddresses([secret, code].filter(Boolean));
   secret = null;
-  try { return await afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry }); }
-  finally { await guard.stop(); }
+  try {
+    if (codeBox) {
+      const no = await typeCode(tab, origin, codeBox, code);
+      code = null;
+      if (no) return { result: 'refused', why: no, origin };
+      if (!(await inPage(tab, pw, FOCUS, true).catch(() => false))) return { result: 'refused', why: 'the cursor could not go back to the password box', origin };   // Enter sends the password's form
+    }
+    const done = await afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry });
+    return codeBox && done.result === 'signed_in' ? { ...done, two_step: 'authenticator code, typed by the vault' } : done;
+  }
+  finally { code = null; await guard.stop(); }
 }
 
 async function afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry }) {
@@ -190,12 +209,121 @@ async function afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry })
   let calm = 0;
   while (Date.now() < end) {
     await sleep(300);
-    if (guard.blocked) return { result: 'refused', why: 'this form would put the password in the page address, so the vault stopped it', origin };
+    if (guard.blocked) return { result: 'refused', why: 'this form would put the password in the page address, so the vault stopped it', origin, account: entry.username };
     const gone = !(await onPage(tab, pw));
     let now, f; try { now = await tab.url(); f = await findFields(tab); } catch { calm = 0; continue; }   // mid-navigation
     const pwShown = gone ? f.some(x => isPwBox(x) && x.frameId === mainFrame) : f.some(isPwBox);
     if ((gone || now !== before) && !pwShown) { if (++calm >= 5) return { result: 'signed_in', origin, account: entry.username, url: now }; }
     else calm = 0;
   }
-  return { result: 'not_signed_in', why: 'the password box is still there: wrong password, a code, or a bot check', origin };
+  return { result: 'not_signed_in', why: 'the password box is still there: wrong password, a code, or a bot check', origin, account: entry.username };
+}
+
+// The second step, after the vault's own password on this same site. The vault types an authenticator code only into a
+// box that clearly asks for one (a bare "code" or "verify" is not enough: a search or promo box must never get it), or
+// a row of one-digit boxes on a page that talks about a code, and only on a page that asks for an authenticator code,
+// not one that says a code was sent by text or email.
+const CODE_HINT = /one.?time|otp|totp|authenticator|2fa|mfa|two.?factor|two.?step|2.?step|verification.?code|security.?code|auth.?code|passcode/i;
+const ASKS_CODE = /authenticat|two.?factor|two.?step|2.?step|2fa|mfa|multi.?factor|verification code|security code|one.?time|\b6.?digit|six.?digit|code (from|in) (your|the) .{0,30}app/i;
+const SENT_CODE = /text message|\bsms\b|we (sent|texted|emailed)|sent (a|the|your) code|check your (email|phone|inbox)|ending in \d/i;
+const BY_APP = /authenticator|authentication app|code (from|in) (your|the) .{0,30}app/i;
+
+export async function pageText(tab) {
+  try {
+    const { executionContextId } = await tab.send('Page.createIsolatedWorld', { frameId: await tab.mainFrameId(), worldName: 'agent-vault' });
+    const { result } = await tab.send('Runtime.evaluate', { expression: "(document.body && document.body.innerText || '').slice(0, 20000)", contextId: executionContextId, returnByValue: true });
+    return String(result.value || '');
+  } catch { return ''; }
+}
+// What kind of second-step page this is: 'app' (wants an authenticator code), 'sent' (a code sent by text or email),
+// 'ask' (asks how to check it's you, or about a code, without saying which), or null.
+export function codePageKind(text) {
+  if (BY_APP.test(text)) return 'app';
+  if (SENT_CODE.test(text)) return 'sent';
+  if (ASKS_CODE.test(text)) return 'ask';
+  return null;
+}
+
+export async function codeBoxes(tab, origin, { strictText } = {}) {
+  const mainFrame = await tab.mainFrameId();
+  const f = (await findFields(tab)).filter(x => x.frameId === mainFrame && originOf(x.docUrl) === origin && !['password', 'checkbox', 'radio', 'submit', 'button', 'image', 'file', 'search'].includes(x.type));
+  const hinted = f.filter(x => /one-time-code/i.test(x.attrs.autocomplete || '') || CODE_HINT.test([x.attrs.autocomplete, x.attrs.name, x.attrs.id, x.attrs.placeholder, x.attrs['aria-label']].join(' ')));
+  if (hinted.length) return [hinted[0]];
+  const digits = f.filter(x => x.attrs.maxlength === '1');
+  if (digits.length >= 4 && (strictText === undefined ? ASKS_CODE.test(await pageText(tab)) : strictText)) return digits;
+  return null;
+}
+
+const VALUE_LEN = `function () { return (this.value || '').length; }`;
+const SAME_FORM = `function (o) { return !!this.form && this.form === o.form; }`;
+async function sameForm(tab, a, b) {
+  if (a.frameId !== b.frameId) return false;
+  try {
+    const { executionContextId } = await tab.send('Page.createIsolatedWorld', { frameId: a.frameId, worldName: 'agent-vault' });
+    const oa = (await tab.send('DOM.resolveNode', { backendNodeId: a.id, executionContextId })).object.objectId;
+    const ob = (await tab.send('DOM.resolveNode', { backendNodeId: b.id, executionContextId })).object.objectId;
+    const r = await tab.send('Runtime.callFunctionOn', { objectId: oa, functionDeclaration: SAME_FORM, arguments: [{ objectId: ob }], returnByValue: true });
+    return r.result.value === true;
+  } catch { return false; }
+}
+
+// The code for now. One about to run out may be stale by the time the site checks it: wait for the next one.
+async function freshCode(store, origin, username) {
+  const { left } = await store.code(origin, username);
+  if (left < 4) await sleep(left * 1000 + 500);
+  return (await store.code(origin, username)).code;
+}
+
+// Types the code into the code box(es), once their form is checked to send to the same site. Returns null when typed,
+// or why not (with the boxes emptied again).
+async function typeCode(tab, origin, boxes, code) {
+  const targets = await inPage(tab, boxes[0], FORM_TARGETS).catch(() => null);
+  if (!Array.isArray(targets) || targets.some(u => originOf(u) !== origin)) return 'this form would send the code to another site';
+  let typed = true;
+  if (boxes.length > 1) {   // one digit per box; the page may move the cursor along by itself
+    if (boxes.length < code.length) typed = false;
+    for (let i = 0; typed && i < code.length; i++) {
+      if (!(await inPage(tab, boxes[i], FOCUS, false).catch(() => false))) { typed = false; break; }
+      await tab.send('Input.insertText', { text: code[i] });
+      if ((await inPage(tab, boxes[i], VALUE_LEN).catch(() => 1)) !== 1) typed = false;
+    }
+  } else if (!(await inPage(tab, boxes[0], FOCUS, false).catch(() => false))) typed = false;
+  else {
+    await tab.send('Input.insertText', { text: code });
+    const n = await inPage(tab, boxes[0], VALUE_LEN).catch(() => code.length);   // a page that sends the form at the last digit has moved on
+    if (n !== code.length) typed = false;
+  }
+  if (typed) return null;
+  await emptyBoxes(tab, boxes);
+  return 'the cursor jumped away from the code box; the code was taken back off the page';
+}
+async function emptyBoxes(tab, boxes) { for (const b of boxes || []) if (await onPage(tab, b)) { try { await inPage(tab, b, CLEAR); } catch {} } }
+
+// The second step on its own page: types the code into the code box of the site the vault just signed in to, then
+// waits until that box is gone. The agent is paused on the tab meanwhile and only hears what happened. Any request
+// whose address would carry the code is stopped, and the code box is emptied whatever happens.
+export async function enterCode(tab, store, { origin, username }, { allowHttpLocal = false } = {}) {
+  if (originOf(await tab.url()) !== origin || !okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'the page is not the site the vault signed in to', origin };
+  const kind = codePageKind(await pageText(tab));
+  const boxes = kind === 'app' || kind === 'ask' ? await codeBoxes(tab, origin, { strictText: true }) : null;
+  if (!boxes) return { result: 'needs_code', origin, kind };
+  const before = await tab.url();
+  let code = await freshCode(store, origin, username);
+  const guard = await tab.guardAddresses([code]);
+  try {
+    const no = await typeCode(tab, origin, boxes, code);
+    code = null;
+    if (no) return { result: 'refused', why: no, origin };
+    // Pages that send the form by themselves at the last digit have already moved on; the rest get Enter.
+    if (await onPage(tab, boxes[0]) && await tab.url() === before) await pressEnter(tab);
+    const end = Date.now() + 12000; let calm = 0;
+    while (Date.now() < end) {
+      await sleep(300);
+      if (guard.blocked) return { result: 'refused', why: 'this form would put the code in the page address, so the vault stopped it', origin };
+      let now, still, pwShown; try { now = await tab.url(); still = await codeBoxes(tab, origin, { strictText: false }); pwShown = (await findFields(tab)).some(isPwBox); } catch { calm = 0; continue; }
+      if (!still && !pwShown && (now !== before || !(await onPage(tab, boxes[0])))) { if (++calm >= 5) return { result: 'signed_in', origin, account: username, url: now, two_step: 'authenticator code, typed by the vault' }; }
+      else calm = 0;
+    }
+    return { result: 'not_signed_in', why: 'the site did not take the authenticator code: the saved key may be wrong (the owner can save it again with vault 2fa)', origin, account: username };
+  } finally { code = null; await guard.stop(); await emptyBoxes(tab, boxes); }
 }

@@ -180,20 +180,23 @@ export class Tab {
     return { result: 'needs_human', why: 'the check did not pass after one tick; a person has to do it' };
   }
 
-  // Stops any request from this tab whose address carries the secret, as typed or encoded. On only while a form
-  // the vault filled is being sent; every other request goes on untouched.
-  async guardAddresses(secret) {
-    const forms = [...new Set([secret, encodeURIComponent(secret), new URLSearchParams({ x: secret }).toString().slice(2)])];
+  // Stops any request from this tab whose address carries a secret (the password, or an authenticator code), as typed
+  // or encoded. On only while a form the vault filled is being sent; every other request goes on untouched. A secret
+  // made only of digits counts only as a number of its own, not inside a longer one (a timestamp, an id).
+  async guardAddresses(secrets) {
+    const list = (Array.isArray(secrets) ? secrets : [secrets]).filter(Boolean);
+    const forms = [...new Set(list.filter(x => !/^\d+$/.test(x)).flatMap(x => [x, encodeURIComponent(x), new URLSearchParams({ x }).toString().slice(2)]))];
+    const numbers = list.filter(x => /^\d+$/.test(x)).map(x => new RegExp('(^|\\D)' + x + '(\\D|$)'));
     const g = { blocked: false };
     const off = this.b.on(async m => {
       if (m.sessionId !== this.sessionId || m.method !== 'Fetch.requestPaused') return;
       const { requestId, request } = m.params;
-      const hit = forms.some(f => request.url.includes(f));
+      const hit = forms.some(f => request.url.includes(f)) || numbers.some(r => r.test(request.url));
       if (hit) g.blocked = true;
       await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
     });
     await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); off(); forms.length = 0; };
+    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); off(); forms.length = 0; numbers.length = 0; };
     return g;
   }
 

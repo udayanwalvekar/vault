@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | 2fa | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -113,6 +113,14 @@ case "$cmd" in
     [ -n "$secret" ] || fail "no password typed; nothing saved"
     printf '%s' "$secret" | admin add "$1" "$2" ${3:+"$3"}; secret=''
     ;;
+  2fa)
+    { [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = off ]; }; } || fail "usage: vault 2fa https://site.example you@example.com [off]"
+    if [ "${3:-}" = off ]; then admin 2fa "$1" "$2" off; exit; fi
+    printf 'Authenticator key for %s on %s\n(the code the site shows next to its QR code, or an otpauth:// link; not shown): ' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+    IFS= read -rs key </dev/tty || key=''; printf '\n' >/dev/tty
+    [ -n "$key" ] || fail "nothing typed; nothing saved"
+    printf '%s' "$key" | admin 2fa "$1" "$2"; key=''
+    ;;
   list|unlock) admin "$cmd" ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;
   import)
@@ -150,5 +158,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, 2fa, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac
