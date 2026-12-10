@@ -32,7 +32,8 @@ INST=${VAULT_INSTANCE:-}   # tests only: a second copy, which reads its releases
 case "$INST" in ''|[a-z]|[a-z][a-z0-9]|[a-z][a-z0-9][a-z0-9]) ;; *) stop "VAULT_INSTANCE must be a short lowercase name." ;; esac
 
 echo
-say "Vault: your agents sign in to websites with your saved passwords, without ever seeing one."
+say "Vault: your agents sign in to websites with your saved passwords and"
+say "authenticator codes, without ever seeing them."
 echo
 if [ -f "/Library/AgentVault${INST:+-$INST}/config" ]; then
   say "Vault is already installed here: this updates it, or repairs it if it is the newest."

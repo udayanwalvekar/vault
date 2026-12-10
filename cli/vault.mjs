@@ -13,7 +13,8 @@ const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick',
 const OWNER = ['add', '2fa', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
-const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords, without ever seeing one.
+const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords
+and authenticator codes, without ever seeing them.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}

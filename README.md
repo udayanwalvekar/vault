@@ -1,6 +1,6 @@
 # Vault
 
-Your AI agents sign in to websites with your saved passwords, without ever seeing one.
+Your AI agents sign in to websites with your saved passwords and authenticator codes, without ever seeing them.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
