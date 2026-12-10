@@ -46,29 +46,30 @@ export class Store {
     await exec(['put', this.dir, origin, username], secret);
     const all = this.index(); const old = all.find(e => e.origin === origin && e.username === username);
     const list = all.filter(e => e !== old);
-    list.push({ origin, username, tag, madeByAgent, added: new Date().toISOString(), ...(old && old.totp ? { totp: true } : {}) });   // a new password keeps its authenticator key
+    list.push({ origin, username, tag, madeByAgent, added: new Date().toISOString(), ...(old && old.totp ? { totp: true } : {}), ...(old && old.shared ? { shared: true } : {}) });   // a new password keeps its authenticator key
     this.saveIndex(list);
   }
 
-  // Authenticator keys: one per saved login, put in and taken out by the owner only. On a Mac that keeps keys for
-  // another Mac (vault codes serve) a key may have no password next to it: keyOnly.
+  // Authenticator keys: one per saved login, put in and taken out by the owner only. A key saved while this Mac keeps
+  // keys for other Macs (vault codes serve) is shared with them, and may have no password next to it (keyOnly).
   // `remote`, when set, is the other Mac that keeps keys for this one: { has(origin, username), code(origin, username) }.
   localHas(origin, username) { return this.index().some(e => e.origin === origin && e.username === username && e.totp); }
-  localKeys() { return this.index().filter(e => e.totp).map(e => [e.origin, e.username]); }
+  sharedHas(origin, username) { return this.index().some(e => e.origin === origin && e.username === username && e.totp && e.shared); }
+  sharedKeys() { return this.index().filter(e => e.totp && e.shared).map(e => [e.origin, e.username]); }
   hasCode(origin, username) { return this.localHas(origin, username) || !!this.remote?.has(origin, username); }
-  async setCode(origin, username, key, { keyOnly = false } = {}) {
+  async setCode(origin, username, key, { share = false } = {}) {
     const list = this.index(); let e = list.find(x => x.origin === origin && x.username === username);
-    if (!e && !keyOnly) throw new Error('no saved login for that site and username: save it first with vault add');
+    if (!e && !share) throw new Error('no saved login for that site and username: save it first with vault add');
     await exec(['put', this.dir, KEYNAME(origin), username], JSON.stringify(key));
     if (!e) { e = { origin, username, keyOnly: true, added: new Date().toISOString() }; list.push(e); }
-    e.totp = true; this.saveIndex(list);
-    return { keyOnly: !!e.keyOnly };
+    e.totp = true; if (share) e.shared = true; this.saveIndex(list);
+    return { keyOnly: !!e.keyOnly, shared: !!e.shared };
   }
   async dropCode(origin, username) {
     try { await exec(['del', this.dir, KEYNAME(origin), username]); } catch {}
     const list = this.index(); const e = list.find(x => x.origin === origin && x.username === username && x.totp);
     if (!e) return 0;
-    if (e.keyOnly) this.saveIndex(list.filter(x => x !== e)); else { delete e.totp; this.saveIndex(list); }
+    if (e.keyOnly) this.saveIndex(list.filter(x => x !== e)); else { delete e.totp; delete e.shared; this.saveIndex(list); }
     return 1;
   }
   // The code for now, into the gateway's memory only. Never logged, never sent to an agent.
@@ -85,7 +86,6 @@ export class Store {
   async seal(name, user, value) { await exec(['put', this.dir, name, user], value); }
   async unseal(name, user) { return (await exec(['get', this.dir, name, user])).toString('utf8'); }
   async unsealDel(name, user) { await exec(['del', this.dir, name, user]); }
-  logins() { return this.index().filter(e => !e.keyOnly); }
 
   // At every start: seal and open a throwaway secret, so a broken chip key or vault fails loudly, not at first sign-in.
   async selfTest() {

@@ -5,7 +5,7 @@
 //   import                              JSON lines on stdin: { origin, username, secret[, tag] }
 //   add <origin> <username> [label]     the secret on stdin, never as an argument
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
-//   codes [serve <host> <name> | from <host> <pairing code> <name> | stop]   authenticator codes between two of your Macs
+//   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
 //   remove <origin> <username> | list | unlock | status
 import net from 'node:net';
 import { join } from 'node:path';
@@ -14,8 +14,8 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <code> <name> | stop] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
-const [action, a1, a2, a3] = cmd === 'codes' ? process.argv.slice(3) : [];
+if (!['import', 'add', '2fa', 'codes', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+const [action, a1, a2] = cmd === 'codes' ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
 c.on('error', e => { console.error('cannot reach the vault gateway: ' + e.message); process.exit(2); });
@@ -28,11 +28,11 @@ c.on('end', () => {
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (cmd === 'list') {
     if (!r.logins.length) console.log('No saved logins yet. vault add or vault import puts some in.');
-    const logins = r.logins.filter(e => !e.keyOnly), keys = r.logins.filter(e => e.keyOnly);
+    const logins = r.logins.filter(e => !e.keyOnly), keys = r.logins.filter(e => e.shared);
     for (const e of logins.sort((a, b) => a.site.localeCompare(b.site))) console.log(`${clean(e.site)}  ${clean(e.username)}${e.label ? '  [' + clean(e.label) + ']' : ''}${e.twoStep ? '  + authenticator code' : e.fromOther ? '  + authenticator code from ' + clean(e.fromOther) : ''}`);
     if (logins.length) console.log(`\n${n(logins.length, 'login')}. Passwords are never shown.`);
     if (keys.length) {
-      console.log(`\nAuthenticator keys kept here for your other Mac (no password here):`);
+      console.log(`\nAuthenticator keys this Mac shares with your other Macs:`);
       for (const e of keys.sort((a, b) => a.site.localeCompare(b.site))) console.log(`${clean(e.site)}  ${clean(e.username)}`);
     }
   }
@@ -40,7 +40,7 @@ c.on('end', () => {
   else if (cmd === 'add') console.log(r.imported === 1 ? `Saved. Agents can now sign in to ${clean(origin)} as ${clean(username)}.` : 'Not saved: give the site as https://host, and a username.');
   else if (cmd === 'remove') console.log(r.removed ? `Removed ${clean(username)} on ${clean(origin)}.` : `No saved login for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === '2fa' && off) console.log(r.removed ? `Vault no longer types authenticator codes for ${clean(username)} on ${clean(origin)}.` : `No authenticator key was saved for ${clean(username)} on ${clean(origin)}.`);
-  else if (cmd === '2fa') console.log((r.keyOnly ? `Saved here. When ${clean(origin)} asks ${clean(username)} for a code on your other Mac, its Vault gets the code from this Mac.\n`
+  else if (cmd === '2fa') console.log((r.shared ? `Saved here, for your other Macs: when ${clean(origin)} asks ${clean(username)} for a code there, Vault gets it from this Mac.\n`
     : `Saved. When ${clean(origin)} asks ${clean(username)} for a code, Vault types it.\n`)
     + `If the site asks for a code to finish turning it on, type ${r.code.replace(/^(\d{3})(\d+)$/, '$1 $2')} (good for ${r.left} more seconds).`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
@@ -50,7 +50,7 @@ c.on('end', () => {
 });
 c.on('connect', async () => {
   c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
-    : cmd === 'codes' ? (action === 'serve' ? { cmd, action, host: a1, name: a2 } : action === 'from' ? { cmd, action, host: a1, code: a2, name: a3 } : { cmd, action })
+    : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }
   if (cmd === 'add') {
@@ -59,6 +59,10 @@ c.on('connect', async () => {
     let secret = ''; for await (const chunk of process.stdin) secret += chunk;
     if (!secret) { console.error('no password given'); process.exit(1); }
     c.write(JSON.stringify({ origin, username, tag, secret }) + '\n');
+  }
+  if (cmd === 'codes' && action === 'from') {
+    let code = ''; for await (const chunk of process.stdin) code += chunk;
+    c.write(JSON.stringify({ code: code.trim() }) + '\n');
   }
   if (cmd === '2fa' && !off) {
     let key = ''; for await (const chunk of process.stdin) key += chunk;
@@ -74,11 +78,12 @@ function codesText(r) {
   const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } };
   const time = iso => { try { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); } catch { return '?'; } };
   if (action === 'serve') return [
-    'This Mac now keeps authenticator keys for one other Mac of yours, over Tailscale.',
-    '', 'On the Mac your agents use, run this (it works once, in the next 10 minutes):',
-    `  vault codes from ${clean(r.host)} ${clean(r.pairing)}`,
-    '', r.keys ? `This Mac already keeps ${r.keys} key${r.keys === 1 ? '' : 's'}. Add more with:` : 'Then save each site\'s key on this Mac:',
-    '  vault 2fa https://site.example you@example.com'].join('\n');
+    'This Mac now keeps authenticator keys for your other Macs, over Tailscale.',
+    '', 'On the Mac your agents use, run:', `  vault codes from ${clean(r.host)}`,
+    'and type this pairing code when it asks (it works once, in the next 10 minutes):', `  ${clean(r.pairing)}`,
+    '', r.keys ? `This Mac already shares ${r.keys} key${r.keys === 1 ? '' : 's'}. Add more with:` : 'Then save each site\'s key on this Mac:',
+    '  vault 2fa https://site.example you@example.com',
+    'Keys you save here from now on are the ones your other Macs can get codes for.'].join('\n');
   if (action === 'from') return `Paired with ${clean(r.paired)}. ` + (r.error ? `It did not answer yet: ${clean(r.error)}`
     : `It keeps ${r.keys} authenticator key${r.keys === 1 ? '' : 's'} for this Mac: when one of those sites asks for a code, Vault gets it from there.`)
     + '\nStop it any time with: vault codes stop (here, or on the other Mac).';
@@ -92,7 +97,7 @@ function codesText(r) {
   const out = [];
   if (r.keeps) {
     const k = r.keeps;
-    out.push(`This Mac keeps ${k.keys} authenticator key${k.keys === 1 ? '' : 's'} for ${k.macs.length ? k.macs.map(m => `${clean(m.name)} (${clean(m.ip)}, paired ${day(m.added)}, ${m.codes_today} code${m.codes_today === 1 ? '' : 's'} given today)`).join(', ') : 'no Mac yet'}.`);
+    out.push(`This Mac shares ${k.keys} authenticator key${k.keys === 1 ? '' : 's'} with ${k.macs.length ? k.macs.map(m => `${clean(m.name)} (${clean(m.ip)}, paired ${day(m.added)}, ${m.codes_today} code${m.codes_today === 1 ? '' : 's'} given today)`).join(', ') : 'no Mac yet'}.`);
     if (k.pairing_open_minutes) out.push(`A pairing code is open for ${k.pairing_open_minutes} more minute${k.pairing_open_minutes === 1 ? '' : 's'}.`);
     if (!k.listening) out.push(`It is not reachable right now (${clean(k.host)}): is Tailscale on?`);
   }

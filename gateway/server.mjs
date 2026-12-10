@@ -52,7 +52,7 @@ function capped(origin) {
 const CODE_STEP_MS = 180e3;
 const ASK_OWNER = 'get the code (an email: from the inbox if you can read it; a text or an app: ask the owner), vault type it into this ref, then press Enter';
 async function secondStep(t, s, ref) {
-  if (!store.hasCode(s.origin, s.username) && codes.state.from) await codes.sync();   // a key just saved on the other Mac
+  if (!store.hasCode(s.origin, s.username)) await codes.syncSoon();   // a key just saved on the other Mac (at most once a minute)
   const hasKey = store.hasCode(s.origin, s.username);
   if (hasKey) {
     const r = await enterCode(t, store, s, { allowHttpLocal: ALLOW_HTTP_LOCAL });
@@ -89,7 +89,7 @@ const COMMANDS = {
   async tick({ tab }) { return tabOf(tab).tick(); },
   async close({ tab }) { const t = tabOf(tab); await t.close(); tabs.delete(t.id); return { ok: true }; },
   async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?') }))) }; },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.logins().length, tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   async lock() { await store.lock(); return { locked: true }; },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
@@ -173,12 +173,12 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       const line = buf.slice(0, i); buf = buf.slice(i + 1);
       if (!head) { try { head = JSON.parse(line); } catch { head = { cmd: 'bad' }; } continue; }
       if (line.trim() && head.cmd === 'import') entry(line);
-      else if (head.cmd === '2fa') body += line;
+      else if (head.cmd === '2fa' || head.cmd === 'codes') body += line;
     }
   });
   conn.on('end', async () => {
     if (buf.trim() && head && head.cmd === 'import') entry(buf);
-    else if (head && head.cmd === '2fa') body += buf;
+    else if (head && (head.cmd === '2fa' || head.cmd === 'codes')) body += buf;
     await chain;
     let res;
     try {
@@ -194,15 +194,15 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
           let k = null; try { k = parseKey(JSON.parse(body).key); } catch {}
           body = '';
           if (!k) res = { error: 'that is not an authenticator key. Paste the key the site shows next to its QR code (letters A to Z and digits 2 to 7), or an otpauth:// link' };
-          else { const { keyOnly } = await store.setCode(head.origin, head.username, k, { keyOnly: codes.serving }); res = { saved: true, keyOnly, ...totp(k) }; }
+          else { const { keyOnly, shared } = await store.setCode(head.origin, head.username, k, { share: codes.serving }); res = { saved: true, keyOnly, shared, ...totp(k) }; }
         }
       }
-      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp, keyOnly: !!e.keyOnly, fromOther: !e.totp && codes.has(e.origin, e.username) ? codes.state.from.name : undefined })) };
-      else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.logins().length };
+      else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp, keyOnly: !!e.keyOnly, shared: !!e.shared, fromOther: !e.totp && codes.has(e.origin, e.username) ? codes.state.from.name : undefined })) };
+      else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.index().length };
       else if (head.cmd === 'codes') {
         // Authenticator codes between two of the owner's Macs, over Tailscale (gateway/codes.mjs).
         if (head.action === 'serve') res = await codes.serve(String(head.host ?? ''), String(head.name ?? ''));
-        else if (head.action === 'from') res = await codes.pairWith(String(head.host ?? ''), String(head.code ?? ''), String(head.name ?? ''));
+        else if (head.action === 'from') { let code = ''; try { code = String(JSON.parse(body).code ?? ''); } catch {} body = ''; res = await codes.pairWith(String(head.host ?? ''), code, String(head.name ?? '')); }
         else if (head.action === 'stop') res = await codes.stop();
         else { await codes.sync(); res = codes.status(); }
       }

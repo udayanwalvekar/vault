@@ -216,33 +216,34 @@ try {
   const adminB = (args, input) => execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env: envB, input: input ?? '' }).toString();
   const tryAdmin = (f, args) => { try { return f(args); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } };
   const serveOut = adminB(['codes', 'serve', '127.0.0.1', 'Key Mac']);
-  const pairing = (serveOut.match(/vault codes from 127\.0\.0\.1 ([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})/) || [])[1];
+  const pairing = /vault codes from 127\.0\.0\.1\n/.test(serveOut) && (serveOut.match(/\n  ([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})\n/) || [])[1];
   const keptOut = adminB(['2fa', `http://127.0.0.1:${ports.totp}`, USER], TOTP_KEY);                     // the code-page site: no key here any more (7r)
   admin(['2fa', `http://127.0.0.1:${ports.samepage}`, USER, 'off']);                                       // the same-form site: its key moves over
   adminB(['2fa', `http://127.0.0.1:${ports.samepage}`, USER], TOTP_KEY);
-  const wrongPair = tryAdmin(admin, ['codes', 'from', '127.0.0.1', 'AAAA-BBBB-CCCC', 'Agent Mac']);
-  const pairedOut = tryAdmin(admin, ['codes', 'from', '127.0.0.1', pairing || 'none', 'Agent Mac']);
-  check('codes: a wrong pairing code is refused, the right one pairs', !!pairing && /wrong pairing code/.test(wrongPair) && /Paired with Key Mac\. It keeps 2 authenticator keys/.test(pairedOut) && /Saved here\./.test(keptOut),
+  const wrongPair = (() => { try { return admin(['codes', 'from', '127.0.0.1', 'Agent Mac'], 'AAAA-BBBB-CCCC'); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } })();
+  const pairedOut = (() => { try { return admin(['codes', 'from', '127.0.0.1', 'Agent Mac'], pairing || 'none'); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } })();
+  check('codes: a wrong pairing code is refused, the right one pairs', !!pairing && /wrong pairing code/.test(wrongPair) && /Paired with Key Mac\. It keeps 2 authenticator keys/.test(pairedOut) && /Saved here, for your other Macs/.test(keptOut),
     `${pairing ? 'code shown' : 'no code'}; ${wrongPair.trim().slice(0, 60)}; ${pairedOut.split('\n')[0]}`);
   const listA = admin(['list']), listB = adminB(['list']);
-  check('codes: each list says where the keys are', /8711  test-user@example.com  \+ authenticator code from Key Mac/.test(listA) && /kept here for your other Mac[^]*8711  test-user@example\.com/.test(listB),
+  check('codes: each list says where the keys are', /8711  test-user@example.com  \+ authenticator code from Key Mac/.test(listA) && /this Mac shares with your other Macs[^]*8711  test-user@example\.com/.test(listB),
     listA.split('\n').find(l => l.includes('8711')) || 'no 8711 line');
   t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   const logB = () => { try { return readFileSync(join(DIR_B, 'log.jsonl'), 'utf8'); } catch { return ''; } };
   const given = logB().split('\n').filter(l => l.includes('"codes code"') && l.includes('"given"') && l.includes(`:${ports.totp}`)).length;
-  check('codes: signed in with a code from the other Mac (code page)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page) && given === 1, `${r.result} ${r.why || ''}; the key Mac logged ${given} code`);
+  check('codes: signed in with a code from the other Mac (code page)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page) && given >= 1 && given <= 2, `${r.result} ${r.why || ''}; the key Mac logged ${given} code`);   // 2 only when the first was about to run out
   t = (await call('open', { url: `http://127.0.0.1:${ports.samepage}/` })).tab;
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   check('codes: signed in with a code from the other Mac (code in the password form)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.why || ''}`);
-  // Forged and unsigned requests to the key Mac are turned away and logged there.
+  // Forged requests to the key Mac, and a late pairing, are turned away with no text, and logged there.
   const ask = obj => new Promise(res => { const c = net.createConnection({ host: '127.0.0.1', port: 8790 }, () => c.write(JSON.stringify(obj) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => res(o)); c.on('error', e => res('ERR ' + e.message)); });
   const fromId = JSON.parse(readFileSync(join(DIR, 'codes.json'), 'utf8')).from.id;
-  const forged = await ask({ v: 1, kind: 'code', id: fromId, origin: `http://127.0.0.1:${ports.totp}`, username: USER, ts: Date.now(), nonce: randomBytes(18).toString('base64url'), sig: 'x'.repeat(43) });
-  const stranger = await ask({ v: 1, kind: 'code', id: 'nobody', origin: `http://127.0.0.1:${ports.totp}`, username: USER, ts: Date.now(), nonce: randomBytes(18).toString('base64url'), sig: 'x' });
-  const lateHour = await ask({ v: 1, kind: 'pair', code: 'AAAA-BBBB-CCCC', name: 'Thief' });
-  check('codes: forged, unknown and late pairing requests get no code', /not signed by the paired Mac/.test(forged) && /not paired here/.test(stranger) && /no pairing is open/.test(lateHour) && !/"code"/.test(forged + stranger + lateHour),
-    [forged, stranger, lateHour].map(x => (x.match(/"error":"([^"]{0,40})/) || [])[1]).join(' | '));
+  const forged = await ask({ v: 2, id: fromId, ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: randomBytes(12).toString('base64url'), box: randomBytes(40).toString('base64url'), tag: randomBytes(16).toString('base64url') });
+  const stranger = await ask({ v: 2, id: 'nobody', ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: 'x', box: 'x', tag: 'x' });
+  const lateHour = await ask({ v: 2, kind: 'pair', a: randomBytes(32).toString('base64url'), name: 'Thief' });
+  const refusedLines = logB().split('\n').filter(l => /"refused: (a request not sealed|a Mac that is not paired|no pairing open)/.test(l)).length;
+  check('codes: forged, unknown and late pairing requests get no code and no text', forged.trim() === '{"refused":true}' && stranger.trim() === '{"refused":true}' && /"pairing":"closed"/.test(lateHour) && refusedLines >= 3,
+    `${forged.trim()} | ${stranger.trim()} | ${lateHour.trim()}; logged ${refusedLines}`);
   // The key Mac locked: the agent hears plainly that the other Mac gave no code, and why.
   await new Promise(res => { const c = net.createConnection(SOCK_B, () => c.write(JSON.stringify({ cmd: 'lock', caller: 'test' }) + '\n')); c.on('data', () => {}); c.on('end', res); c.on('error', res); });
   t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;

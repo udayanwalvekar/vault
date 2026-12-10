@@ -126,9 +126,15 @@ case "$cmd" in
     case "${1:-}" in
       '') admin codes ;;
       serve) [ $# -eq 3 ] || fail "usage: vault codes serve"; admin codes serve "$2" "$3" ;;
-      from) [ $# -eq 4 ] || fail "usage: vault codes from <the other Mac's Tailscale name> <pairing code>"; admin codes from "$2" "$3" "$4" ;;
+      from)   # the pairing code is typed here, never on a command line (other programs can read those)
+        [ $# -eq 4 ] || fail "usage: vault codes from <the other Mac's Tailscale name>"
+        printf 'Pairing code shown on %s by vault codes serve: ' "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+        IFS= read -r code </dev/tty || code=''
+        [ -n "$code" ] || fail "no pairing code typed; nothing changed"
+        printf '%s' "$code" | admin codes from "$2" "$3"; code=''
+        ;;
       stop) admin codes stop ;;
-      *) fail "usage: vault codes [serve | from <the other Mac> <pairing code> | stop]" ;;
+      *) fail "usage: vault codes [serve | from <the other Mac> | stop]" ;;
     esac
     ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;

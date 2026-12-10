@@ -28,7 +28,7 @@ For you (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
   vault 2fa https://site.example you@example.com [off]     save its authenticator key: Vault types the codes itself
   vault codes serve            keep the authenticator keys on this Mac, for another Mac of yours (over Tailscale)
-  vault codes from <Mac> <pairing code>   get authenticator codes from that Mac instead of keeping keys here
+  vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
   vault codes [stop]           show, or stop, codes between your Macs
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
   vault list                   every saved login: site and username, never the password
@@ -97,7 +97,8 @@ if (OWNER.includes(cmd)) {
 
 // vault codes: Tailscale names and addresses are looked up here, as you, before sudo (root has no say in them).
 function tailscale(args) {
-  for (const bin of ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) {
+  // Never from a folder your account can write to (an agent could put a fake there); pairing would fail safely anyway.
+  for (const bin of ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/usr/local/bin/tailscale']) {
     if (!existsSync(bin)) continue;
     const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 15000 });
     return r.status === 0 ? r.stdout.trim().split('\n')[0].trim() : '';
@@ -115,14 +116,14 @@ function codesCommand(rest) {
     if (!ip) { console.error('vault: ' + noTailscale); return 1; }
     return asOwner(['codes', 'serve', ip, name]);
   }
-  if (action === 'from' && more.length === 2) {
-    const [mac, code] = more;
+  if (action === 'from' && more.length === 1) {
+    const [mac] = more;
     let ip = /^\d+\.\d+\.\d+\.\d+$/.test(mac) ? mac : tailscale(['ip', '-4', mac]);
     if (ip === null) { console.error('vault: ' + noTailscale); return 1; }
     if (!ip) { console.error(`vault: Tailscale does not know a Mac called "${mac}". Run tailscale status to see their names.`); return 1; }
-    return asOwner(['codes', 'from', ip, code, name]);
+    return asOwner(['codes', 'from', ip, name, mac]);   // the pairing code is typed at the prompt, never on a command line
   }
-  console.error('usage: vault codes            show codes between your Macs\n       vault codes serve      on the Mac that keeps the keys\n       vault codes from <Mac> <pairing code>   on the Mac your agents use\n       vault codes stop');
+  console.error('usage: vault codes            show codes between your Macs\n       vault codes serve      on the Mac that keeps the keys\n       vault codes from <Mac>   on the Mac your agents use (it asks for the pairing code)\n       vault codes stop');
   return 1;
 }
 

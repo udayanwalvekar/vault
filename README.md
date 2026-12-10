@@ -24,8 +24,8 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 |---|---|
 | `vault add https://site.com you@mail.com` | Saves one login. You type the password and it's never shown. |
 | `vault 2fa https://site.com you@mail.com` | Saves that login's authenticator key, so Vault types the code itself. Paste the key the site shows next to its QR code. Add `off` at the end to forget it. |
-| `vault codes serve` | On a second Mac of yours: keeps your authenticator keys there instead. It shows a pairing code; save keys there with `vault 2fa`. |
-| `vault codes from <Mac> <pairing code>` | On the Mac your agents use: gets codes from that second Mac over Tailscale, never the keys. `vault codes` shows both sides, `vault codes stop` ends it. |
+| `vault codes serve` | On a second Mac of yours: keeps your authenticator keys there instead. It shows a pairing code; the keys you save there with `vault 2fa` after this are shared. |
+| `vault codes from <Mac>` | On the Mac your agents use: asks for that pairing code, then gets codes from the second Mac over Tailscale, never the keys. `vault codes` shows both sides, `vault codes stop` ends it. |
 | `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
 | `vault list` | Every saved login: the site and the username, never the password. |
 | `vault remove https://site.com you@mail.com` | Deletes one login. |
