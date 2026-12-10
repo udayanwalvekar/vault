@@ -106,8 +106,9 @@ export async function welcome({ app, sock }) {
   try {
     const w = Math.max(10, Math.min(q.cols() - 4, 58)), rule = [['  ' + '┄'.repeat(w), DIM]];
     q.say([[], [['  ✦ ', teal], ['Vault', teal + ';1'], ['  v' + version, DIM]], rule, [], [['  ', '']].concat(bar(0.62, w)), [],
-      [['  Your agents sign in with your saved passwords, without ever seeing one.', '']],
-      [['  Vault types the password itself, and only on the exact site it belongs to.', DIM]], [], rule, []]);
+      [['  Your agents sign in with your saved passwords and authenticator codes,', '']],
+      [['  without ever seeing them.', '']],
+      [['  Vault types them itself, and only on the exact site they belong to.', DIM]], [], rule, []]);
     const rows = [
       s ? [['  ✓ ', teal], ['Runs in its own hidden Mac account and browser', ''], ['  · agents can\'t read either', DIM]]
         : [['  ! ', amber], ['The vault did not answer', ''], ['  · vault repair', DIM]],
