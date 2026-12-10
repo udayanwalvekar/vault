@@ -66,5 +66,14 @@ else
   GH_TOKEN=$(gh auth token --user udayanwalvekar) gh release create "v$V" "$B/$T" "$B/manifest.json" "$B/manifest.sig" \
     --repo udayanwalvekar/vault --title "Vault $V" --notes "$NOTES" --target main
   echo "released $V"
+  # The repo's one-line description on GitHub is the README's opening line, so it keeps up as features are added:
+  # change that line in the same pull request as the feature, and each release copies it across.
+  LINE=$(awk 'NR>1 && NF {print; exit}' README.md); ABOUT="$LINE macOS, Apple silicon."
+  if [[ -z "$LINE" || "$LINE" =~ ^[[:space:]]*[\[\!\<\#\`\|\>] ]]; then
+    echo "release: the README's opening line is not a plain sentence, so the GitHub description was left as it is" >&2
+  else
+    GH_TOKEN=$(gh auth token --user udayanwalvekar) gh api -X PATCH repos/udayanwalvekar/vault -f description="$ABOUT" >/dev/null \
+      && echo "GitHub description: $ABOUT" || echo "release: could not set the GitHub description; set it to: $ABOUT" >&2
+  fi
 fi
 rm -rf "$B"
