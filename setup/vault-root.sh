@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -122,6 +122,21 @@ case "$cmd" in
     printf '%s' "$key" | admin 2fa "$1" "$2"; key=''
     ;;
   list|unlock) admin "$cmd" ;;
+  codes)   # authenticator codes between two of your Macs, over Tailscale; vault resolves the addresses before sudo
+    case "${1:-}" in
+      '') admin codes ;;
+      serve) [ $# -eq 3 ] || fail "usage: vault codes serve"; admin codes serve "$2" "$3" ;;
+      from)   # the pairing code is typed here, never on a command line (other programs can read those)
+        [ $# -eq 4 ] || fail "usage: vault codes from <the other Mac's Tailscale name>"
+        printf 'Pairing code shown on %s by vault codes serve: ' "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+        IFS= read -r code </dev/tty || code=''
+        [ -n "$code" ] || fail "no pairing code typed; nothing changed"
+        printf '%s' "$code" | admin codes from "$2" "$3"; code=''
+        ;;
+      stop) admin codes stop ;;
+      *) fail "usage: vault codes [serve | from <the other Mac> | stop]" ;;
+    esac
+    ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;
   import)
     # Chrome's list and key are read as you (macOS asks you once), decrypted in memory and piped straight to the
@@ -158,5 +173,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, 2fa, codes, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

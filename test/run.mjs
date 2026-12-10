@@ -21,7 +21,11 @@ const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key
 const posts = []; const replies = []; const results = [];
 const SOCK = join(homedir(), `.avt-${process.pid}.sock`);
 const ENCODED = [PASS, encodeURIComponent(PASS), new URLSearchParams({ x: PASS }).toString().slice(2)];   // the password as typed and as an address carries it
-const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test' };
+const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_CODES_PORT: '8790' };
+// A second vault, as if on another Mac, that keeps authenticator keys for the first (vault codes).
+const DIR_B = DIR.replace(/\/?$/, '') + '-keys', SOCK_B = join(homedir(), `.avtb-${process.pid}.sock`);
+const envB = { ...env, VAULT_DIR: DIR_B, VAULT_SOCK: SOCK_B };
+let gwB = null, gwBOut = '';
 const check = (name, pass, detail = '') => { results.push({ name, pass, detail }); console.log((pass ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -203,6 +207,58 @@ try {
     && /no longer types/.test(offOut) && r.result === 'needs_code', `bad: ${badKey ? 'refused' : '?'}; off -> ${r.result}`);
   ownerOut.push(badKey, listed, offOut);
 
+  // 7s. Authenticator codes from another Mac (vault codes): a second vault keeps the key, this one signs in with the
+  // code it gets from there. Here both run on this Mac, over 127.0.0.1 (installed, only Tailscale addresses are taken).
+  mkdirSync(DIR_B, { recursive: true, mode: 0o700 });
+  gwB = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env: envB });
+  gwB.stdout.on('data', d => gwBOut += d); gwB.stderr.on('data', d => gwBOut += d);
+  for (let i = 0; i < 60 && !gwBOut.includes('gateway ready'); i++) await sleep(250);
+  const adminB = (args, input) => execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env: envB, input: input ?? '' }).toString();
+  const tryAdmin = (f, args) => { try { return f(args); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } };
+  const serveOut = adminB(['codes', 'serve', '127.0.0.1', 'Key Mac']);
+  const pairing = /vault codes from 127\.0\.0\.1\n/.test(serveOut) && (serveOut.match(/\n  ([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})\n/) || [])[1];
+  const keptOut = adminB(['2fa', `http://127.0.0.1:${ports.totp}`, USER], TOTP_KEY);                     // the code-page site: no key here any more (7r)
+  admin(['2fa', `http://127.0.0.1:${ports.samepage}`, USER, 'off']);                                       // the same-form site: its key moves over
+  adminB(['2fa', `http://127.0.0.1:${ports.samepage}`, USER], TOTP_KEY);
+  const wrongPair = (() => { try { return admin(['codes', 'from', '127.0.0.1', 'Agent Mac'], 'AAAA-BBBB-CCCC'); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } })();
+  const pairedOut = (() => { try { return admin(['codes', 'from', '127.0.0.1', 'Agent Mac'], pairing || 'none'); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } })();
+  check('codes: a wrong pairing code is refused, the right one pairs', !!pairing && /wrong pairing code/.test(wrongPair) && /Paired with Key Mac\. It keeps 2 authenticator keys/.test(pairedOut) && /Saved here, for your other Macs/.test(keptOut),
+    `${pairing ? 'code shown' : 'no code'}; ${wrongPair.trim().slice(0, 60)}; ${pairedOut.split('\n')[0]}`);
+  const listA = admin(['list']), listB = adminB(['list']);
+  check('codes: each list says where the keys are', /8711  test-user@example.com  \+ authenticator code from Key Mac/.test(listA) && /this Mac shares with your other Macs[^]*8711  test-user@example\.com/.test(listB),
+    listA.split('\n').find(l => l.includes('8711')) || 'no 8711 line');
+  t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  const logB = () => { try { return readFileSync(join(DIR_B, 'log.jsonl'), 'utf8'); } catch { return ''; } };
+  const given = logB().split('\n').filter(l => l.includes('"codes code"') && l.includes('"given"') && l.includes(`:${ports.totp}`)).length;
+  check('codes: signed in with a code from the other Mac (code page)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page) && given >= 1 && given <= 2, `${r.result} ${r.why || ''}; the key Mac logged ${given} code`);   // 2 only when the first was about to run out
+  t = (await call('open', { url: `http://127.0.0.1:${ports.samepage}/` })).tab;
+  r = await call('login', { tab: t }); view = await call('see', { tab: t });
+  check('codes: signed in with a code from the other Mac (code in the password form)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.why || ''}`);
+  // Forged requests to the key Mac, and a late pairing, are turned away with no text, and logged there.
+  const ask = obj => new Promise(res => { const c = net.createConnection({ host: '127.0.0.1', port: 8790 }, () => c.write(JSON.stringify(obj) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => res(o)); c.on('error', e => res('ERR ' + e.message)); });
+  const fromId = JSON.parse(readFileSync(join(DIR, 'codes.json'), 'utf8')).from.id;
+  const forged = await ask({ v: 2, id: fromId, ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: randomBytes(12).toString('base64url'), box: randomBytes(40).toString('base64url'), tag: randomBytes(16).toString('base64url') });
+  const stranger = await ask({ v: 2, id: 'nobody', ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: 'x', box: 'x', tag: 'x' });
+  const lateHour = await ask({ v: 2, kind: 'pair', a: randomBytes(32).toString('base64url'), name: 'Thief' });
+  const refusedLines = logB().split('\n').filter(l => /"refused: (a request not sealed|a Mac that is not paired|no pairing open)/.test(l)).length;
+  check('codes: forged, unknown and late pairing requests get no code and no text', forged.trim() === '{"refused":true}' && stranger.trim() === '{"refused":true}' && /"pairing":"closed"/.test(lateHour) && refusedLines >= 3,
+    `${forged.trim()} | ${stranger.trim()} | ${lateHour.trim()}; logged ${refusedLines}`);
+  // The key Mac locked: the agent hears plainly that the other Mac gave no code, and why.
+  await new Promise(res => { const c = net.createConnection(SOCK_B, () => c.write(JSON.stringify({ cmd: 'lock', caller: 'test' }) + '\n')); c.on('data', () => {}); c.on('end', res); c.on('error', res); });
+  t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
+  r = await call('login', { tab: t });
+  check("codes: a locked key Mac gives no code, and the agent is told why", r.result === 'needs_code' && r.authenticator === true && /other Mac[^]*locked/.test(r.why || ''), `${r.result}: ${(r.why || '').slice(0, 110)}`);
+  adminB(['unlock']);
+  // Stop on the key Mac cuts the agents' Mac off at once.
+  const stopOut = adminB(['codes', 'stop']);
+  t = (await call('open', { url: `http://127.0.0.1:${ports.samepage}/` })).tab;
+  r = await call('login', { tab: t });
+  const statusA = admin(['codes']);
+  check('codes: stop on the key Mac cuts the other Mac off', /no longer gives codes to Agent Mac/.test(stopOut) && r.result === 'needs_code' && /other Mac/.test(r.why || '') && /Not answering/.test(statusA),
+    `${r.result}; ${statusA.split('\n')[0].slice(0, 90)}`);
+  ownerOut.push(serveOut, pairedOut, wrongPair, listA, listB, stopOut, statusA);
+
   // 7g. Several logins on one site: the agent is asked which, and account= picks by email domain or label.
   const OTHER = 'other@corp.test';
   execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'add', `http://127.0.0.1:${ports.plain}`, OTHER, 'work'], { env, input: randomBytes(12).toString('hex') });
@@ -285,7 +341,8 @@ try {
   const hits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => secrets.some(x => x && s.includes(x))).map(([n]) => n);
   // Authenticator codes and keys: the codes the sites received, and both keys, appear in no reply, log or output.
   const codeSecrets = [...new Set(posts.filter(p => p.otp && p.path === '/otp').map(p => p.otp))].concat([TOTP_KEY, WRONG_KEY]);
-  const codeHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => codeSecrets.some(x => x && s.includes(x))).map(([n]) => n);
+  let logTextB = ''; try { logTextB = readFileSync(join(DIR_B, 'log.jsonl'), 'utf8'); } catch {}
+  const codeHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut], ['key Mac log', logTextB], ['key Mac output', gwBOut]].filter(([, s]) => codeSecrets.some(x => x && s.includes(x))).map(([n]) => n);
   const codePosts = posts.filter(p => p.otp && p.path === '/otp').length;   // totp, choose, digits, wrong key
   check('authenticator codes and keys never in replies, log or output', codePosts >= 4 && codeHits.length === 0, `${codePosts} codes sent, ${codeSecrets.length - 2} different; found in: ${codeHits.join(', ') || 'none'}`);
   let saved = -1; try { saved = Number(execFileSync('sqlite3', ['file:' + join(DIR, 'profile/Default/Login Data') + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'no table'; }
@@ -302,8 +359,8 @@ try {
     console.log('BOT CHECK PAGE after 15 s:\n' + (s.page || s.error || '').split('\n').slice(0, 12).join('\n'));
   }
 } finally {
-  gw.kill('SIGTERM'); await sleep(1500); stopSite();
-  rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true });
+  gw.kill('SIGTERM'); if (gwB) gwB.kill('SIGTERM'); await sleep(1500); stopSite();
+  rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true }); rmSync(DIR_B, { recursive: true, force: true }); rmSync(SOCK_B, { force: true });
 }
 const failed = results.filter(r => !r.pass).length;
 console.log(`\n${results.length - failed} of ${results.length} checks passed`);

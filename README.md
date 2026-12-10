@@ -14,7 +14,7 @@ Needs a Mac with Apple silicon on macOS 26 or newer, and Google Chrome. It asks 
 
 Vault does three things:
 
-1. **Your agents sign in by themselves.** When Claude Code or Codex hits a login page, it asks Vault. Vault types the password and the agent carries on with the job. If the site then wants a code from an authenticator app, Vault types that too, once you've saved the site's key with `vault 2fa`. No more stopping to ask you for a password, and no more pasting one into a chat.
+1. **Your agents sign in by themselves.** When Claude Code or Codex hits a login page, it asks Vault. Vault types the password and the agent carries on with the job. If the site then wants a code from an authenticator app, Vault types that too, once you've saved the site's key with `vault 2fa`. The keys can also live on a second Mac of yours instead, which hands this one only the codes, over Tailscale (`vault codes`). No more stopping to ask you for a password, and no more pasting one into a chat.
 2. **They never see the password.** Vault runs in its own hidden account on your Mac, with its own browser. It types a password only on the exact site it was saved for, and the agent's tab is paused while it types. The agent can read the page, click and type, but it can't run code in the page or look inside the password box.
 3. **Your Chrome passwords come in with one question.** Vault sorts them first. Well-known banks, email, cloud, admin panels, social, shopping and government sites stay out, and you can add any of those by hand. The lists can't know every site, so `vault import --list` shows where each one goes before you say yes.
 
@@ -24,6 +24,8 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 |---|---|
 | `vault add https://site.com you@mail.com` | Saves one login. You type the password and it's never shown. |
 | `vault 2fa https://site.com you@mail.com` | Saves that login's authenticator key, so Vault types the code itself. Paste the key the site shows next to its QR code. Add `off` at the end to forget it. |
+| `vault codes serve` | On a second Mac of yours: keeps your authenticator keys there instead. It shows a pairing code; the keys you save there with `vault 2fa` after this are shared. |
+| `vault codes from <Mac>` | On the Mac your agents use: asks for that pairing code, then gets codes from the second Mac over Tailscale, never the keys. `vault codes` shows both sides, `vault codes stop` ends it. |
 | `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
 | `vault list` | Every saved login: the site and the username, never the password. |
 | `vault remove https://site.com you@mail.com` | Deletes one login. |

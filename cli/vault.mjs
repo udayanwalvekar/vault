@@ -10,7 +10,7 @@ import { join } from 'node:path';
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
 const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log'];
-const OWNER = ['add', '2fa', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
+const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords
@@ -27,6 +27,9 @@ For agents (the skill explains each step):
 For you (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
   vault 2fa https://site.example you@example.com [off]     save its authenticator key: Vault types the codes itself
+  vault codes serve            keep the authenticator keys on this Mac, for another Mac of yours (over Tailscale)
+  vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
+  vault codes [stop]           show, or stop, codes between your Macs
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
@@ -81,6 +84,7 @@ if (OWNER.includes(cmd)) {
   if (cmd === '2fa' && !(rest.length === 2 || (rest.length === 3 && rest[2] === 'off'))) { console.error('usage: vault 2fa https://site.example you@example.com [off]'); process.exit(1); }
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
+  if (cmd === 'codes') process.exit(codesCommand(rest));
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
     for (const base of ['.claude/skills', '.codex/skills']) {
@@ -89,6 +93,38 @@ if (OWNER.includes(cmd)) {
     rmSync(join(homedir(), '.config/vault/seen-version'), { force: true });
   }
   process.exit(code);
+}
+
+// vault codes: Tailscale names and addresses are looked up here, as you, before sudo (root has no say in them).
+function tailscale(args) {
+  // Never from a folder your account can write to (an agent could put a fake there); pairing would fail safely anyway.
+  for (const bin of ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/usr/local/bin/tailscale']) {
+    if (!existsSync(bin)) continue;
+    const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 15000 });
+    return r.status === 0 ? r.stdout.trim().split('\n')[0].trim() : '';
+  }
+  return null;
+}
+function codesCommand(rest) {
+  const [action, ...more] = rest;
+  const name = (spawnSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8' }).stdout || '').trim() || 'Mac';
+  const noTailscale = 'Tailscale is not running on this Mac. Install it from https://tailscale.com and sign in (both Macs on the same Tailscale account), then run this again.';
+  if (!action) return asOwner(['codes']);
+  if (action === 'stop' && !more.length) return asOwner(['codes', 'stop']);
+  if (action === 'serve' && !more.length) {
+    const ip = tailscale(['ip', '-4']);
+    if (!ip) { console.error('vault: ' + noTailscale); return 1; }
+    return asOwner(['codes', 'serve', ip, name]);
+  }
+  if (action === 'from' && more.length === 1) {
+    const [mac] = more;
+    let ip = /^\d+\.\d+\.\d+\.\d+$/.test(mac) ? mac : tailscale(['ip', '-4', mac]);
+    if (ip === null) { console.error('vault: ' + noTailscale); return 1; }
+    if (!ip) { console.error(`vault: Tailscale does not know a Mac called "${mac}". Run tailscale status to see their names.`); return 1; }
+    return asOwner(['codes', 'from', ip, name, mac]);   // the pairing code is typed at the prompt, never on a command line
+  }
+  console.error('usage: vault codes            show codes between your Macs\n       vault codes serve      on the Mac that keeps the keys\n       vault codes from <Mac>   on the Mac your agents use (it asks for the pairing code)\n       vault codes stop');
+  return 1;
 }
 
 if (!AGENT.includes(cmd)) { console.error(`vault: no command "${cmd}". vault help lists them.`); process.exit(1); }
