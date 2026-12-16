@@ -16,6 +16,8 @@
 
 **The Chrome import.** Chrome's saved values aren't tied to their site, so something running as you could copy your bank password's saved value under a site of its own. The import leaves out any value that is also saved for a site that stays out.
 
+**Its own browser, apart from yours.** The gateway's browser is a copy of your Google Chrome, checked for Google's signature first. The copy then gets its own name (`club.udayan.agent-vault.chrome`), so macOS never takes it for your Chrome or hands it a link you click. That name change means Vault seals the copy's outer layer itself, so its small launcher runs without Google's extra hardening flags (it stays root-owned and nothing else can change it); Google's signed program inside it is untouched and checked again at every update.
+
 **Locked accounts.** At most 15 sign-ins an hour, and 2 failed tries per site an hour.
 
 ## What it doesn't protect against

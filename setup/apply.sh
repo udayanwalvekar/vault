@@ -5,8 +5,8 @@
 #
 # Nothing changes unless the manifest's two signatures check against the pinned keys (an installed vault's own; on a
 # first install, the keys the installer carries), the tarball matches the manifest, the version is newer (the same
-# only with --repair), and Node.js and Google Chrome carry their makers' signatures. If the new gateway doesn't
-# answer with every login still there, the old version is put back.
+# only with --repair), and Node.js and Google Chrome carry their makers' signatures (Chrome's checked before the vault's
+# copy gets its own name). If the new gateway doesn't answer with every login still there, the old version is put back.
 #
 # What it makes: a hidden account (_agentvault) nobody logs in to, and a group with only you in it;
 # /Library/AgentVault (the program, root-owned), /Library/AgentVault-data (the vault, the browser profile and the
@@ -154,11 +154,22 @@ codesign --verify --strict "$STAGE/app/node" && [ "$(team_of "$STAGE/app/node")"
 # The vault's browser never goes back to an older Chrome than the one it has, or than the release's signed minimum:
 # /Applications is writable by your account, so an old (still Google-signed) Chrome could be put there.
 MINC=$(field min_chrome "$STAGE/manifest.json" || echo 0); SYSC=$(chrome_version "$CHROME_APP")
-OWNC="$APP/chrome/Google Chrome.app"; KEEP_CHROME=''
+# The vault's copy goes by its own name. Under Chrome's own name (com.google.Chrome), macOS took the hidden browser for
+# yours and handed it links you clicked in WhatsApp, Slack or Terminal, so they never opened (16 Dec 2026). Renaming
+# means re-sealing the app's outer layer ourselves; Google's signed program inside (framework, helpers) stays as it is.
+CHROME_ID="$LABEL.chrome"
+bundle_id() { plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
+google_inside() { [ "$(team_of "$1/Contents/Frameworks/Google Chrome Framework.framework")" = "$GOOGLE_TEAM" ]; }
+google_chrome_ok() { codesign --verify --deep --strict "$1" 2>/dev/null && [ "$(team_of "$1")" = "$GOOGLE_TEAM" ]; }   # Google's build, untouched
+vault_chrome_ok() {   # the vault's renamed copy: our name, our seal unbroken since, Google's signed program inside
+  [ "$(bundle_id "$1")" = "$CHROME_ID" ] && codesign --verify --deep --strict "$1" 2>/dev/null && google_inside "$1"
+}
+OWNC="$APP/chrome/Google Chrome.app"; KEEP_CHROME=''; FROM="$CHROME_APP"
 if [ -d "$OWNC" ] && ! version_lt "$(chrome_version "$OWNC")" "$SYSC"; then
   # The vault's own copy is as new as the one in /Applications, or newer: keep that very copy (it moves across at the
   # swap). A new copy would make macOS check Chrome again, in a "Verifying Google Chrome" window, at every update.
-  if links_inside "$APP/chrome" && codesign --verify --deep --strict "$OWNC" 2>/dev/null && [ "$(team_of "$OWNC")" = "$GOOGLE_TEAM" ]; then KEEP_CHROME=1
+  if links_inside "$APP/chrome" && vault_chrome_ok "$OWNC"; then KEEP_CHROME=1
+  elif links_inside "$APP/chrome" && google_chrome_ok "$OWNC"; then FROM="$OWNC"   # a copy from before the rename: rename a clone of it
   elif version_lt "$SYSC" "$(chrome_version "$OWNC")"; then fail "the vault's own Chrome is damaged and the one in /Applications is older. Update Chrome, then run vault repair."
   fi
 fi
@@ -166,11 +177,14 @@ if [ -n "$KEEP_CHROME" ]; then
   version_lt "$(chrome_version "$OWNC")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
   echo "  (keeping the vault's own Chrome $(chrome_version "$OWNC"))"
 else
-  version_lt "$SYSC" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
-  mkdir -p "$STAGE/app/chrome"; cp -Rc "$CHROME_APP" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
-  xattr -cr "$STAGE/app/chrome/Google Chrome.app"                           # Finder and provenance tags fail the strict check
-  codesign --verify --deep --strict "$STAGE/app/chrome/Google Chrome.app" && [ "$(team_of "$STAGE/app/chrome/Google Chrome.app")" = "$GOOGLE_TEAM" ] \
-    || fail "Chrome is not Google's signed build. Nothing changed."
+  version_lt "$(chrome_version "$FROM")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  NEWC="$STAGE/app/chrome/Google Chrome.app"
+  mkdir -p "$STAGE/app/chrome"; cp -Rc "$FROM" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
+  xattr -cr "$NEWC"                                                   # Finder and provenance tags fail the strict check
+  google_chrome_ok "$NEWC" || fail "Chrome is not Google's signed build. Nothing changed."
+  plutil -replace CFBundleIdentifier -string "$CHROME_ID" "$NEWC/Contents/Info.plist" \
+    && codesign --force --sign - --identifier "$CHROME_ID" "$NEWC" 2>/dev/null && vault_chrome_ok "$NEWC" \
+    || fail "could not give the vault's Chrome its own name. Nothing changed."
 fi
 while IFS= read -r -d '' l; do   # no link may point outside the staged copy
   t=$(readlink -f "$l" 2>/dev/null || true)

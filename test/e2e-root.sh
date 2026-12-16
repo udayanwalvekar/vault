@@ -61,6 +61,9 @@ printf '%s' "$TPASS" | sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "
 tab=$(vt open url="$SITE/login" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
 r=$(vt login tab="$tab"); page=$(vt see tab="$tab")
 check "signed in to $SITE by itself" "$(printf '%s' "$r" | grep -q '"result":"signed_in"' && printf '%s' "$page" | grep -q 'secure area'; echo $?)" "$(printf '%s' "$r" | cut -c1-120)"
+cpid=$(pgrep -u "$ACCT" -f "$APP/chrome/Google Chrome.app/Contents/MacOS/Google Chrome" | head -1)
+check "the vault's browser runs under its own name, so macOS never hands it your links" "$([ -n "$cpid" ] && as_user lsappinfo info -only bundleid "$cpid" | grep -q "\"$LABEL.chrome\""; echo $?)" "pid ${cpid:-none}: $(as_user lsappinfo info -only bundleid "${cpid:-0}" 2>/dev/null)"
+check "Google's signed Chrome program is inside it" "$([ "$(codesign -dv "$APP/chrome/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}')" = EQHXZ8M8AV ]; echo $?)"
 ev=$(vt eval tab="$tab" code=1 2>&1); check "no way to run code in the page" "$(printf '%s' "$ev" | grep -q 'no command'; echo $?)"
 fo=$(vt open url=file:///etc/hosts); check "file:// refused" "$(printf '%s' "$fo" | grep -q 'only https'; echo $?)"
 vt close tab="$tab" >/dev/null; for t in $(vt tabs | grep -o '"tab":[0-9]*' | cut -d: -f2); do vt close tab="$t" >/dev/null; done
