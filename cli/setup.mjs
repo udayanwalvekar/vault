@@ -72,7 +72,16 @@ export async function importFlow({ list = false, all = process.argv.includes('--
     if (!tot.sites) { line([['  No saved passwords on secure (https) sites in Google Chrome on this Mac.', '']]); return 0; }
     line([['  Bringing in every saved Chrome password: ', BOLD], [`${plural(tot.logins, 'login')} from ${plural(tot.sites, 'site')}`, ''], [', banks, email, Apple, Google and social included.', DIM]]);
     line([['  Agents still never see a password; Vault types each one only on its own site.', DIM]]);
-    if (!yes && !ask && !watching()) { line([['  Run vault import --all --yes to go ahead.', '']]); return 0; }
+    line([['  A password saved for more than one site stays out. Give each site its own, or use vault add.', DIM]]);
+    let go = yes;
+    if (!go) {
+      let q = ask; const own = !q && watching();
+      if (!q && own) q = new Ask();
+      if (!q) { line([['  Run vault import --all in Terminal to choose, or vault import --all --yes to go ahead.', '']]); return 0; }
+      try { go = (await q.choose('Bring in everything?', [['Yes, bring in everything', 'macOS asks once: your Mac password, then Allow'], ['Not now', 'vault import --all any time']])) === 0; }
+      finally { if (own) q.close(); }
+    }
+    if (!go) return 0;
     return run(['import', '--all']);
   }
   const everyday = groups.everyday || { sites: 0, logins: 0 };

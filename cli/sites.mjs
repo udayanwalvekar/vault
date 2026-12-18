@@ -122,17 +122,29 @@ export function summary() {
   return groups;
 }
 
+// The site a host belongs to, so www.linkedin.com and premium.linkedin.com count as one (a rough registrable domain).
+export function siteOf(host) {
+  const p = host.toLowerCase().split('.');
+  const two = p.length > 2 && /^(co|com|org|net|gov|ac|edu|gen|firm|ind|ltd|plc)$/.test(p[p.length - 2]) && p[p.length - 1].length === 2;
+  return p.slice(two ? -3 : -2).join('.');
+}
+
 function exportIn(everything = false) {
   const keep = new Set(sites().filter(s => goesIn(s.group, everything)).map(s => s.origin));
   // Chrome's saved values aren't tied to their site, and the same password always encrypts to the same bytes. So a
   // value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name: something
   // running as you could have planted that row to have the vault type your bank password into its own page.
-  const outside = new Set(); const all = [];
+  // With everything, no site stays out, so that check has nothing to compare with: instead a value saved for two or
+  // more different sites stays out, because one of them could be the planted one. App rows (android://) don't count:
+  // the vault never types into an app, so a planted app row gains nothing.
+  const outside = new Set(); const all = []; const sitesOf = new Map();
   for (const f of loginFiles()) for (const r of rows(f, true)) {
     const origin = originOf(r.signon_realm); const blob = Buffer.from(r.password_value).toString('base64');
     all.push({ origin, user: r.username_value, blob });
-    if (!origin || !keep.has(origin)) outside.add(blob);
+    if (everything) { if (origin) { const set = sitesOf.get(blob) || new Set(); set.add(siteOf(new URL(origin).hostname)); sitesOf.set(blob, set); } if (origin && !keep.has(origin)) outside.add(blob); }
+    else if (!origin || !keep.has(origin)) outside.add(blob);
   }
+  if (everything) for (const [blob, set] of sitesOf) if (set.size > 1) outside.add(blob);
   const seen = new Set(); let n = 0, held = 0;
   {
     for (const { origin, user, blob } of all) {
@@ -143,7 +155,7 @@ function exportIn(everything = false) {
       process.stdout.write(JSON.stringify({ origin, username: r.username_value, blob }) + '\n'); n++;
     }
   }
-  process.stderr.write(`${n} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for a site that stays out` : '') + '\n');
+  process.stderr.write(`${n} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for ${everything ? 'more than one site' : 'a site that stays out'} (give each site its own password, or add it with vault add)` : '') + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
