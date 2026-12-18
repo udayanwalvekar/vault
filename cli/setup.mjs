@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { Ask, line, watching, bar, colour, TEAL, SKY, AMBER, DIM, BOLD } from './ui.mjs';
-import { summary, sites, GROUP_INFO } from './sites.mjs';
+import { summary, sites, GROUP_INFO, goesIn } from './sites.mjs';
 
 const teal = colour(TEAL), sky = colour(SKY), amber = colour(AMBER);
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -59,13 +59,30 @@ function groupRows(groups) {
 }
 
 // `vault import`: show the groups, ask once, then the root helper brings the everyday ones in.
-export async function importFlow({ list = false, yes = process.argv.includes('--yes'), app, run, ask = null }) {
+export async function importFlow({ list = false, all = process.argv.includes('--all'), yes = process.argv.includes('--yes'), app, run, ask = null }) {
   let groups; try { groups = summary(); } catch (e) { console.error('Could not read Chrome\'s saved passwords: ' + e.message); return 1; }
   if (!Object.keys(groups).length) { line([['  No saved passwords found in Google Chrome on this Mac.', '']]); return 0; }
   if (list) {
     for (const s of sites().sort((a, b) => a.group.localeCompare(b.group) || a.origin.localeCompare(b.origin)))
-      console.log(`${GROUP_INFO[s.group].goesIn ? 'in ' : 'out'}  ${s.origin}  (${GROUP_INFO[s.group].name})`);
+      console.log(`${goesIn(s.group, all) ? 'in ' : 'out'}  ${s.origin}  (${GROUP_INFO[s.group].name})`);
     return 0;
+  }
+  if (all) {
+    const tot = Object.entries(groups).filter(([id]) => goesIn(id, true)).reduce((a, [, g]) => ({ sites: a.sites + g.sites, logins: a.logins + g.logins }), { sites: 0, logins: 0 });
+    if (!tot.sites) { line([['  No saved passwords on secure (https) sites in Google Chrome on this Mac.', '']]); return 0; }
+    line([['  Bringing in every saved Chrome password: ', BOLD], [`${plural(tot.logins, 'login')} from ${plural(tot.sites, 'site')}`, ''], [', banks, email, Apple, Google and social included.', DIM]]);
+    line([['  Agents still never see a password; Vault types each one only on its own site.', DIM]]);
+    line([['  A password saved for more than one site stays out. Give each site its own, or use vault add.', DIM]]);
+    let go = yes;
+    if (!go) {
+      let q = ask; const own = !q && watching();
+      if (!q && own) q = new Ask();
+      if (!q) { line([['  Run vault import --all in Terminal to choose, or vault import --all --yes to go ahead.', '']]); return 0; }
+      try { go = (await q.choose('Bring in everything?', [['Yes, bring in everything', 'macOS asks once: your Mac password, then Allow'], ['Not now', 'vault import --all any time']])) === 0; }
+      finally { if (own) q.close(); }
+    }
+    if (!go) return 0;
+    return run(['import', '--all']);
   }
   const everyday = groups.everyday || { sites: 0, logins: 0 };
   if (!everyday.sites) { line([['  Every site in your Chrome list is a kind that stays out. Add one with vault add.', '']]); return 0; }

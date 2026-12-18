@@ -27,6 +27,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault codes serve` | On a second Mac of yours: keeps your authenticator keys there instead. It shows a pairing code; the keys you save there with `vault 2fa` after this are shared. |
 | `vault codes from <Mac>` | On the Mac your agents use: asks for that pairing code, then gets codes from the second Mac over Tailscale, never the keys. `vault codes` shows both sides, `vault codes stop` ends it. |
 | `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
+| `vault import --all` | Brings in every saved Chrome password on a secure site, banks, email, Apple, Google and social included. Your choice, for when you want agents to handle everything. |
 | `vault list` | Every saved login: the site and the username, never the password. |
 | `vault remove https://site.com you@mail.com` | Deletes one login. |
 | `vault lock` | Stops every sign-in at once. Anyone can lock it, an agent too. Only you can unlock it. |

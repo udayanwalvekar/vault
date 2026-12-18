@@ -144,7 +144,8 @@ case "$cmd" in
     [ "${SUDO_USER:-}" = "$OWNER" ] || fail "run vault import from $OWNER's account"
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."
-    sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" "$APP/cli/sites.mjs" --export \
+    ALL=''; [ "${1:-}" = --all ] && ALL=--all
+    sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" "$APP/cli/sites.mjs" --export $ALL \
       | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" "$APP/cli/import-chrome.mjs" \
       | admin import
     ;;
