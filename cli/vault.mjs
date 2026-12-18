@@ -31,6 +31,7 @@ For you (each asks for your Mac password or Touch ID):
   vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
   vault codes [stop]           show, or stop, codes between your Macs
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
+  vault import --all           bring in every saved Chrome password, banks, email and social included
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
   vault unlock                 open the vault after someone ran "vault lock"
@@ -78,7 +79,7 @@ keepUp();
 if (OWNER.includes(cmd)) {
   if (cmd === 'import') {
     const { importFlow } = await import('./setup.mjs');
-    process.exit(await importFlow({ list: rest.includes('--list'), app: APP, run: asOwner }));
+    process.exit(await importFlow({ list: rest.includes('--list'), all: rest.includes('--all'), app: APP, run: asOwner }));
   }
   if (cmd === 'add' && rest.length < 2) { console.error('usage: vault add https://site.example you@example.com [label]'); process.exit(1); }
   if (cmd === '2fa' && !(rest.length === 2 || (rest.length === 3 && rest[2] === 'off'))) { console.error('usage: vault 2fa https://site.example you@example.com [off]'); process.exit(1); }

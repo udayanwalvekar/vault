@@ -1,6 +1,6 @@
 // Checks for the Chrome sorter: risky kinds of site stay out, everyday ones go in, http never goes in.
 //   node test/sites.mjs
-import { groupOf, GROUP_INFO } from '../cli/sites.mjs';
+import { groupOf, GROUP_INFO, goesIn } from '../cli/sites.mjs';
 
 const want = {
   'https://www.hdfcbank.com': 'money', 'https://paypal.com': 'money', 'https://www.coinbase.com': 'money', 'https://onlinesbi.sbi': 'money',
@@ -24,4 +24,7 @@ const wpAdmin = groupOf('https://blog.example.com', '/wp-admin/');
 if (wpAdmin !== 'admin') { bad++; console.log('FAIL wp-admin path: ' + wpAdmin); }
 const ins = Object.entries(GROUP_INFO).filter(([, g]) => g.goesIn).map(([id]) => id);
 if (ins.join() !== 'everyday') { bad++; console.log('FAIL only everyday sites go in: ' + ins); }
-console.log(bad ? `${bad} failed` : `PASS all ${Object.keys(want).length + 2} sorter checks`); process.exit(bad ? 1 : 0);
+for (const g of ['money', 'google', 'reset', 'gov', 'admin', 'people', 'shop', 'everyday']) if (!goesIn(g, true)) { bad++; console.log('FAIL --all should take ' + g); }
+if (goesIn('http', true)) { bad++; console.log('FAIL --all must still leave http out'); }
+if (goesIn('money') || !goesIn('everyday')) { bad++; console.log('FAIL default import changed'); }
+console.log(bad ? `${bad} failed` : `PASS all ${Object.keys(want).length + 12} sorter checks`); process.exit(bad ? 1 : 0);

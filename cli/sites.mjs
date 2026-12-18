@@ -3,6 +3,7 @@
 // Never reads a password, except in export mode, which hands Chrome's still-encrypted values down a pipe.
 //   node cli/sites.mjs --summary    groups and counts, as JSON
 //   node cli/sites.mjs --export     one JSON line per login that goes in: { origin, username, blob }
+//   node cli/sites.mjs --export --all   the same for every https site, risky kinds included (the owner's choice)
 // The lists are generic: well-known services by kind. Anything not matched counts as everyday and goes in.
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readdirSync } from 'node:fs';
@@ -84,6 +85,10 @@ export const GROUP_INFO = {
   everyday: { name: 'Everyday sites', why: 'Tools, news, learning, subscriptions and the rest.', goesIn: true },
 };
 
+// Whether a group's logins go in. With all (the owner chose vault import --all), every https site goes in; http
+// never does, because the vault only types on https pages.
+export function goesIn(group, all = false) { return all ? group !== 'http' : GROUP_INFO[group].goesIn; }
+
 export function groupOf(origin, path = '') {
   const u = new URL(origin);
   if (u.protocol !== 'https:') return 'http';
@@ -117,8 +122,8 @@ export function summary() {
   return groups;
 }
 
-function exportIn() {
-  const keep = new Set(sites().filter(s => GROUP_INFO[s.group].goesIn).map(s => s.origin));
+function exportIn(everything = false) {
+  const keep = new Set(sites().filter(s => goesIn(s.group, everything)).map(s => s.origin));
   // Chrome's saved values aren't tied to their site, and the same password always encrypts to the same bytes. So a
   // value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name: something
   // running as you could have planted that row to have the vault type your bank password into its own page.
@@ -142,6 +147,6 @@ function exportIn() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv.includes('--export')) exportIn();
+  if (process.argv.includes('--export')) exportIn(process.argv.includes('--all'));
   else process.stdout.write(JSON.stringify(summary()) + '\n');
 }
