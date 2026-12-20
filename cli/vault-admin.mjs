@@ -49,7 +49,7 @@ c.on('end', () => {
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
-  else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"`);
+  else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"${a2 && a2 !== 'me' && a2 !== '-' ? ' --for "' + clean(a2) + '"' : ''}`);
   else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
   process.exit(0);
