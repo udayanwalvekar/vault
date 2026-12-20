@@ -18,6 +18,8 @@
 
 **Its own browser, apart from yours.** The gateway's browser is a copy of your Google Chrome, checked for Google's signature first. The copy then gets its own name (`club.udayan.agent-vault.chrome`), so macOS never takes it for your Chrome or hands it a link you click. That name change means Vault seals the copy's outer layer itself, so its small launcher runs without Google's extra hardening flags (it stays root-owned and nothing else can change it); Google's signed program inside it is untouched and checked again at every update.
 
+**Your documents.** Each file of a document you save with `vault docs add`, and its number, is sealed like a password, so a copy of the disk shows nothing. Your files are read as you, never as administrator, so the command can't be pointed at a file you couldn't open yourself, and each must really be a PDF or a picture (20 MB at most, 10 files). Agents can list documents by name, whose and expiry date, and nothing else: there is no agent command that returns a file or a number. Opening one asks for your Mac password or Touch ID; the copies go into a folder only your account can open, and delete themselves after 30 minutes (a restart empties that folder too).
+
 **Locked accounts.** At most 15 sign-ins an hour, and 2 failed tries per site an hour.
 
 ## What it doesn't protect against
@@ -35,6 +37,8 @@
 - With an authenticator key saved, the password and the second step live on the same Mac, so that site's two-step sign-in no longer protects you from someone who controls this Mac. Save keys only where that is fine; keep banks and your main email on your phone.
 - Keeping the keys on another Mac (`vault codes`) takes the keys off this Mac, but not the codes: the key Mac can't see which page a code is for, so someone who controls the agents' Mac can ask it for codes, up to its limits, while the two are paired. What you gain is that the keys aren't here, every code is logged there, and one command there stops it.
 - Codes sent by text message still need you.
+- An opened document is a normal file for its 30 minutes, readable by anything running as you, agents included, as it would be in your Downloads folder. Open documents when you need them, and close Preview when you're done.
+- A document in the vault opens only on this Mac, like your passwords. Keep the originals somewhere else too (DigiLocker, your cloud drive): if this Mac is lost, the vault's copy is lost with it.
 
 ## Report a problem
 

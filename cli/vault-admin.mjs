@@ -6,6 +6,8 @@
 //   add <origin> <username> [label]     the secret on stdin, never as an argument
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
 //   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
+//   docs add <name> <whose> <until>     the number (one line), then the files as JSON from docs-files.mjs, on stdin
+//   docs open|remove <name> <whose>     open: the document as JSON on stdout, for docs-files.mjs (never a terminal)
 //   remove <origin> <username> | list | unlock | status
 import net from 'node:net';
 import { join } from 'node:path';
@@ -14,8 +16,8 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
-const [action, a1, a2] = cmd === 'codes' ? process.argv.slice(3) : [];
+if (!['import', 'add', '2fa', 'codes', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
 c.on('error', e => { console.error('cannot reach the vault gateway: ' + e.message); process.exit(2); });
@@ -45,12 +47,16 @@ c.on('end', () => {
     + `If the site asks for a code to finish turning it on, type ${r.code.replace(/^(\d{3})(\d+)$/, '$1 $2')} (good for ${r.left} more seconds).`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
+  else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
+  else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"`);
+  else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
   process.exit(0);
 });
 c.on('connect', async () => {
   c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
+    : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }
   if (cmd === 'add') {
@@ -59,6 +65,14 @@ c.on('connect', async () => {
     let secret = ''; for await (const chunk of process.stdin) secret += chunk;
     if (!secret) { console.error('no password given'); process.exit(1); }
     c.write(JSON.stringify({ origin, username, tag, secret }) + '\n');
+  }
+  if (cmd === 'docs' && action === 'add') {
+    // First line: the number (or an empty line). The rest: { files } from docs-files.mjs read, as the owner.
+    const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
+    const all = Buffer.concat(chunks).toString('utf8'); const nl = all.indexOf('\n');
+    let files = null; try { files = JSON.parse(all.slice(nl + 1)).files; } catch {}
+    if (nl < 0 || !Array.isArray(files)) { console.error('vault: no files came through, so nothing was saved'); process.exit(1); }
+    c.write(JSON.stringify({ number: all.slice(0, nl).trim(), files }) + '\n');
   }
   if (cmd === 'codes' && action === 'from') {
     let code = ''; for await (const chunk of process.stdin) code += chunk;

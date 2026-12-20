@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | docs | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -138,6 +138,29 @@ case "$cmd" in
     esac
     ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;
+  docs)
+    # Your files are read as you, never as root, so a path can only reach what you can open yourself. An opened
+    # document goes from the vault account straight to a private folder of yours, through a pipe, never a terminal.
+    [ "${SUDO_USER:-}" = "$OWNER" ] || fail "run vault docs from $OWNER's account"
+    OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
+    yours() { sudo -u "$OWNER" env HOME="$OWNER_HOME" ${INST:+VAULT_DOCS_TEST=1 VAULT_DOCS_MINUTES=0.05} "$APP/node" "$APP/cli/docs-files.mjs" "$@"; }   # test copies: nothing pops up
+    case "${1:-}" in
+      add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
+        [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number]"
+        name=$2 whose=$3 until=$4 ask=$5; shift 5
+        number=''
+        if [ "$ask" = 1 ]; then
+          printf 'Number on %s (not shown; Enter to skip): ' "$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+          IFS= read -rs number </dev/tty || number=''; printf '\n' >/dev/tty
+          number=$(printf '%s' "$number" | LC_ALL=C tr -d '\000-\037\177')
+        fi
+        { printf '%s\n' "$number"; yours read "$@"; } | admin docs add "$name" "$whose" "$until"; number=''
+        ;;
+      open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; admin docs open "$2" "$3" | yours write ;;
+      remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; admin docs remove "$2" "$3" ;;
+      *) fail "usage: vault docs add | open | remove" ;;
+    esac
+    ;;
   import)
     # Chrome's list and key are read as you (macOS asks you once), decrypted in memory and piped straight to the
     # vault account. Nothing touches the disk on the way, and nothing is printed but counts.
@@ -174,5 +197,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, codes, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, 2fa, codes, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac
