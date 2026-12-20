@@ -24,7 +24,7 @@ function rows(file, withBlob) {
   // immutable=1: read as a snapshot without taking Chrome's lock, so Chrome can stay open.
   const db = new DatabaseSync(new URL('file://' + encodeURI(file) + '?immutable=1'), { readOnly: true });
   try {
-    return db.prepare(`select signon_realm, origin_url, username_value, times_used${withBlob ? ', password_value' : ''}
+    return db.prepare(`select signon_realm, origin_url, username_value, times_used${withBlob ? ', password_value, max(date_created, date_password_modified) / 1000000 as changed' : ''}
                        from logins where blacklisted_by_user = 0 and length(password_value) > 0`).all();
   } finally { db.close(); }
 }
@@ -130,17 +130,19 @@ export function siteOf(host) {
 }
 
 // Google takes its password on one page, accounts.google.com. Chrome often saved a Google account's password on another
-// Google page (the Workspace sign-up, myaccount): that login also goes in for accounts.google.com, so the vault can type it there.
+// Google page (the Workspace sign-up, myaccount): a login with an email for a username saved on any https *.google.com page
+// also goes in for accounts.google.com, so the vault can type it there. Google already has that password either way.
 const GOOGLE_SIGNIN = 'https://accounts.google.com';
 const isGoogle = origin => { try { const h = new URL(origin).hostname; return origin.startsWith('https://') && siteOf(h) === 'google.com'; } catch { return false; } };
 
-// Which saved logins go in. rows: { origin (null for app rows), user, blob } from Chrome's files; keep: the sites that go in.
+// Which saved logins go in. rows: { origin (null for app rows), user, blob, changed (when the password was last set) } from
+// Chrome's files; keep: the sites that go in.
 export function pick(rows, keep, everything = false) {
   // Default import: Chrome's saved values aren't tied to their site, and the same password always encrypts to the same
   // bytes. So a value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name:
   // something running as you could have planted that row to have the vault type your bank password into its own page.
-  // With everything (vault import --all), the owner chose to bring in every saved password, reused ones included
-  // (21 Dec 2026): nothing is held back, and that risk is the owner's, written in SECURITY.md.
+  // With everything (vault import --all), the owner chose to bring in every saved password (21 Dec 2026): nothing is held
+  // back, so a planted row is not caught either. That risk is the owner's, written in SECURITY.md.
   const outside = new Set();
   if (!everything) for (const { origin, blob } of rows) if (!origin || !keep.has(origin)) outside.add(blob);
   const seen = new Set(); const out = []; let held = 0;
@@ -150,10 +152,18 @@ export function pick(rows, keep, everything = false) {
     if (outside.has(blob)) { held++; continue; }
     add(origin, user, blob);
   }
-  // Google logins saved on other Google pages, for the sign-in page (after the real accounts.google.com rows, which win).
-  if (everything)
-    for (const { origin, user, blob } of rows)
-      if (origin && origin !== GOOGLE_SIGNIN && keep.has(origin) && isGoogle(origin) && user.includes('@') && !outside.has(blob)) add(GOOGLE_SIGNIN, user, blob);
+  // Google logins saved on other Google pages, for the sign-in page. Email addresses ignore case. A real accounts.google.com
+  // row for that address wins; otherwise the password set most recently on any Google page.
+  if (everything) {
+    const real = new Set(out.filter(l => l.origin === GOOGLE_SIGNIN).map(l => l.username.toLowerCase()));
+    const newest = new Map();
+    for (const r of rows) {
+      if (!r.origin || r.origin === GOOGLE_SIGNIN || !keep.has(r.origin) || !isGoogle(r.origin) || !r.user || !r.user.includes('@')) continue;
+      const k = r.user.toLowerCase(); if (real.has(k)) continue;
+      const was = newest.get(k); if (!was || (Number(r.changed) || 0) > (Number(was.changed) || 0)) newest.set(k, r);
+    }
+    for (const r of newest.values()) add(GOOGLE_SIGNIN, r.user, r.blob);
+  }
   return { logins: out, held };
 }
 
@@ -161,7 +171,7 @@ function exportIn(everything = false) {
   const keep = new Set(sites().filter(s => goesIn(s.group, everything)).map(s => s.origin));
   const all = [];
   for (const f of loginFiles()) for (const r of rows(f, true))
-    all.push({ origin: originOf(r.signon_realm), user: r.username_value, blob: Buffer.from(r.password_value).toString('base64') });
+    all.push({ origin: originOf(r.signon_realm), user: r.username_value, blob: Buffer.from(r.password_value).toString('base64'), changed: r.changed });
   const { logins, held } = pick(all, keep, everything);
   for (const l of logins) process.stdout.write(JSON.stringify(l) + '\n');
   process.stderr.write(`${logins.length} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for a site that stays out (give each site its own password, or add it with vault add)` : '') + '\n');
