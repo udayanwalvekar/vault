@@ -37,7 +37,8 @@ function call(cmd, args = {}) {
 }
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
-const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY });
+const FILE_BYTES = Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(300000)]);   // a statement a site hands out
+const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY, fileBytes: FILE_BYTES });
 const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
@@ -344,6 +345,30 @@ try {
       `${firstAdd.trim().slice(0, 50)}; again: ${secondAdd.trim().slice(5, 60)}; number: ${withNumber.slice(0, 50)}; big: ${tooBig.slice(0, 30)}`);
     admin(['docs', 'remove', 'Driving licence', 'me']);
     rmSync(FILES, { recursive: true, force: true });
+  }
+
+  // 7n. Downloads: an agent downloads a file in the vault's browser; a page can't start one by itself.
+  {
+    let tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/sneaky` })).tab;
+    await sleep(2500);
+    const sneaky = await call('downloads');
+    await call('close', { tab: tt });
+    tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/files` })).tab;
+    const pg = (await call('see', { tab: tt })).page; const link = (pg.match(/\[(\d+)\] link "Download statement"/) || [])[1];
+    const started = await call('download', { tab: tt, ref: link });
+    let list; for (let i = 0; i < 40; i++) { list = await call('downloads'); if ((list.downloads || []).some(d => d.state === 'done')) break; await sleep(250); }
+    const done = (list.downloads || []).find(d => d.state === 'done');
+    const same = !!done && existsSync(done.file) && readFileSync(done.file).equals(FILE_BYTES);
+    const viaUrl = await call('download', { tab: tt, url: `http://127.0.0.1:${ports.plain}/file/statement.pdf` });
+    for (let i = 0; i < 40; i++) { list = await call('downloads'); if ((list.downloads || []).filter(d => d.state === 'done').length === 2) break; await sleep(250); }
+    const second = (list.downloads || []).find(d => d.download === viaUrl.download);
+    const cleared = await call('downloads', { clear: done?.download });
+    const after = await call('downloads');
+    await call('close', { tab: tt });
+    check('downloads: a page alone gets none; an agent downloads by click or address, safe name, byte for byte; clear deletes', (sneaky.downloads || []).length === 0
+      && ['downloading', 'done'].includes(started.state) && same && done.name === '_statement 2026.pdf' && second?.name === '_statement 2026 (2).pdf' && cleared.cleared === done.download && !existsSync(done.file)
+      && after.downloads.length === 1, `page alone: ${(sneaky.downloads || []).length}; ${started.state} -> ${done?.state} ${done?.name}; second ${second?.name}; same bytes: ${same}`);
+    await call('downloads', { clear: second?.download });
   }
 
   // 7i. Review, 9 Dec: a page on the saved site shows injected HTML: a form that would post the password to another site.

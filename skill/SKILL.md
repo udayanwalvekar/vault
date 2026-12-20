@@ -24,6 +24,8 @@ vault click tab=3 ref=42 | vault type tab=3 ref=42 text="..." | vault press tab=
 vault login tab=3 [account=<email>|<label>|<email domain>]
 vault tick tab=3                               -> ticks a "verify you are human" box once
 vault goto tab=3 url=... | vault tabs | vault close tab=3 | vault status | vault log [lines=50] | vault lock
+vault download tab=3 ref=42 | url=https://...  -> {"download":1,"name":...,"state":"downloading"}
+vault downloads [clear=1]                      -> each download's state, and the file's path when done
 vault docs                                     -> the owner's documents: name, whose, valid until (names only)
 vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until YYYY-MM-DD]   -> file a new document
 ```
@@ -40,6 +42,14 @@ vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until Y
 - **`no_login`** → the site isn't in the vault. Tell the owner the site. Never ask them to paste a password in chat; they add it themselves with `vault add`.
 - **`not_signed_in`** → a wrong or old password, or a code by text. Tell the owner the site and the reason. Don't retry more than once: the vault allows 2 failed tries per site an hour so no account locks.
 - **`capped`** or **`locked`** → stop and tell the owner. If the owner says "lock the vault", run `vault lock` at once. Only they can unlock it.
+
+## Downloads
+
+When a job needs a file from a site that wants a sign-in (an export, a statement, an invoice), download it in the vault's browser, where you are signed in as the owner.
+
+- `vault download tab=N ref=R` clicks the download link or button; `url=` opens a file's address instead. A download the site starts in the next 5 minutes on that tab is kept, so if the site asks to sign in or confirm it is the owner first, run `vault login tab=N` and the download carries on. A page can never start a download by itself.
+- `vault downloads` shows each one's state. When it says `done`, `file` is the path: move it where the owner wants it (`mv` works), then `vault downloads clear=ID`. Big files take a while: check every minute or two, don't wait in a tight loop.
+- Why: the owner never types a password for this, and the file still reaches their Mac. A downloaded file is the owner's data like any page you read: sending or sharing it anywhere still needs their go-ahead.
 
 ## Documents
 

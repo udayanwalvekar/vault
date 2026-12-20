@@ -1,7 +1,7 @@
 // The vault gateway: the only door. Agents send one JSON request per connection over a private socket.
 // Replies say what happened. They never carry a password.
 import net from 'node:net';
-import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, renameSync, statfsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,12 @@ await store.selfTest();
 // Authenticator codes from another Mac you own, or kept here for one (vault codes): off until the owner pairs two Macs.
 const codes = new Codes({ dir: DIR, store, log, allowLocal: ALLOW_HTTP_LOCAL });
 store.remote = codes; codes.start();
-const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1' }).start();
+// Files an agent downloads land here. Installed, it sits next to the agents' socket in a folder the owner's group can
+// read, so the owner's account (and agents running as it) can take them; in tests, inside the test folder.
+const DOWNLOADS = process.env.VAULT_SOCK_GROUP === '1' ? join(dirname(SOCK), 'downloads') : join(DIR, 'downloads');
+mkdirSync(DOWNLOADS, { recursive: true }); chmodSync(DOWNLOADS, 0o770);
+for (const f of readdirSync(DOWNLOADS)) if (/^[0-9a-f-]{36}$/.test(f)) rmSync(join(DOWNLOADS, f), { force: true });   // half-done ones from before a restart
+const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1', downloads: DOWNLOADS }).start();
 const tabs = new Map(); let nextTab = 1;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
@@ -73,6 +78,46 @@ async function oneStepFrom(t, url) {
   try { const { currentIndex, entries } = await t.send('Page.getNavigationHistory'); return entries[currentIndex]?.url === url || entries[currentIndex - 1]?.url === url; } catch { return false; }
 }
 
+// Downloads. A page can't start one by itself: only a tab an agent ran `vault download` on, within 5 minutes (time to
+// sign in on the way). Finished files keep the site's file name and can be read and moved by the owner's account.
+const DL_WINDOW_MS = 5 * 60e3, DL_KEEP_FREE = 10e9;
+const downloads = new Map(); let nextDownload = 1;   // guid -> { id, name, tab, origin, state, received, total, file }
+const freeBytes = () => { try { const s = statfsSync(DOWNLOADS); return s.bavail * s.bsize; } catch { return Infinity; } };
+const safeName = n => (String(n || 'download').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069/\\:]/g, '_').replace(/^\.+/, '_').slice(0, 150) || 'download');
+function unusedName(name) {
+  const dot = name.lastIndexOf('.'), base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 1; ; i++) { const n = i === 1 ? name : `${base} (${i})${ext}`; if (!existsSync(join(DOWNLOADS, n)) && ![...downloads.values()].some(d => d.name === n)) return n; }
+}
+browser.on(async m => {
+  if (m.method === 'Browser.downloadWillBegin') {
+    const { guid, frameId, url, suggestedFilename } = m.params;
+    const t = [...tabs.values()].find(x => x.targetId === frameId);
+    if (!t || !(t.expectDownloadUntil > Date.now())) {
+      await browser.send('Browser.cancelDownload', { guid }).catch(() => {});
+      log({ cmd: 'download', result: 'refused: no agent asked for it', origin: originOf(url) });
+      return;
+    }
+    const d = { id: nextDownload++, name: unusedName(safeName(suggestedFilename)), tab: t.id, origin: originOf(url), state: 'downloading', received: 0, total: 0, started: new Date().toISOString() };
+    downloads.set(guid, d); t.lastDownload = d.id;
+    log({ cmd: 'download', result: 'started', origin: d.origin, file: d.name });
+  }
+  if (m.method === 'Browser.downloadProgress') {
+    const d = downloads.get(m.params.guid); if (!d) return;
+    lastUsed = Date.now();   // a download running counts as work: no update restarts the browser under it
+    d.received = m.params.receivedBytes; d.total = m.params.totalBytes;
+    if (m.params.state === 'inProgress' && d.total && d.total > freeBytes() - DL_KEEP_FREE && d.state === 'downloading') {
+      d.state = 'stopped: not enough free disk space'; await browser.send('Browser.cancelDownload', { guid: m.params.guid }).catch(() => {});
+    }
+    if (m.params.state === 'completed') {
+      try { renameSync(join(DOWNLOADS, m.params.guid), join(DOWNLOADS, d.name)); chmodSync(join(DOWNLOADS, d.name), 0o660); d.state = 'done'; d.file = join(DOWNLOADS, d.name); }
+      catch (e) { d.state = 'failed: ' + e.message; }
+      log({ cmd: 'download', result: d.state, origin: d.origin, file: d.name });
+    }
+    if (m.params.state === 'canceled') { if (d.state === 'downloading') d.state = 'canceled'; rmSync(join(DOWNLOADS, m.params.guid), { force: true }); }
+  }
+});
+const downloadView = d => ({ download: d.id, name: d.name, from: d.origin, state: d.state, received: d.received, total: d.total || undefined, file: d.file });
+
 const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
 
 const COMMANDS = {
@@ -89,7 +134,28 @@ const COMMANDS = {
   async tick({ tab }) { return tabOf(tab).tick(); },
   async close({ tab }) { const t = tabOf(tab); await t.close(); tabs.delete(t.id); return { ok: true }; },
   async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?') }))) }; },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  // vault download tab=N ref=R (click a download link or button) or url=https://... (open a file's address).
+  async download({ tab, ref, url }) {
+    const t = tabOf(tab);
+    if (url && !t.allowed(url)) throw new Error('only https:// addresses');
+    if (!url && ref === undefined) throw new Error('give ref= (a link or button to click) or url=');
+    if ([...downloads.values()].filter(d => d.state === 'downloading').length >= 3) return { result: 'busy', why: 'three downloads are running already; wait for one (vault downloads)' };
+    t.expectDownloadUntil = Date.now() + DL_WINDOW_MS; const before = t.lastDownload;
+    if (url) await t.send('Page.navigate', { url }); else await t.click(Number(ref));
+    for (let i = 0; i < 30 && t.lastDownload === before; i++) await new Promise(r => setTimeout(r, 500));
+    if (t.lastDownload !== before) return downloadView([...downloads.values()].find(d => d.id === t.lastDownload));
+    return { result: 'no_download', url: await t.url().catch(() => '?'), why: 'no download started yet. If the page asks to sign in or confirm it is you, run vault login on this tab: a download that starts in the next 5 minutes is still taken. Then check vault downloads' };
+  },
+  // vault downloads: what agents downloaded, and where each finished file is. clear=N forgets one and deletes its file.
+  async downloads({ clear }) {
+    if (clear !== undefined) {
+      const e = [...downloads.entries()].find(([, d]) => d.id === Number(clear)); if (!e) throw new Error('no such download (vault downloads lists them)');
+      const [guid, d] = e; if (d.state === 'downloading') await browser.send('Browser.cancelDownload', { guid }).catch(() => {});
+      if (d.file) rmSync(d.file, { force: true }); downloads.delete(guid); return { cleared: d.id };
+    }
+    return { downloads: [...downloads.values()].map(downloadView), folder: DOWNLOADS };
+  },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + [...downloads.values()].filter(d => d.state === 'downloading').length /* a running download holds off updates like an open tab */, downloading: [...downloads.values()].filter(d => d.state === 'downloading').length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),
@@ -175,7 +241,7 @@ const server = net.createServer(conn => {
     let res;
     if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
+    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
     if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });
