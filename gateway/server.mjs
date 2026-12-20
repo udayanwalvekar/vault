@@ -1,7 +1,7 @@
 // The vault gateway: the only door. Agents send one JSON request per connection over a private socket.
 // Replies say what happened. They never carry a password.
 import net from 'node:net';
-import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, renameSync, statfsSync, readdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, renameSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, constants as FS } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,12 +30,15 @@ await store.selfTest();
 // Authenticator codes from another Mac you own, or kept here for one (vault codes): off until the owner pairs two Macs.
 const codes = new Codes({ dir: DIR, store, log, allowLocal: ALLOW_HTTP_LOCAL });
 store.remote = codes; codes.start();
-// Files an agent downloads land here. Installed, it sits next to the agents' socket in a folder the owner's group can
-// read, so the owner's account (and agents running as it) can take them; in tests, inside the test folder.
-const DOWNLOADS = process.env.VAULT_SOCK_GROUP === '1' ? join(dirname(SOCK), 'downloads') : join(DIR, 'downloads');
+// Downloads arrive in a folder only the vault account can open (DOWNLOADING), then each finished file moves to one the
+// owner's group can read and empty (DOWNLOADS). Installed, both sit next to the agents' socket, on the same disk, so a
+// file keeps that folder's group (the owner's) when it moves; in tests, inside the test folder.
+const RUNDIR = process.env.VAULT_SOCK_GROUP === '1' ? dirname(SOCK) : DIR;
+const DOWNLOADS = join(RUNDIR, 'downloads'), DOWNLOADING = join(RUNDIR, 'downloading');
 mkdirSync(DOWNLOADS, { recursive: true }); chmodSync(DOWNLOADS, 0o770);
-for (const f of readdirSync(DOWNLOADS)) if (/^[0-9a-f-]{36}$/.test(f)) rmSync(join(DOWNLOADS, f), { force: true });   // half-done ones from before a restart
-const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1', downloads: DOWNLOADS }).start();
+mkdirSync(DOWNLOADING, { recursive: true }); chmodSync(DOWNLOADING, 0o700);
+for (const f of readdirSync(DOWNLOADING)) { try { if (lstatSync(join(DOWNLOADING, f)).isFile()) unlinkSync(join(DOWNLOADING, f)); } catch {} }   // half-done ones from before a restart
+const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1', downloads: DOWNLOADING }).start();
 const tabs = new Map(); let nextTab = 1;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
@@ -78,44 +81,94 @@ async function oneStepFrom(t, url) {
   try { const { currentIndex, entries } = await t.send('Page.getNavigationHistory'); return entries[currentIndex]?.url === url || entries[currentIndex - 1]?.url === url; } catch { return false; }
 }
 
-// Downloads. A page can't start one by itself: only a tab an agent ran `vault download` on, within 5 minutes (time to
-// sign in on the way). Finished files keep the site's file name and can be read and moved by the owner's account.
-const DL_WINDOW_MS = 5 * 60e3, DL_KEEP_FREE = 10e9;
+// Downloads. A page can't start one by itself: only the one download an agent asked for with `vault download`, on that
+// tab (or a frame or new tab it opened), within 5 minutes (time to sign in on the way). Finished files keep the site's
+// file name, made safe, and can be read and moved by the owner's account.
+const DL_WINDOW_MS = 5 * 60e3, DL_KEEP_FREE = 10e9, DL_AT_ONCE = 3;
 const downloads = new Map(); let nextDownload = 1;   // guid -> { id, name, tab, origin, state, received, total, file }
-const freeBytes = () => { try { const s = statfsSync(DOWNLOADS); return s.bavail * s.bsize; } catch { return Infinity; } };
+const popups = new Map();                            // a new tab's target id -> the vault tab that opened it
+const running = () => [...downloads.values()].filter(d => d.state === 'downloading');
+const freeBytes = () => { try { const s = statfsSync(DOWNLOADING); return s.bavail * s.bsize; } catch { return Infinity; } };
 const safeName = n => (String(n || 'download').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069/\\:]/g, '_').replace(/^\.+/, '_').slice(0, 150) || 'download');
+const taken = n => { try { lstatSync(join(DOWNLOADS, n)); return true; } catch { return [...downloads.values()].some(d => d.name === n); } };
 function unusedName(name) {
   const dot = name.lastIndexOf('.'), base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
-  for (let i = 1; ; i++) { const n = i === 1 ? name : `${base} (${i})${ext}`; if (!existsSync(join(DOWNLOADS, n)) && ![...downloads.values()].some(d => d.name === n)) return n; }
+  for (let i = 1; ; i++) { const n = i === 1 ? name : `${base} (${i})${ext}`; if (!taken(n)) return n; }
 }
+// Files already in the shared folder (from before an update) are listed again, so they can be found and cleared.
+for (const f of readdirSync(DOWNLOADS)) {
+  try { const st = lstatSync(join(DOWNLOADS, f)); if (st.isFile()) downloads.set('old-' + f, { id: nextDownload++, name: f, origin: '?', state: 'done', received: st.size, total: st.size, file: join(DOWNLOADS, f) }); } catch {}
+}
+async function whoseFrame(frameId) {
+  for (const t of tabs.values()) if (t.targetId === frameId) return t;   // the tab itself, or a new tab it opened: no waiting
+  if (popups.has(frameId)) return popups.get(frameId);
+  for (const t of tabs.values()) {
+    if (t.targetId === frameId) return t;
+    try { const { frameTree } = await t.send('Page.getFrameTree'); const ids = []; const walk = n => { ids.push(n.frame.id); (n.childFrames || []).forEach(walk); }; walk(frameTree); if (ids.includes(frameId)) return t; } catch {}
+  }
+  return popups.get(frameId) || null;
+}
+const cancel = guid => browser.send('Browser.cancelDownload', { guid }).catch(() => {});
+// A small file can finish before the gateway has decided whose it is: its progress waits here, then is replayed (or,
+// for a refused one, the finished file is deleted).
+const early = new Map(), refused = new Set();
+const dropStaged = guid => { try { if (lstatSync(join(DOWNLOADING, guid)).isFile()) unlinkSync(join(DOWNLOADING, guid)); } catch {} };
 browser.on(async m => {
+  if (m.method === 'Target.targetCreated' && m.params.targetInfo?.openerId) {
+    const opener = [...tabs.values()].find(t => t.targetId === m.params.targetInfo.openerId);
+    if (opener) popups.set(m.params.targetInfo.targetId, opener);
+  }
+  if (m.method === 'Target.targetDestroyed') popups.delete(m.params.targetId);
   if (m.method === 'Browser.downloadWillBegin') {
     const { guid, frameId, url, suggestedFilename } = m.params;
-    const t = [...tabs.values()].find(x => x.targetId === frameId);
-    if (!t || !(t.expectDownloadUntil > Date.now())) {
-      await browser.send('Browser.cancelDownload', { guid }).catch(() => {});
-      log({ cmd: 'download', result: 'refused: no agent asked for it', origin: originOf(url) });
-      return;
+    const t = await whoseFrame(frameId);
+    let why = null;
+    if (!t || !(t.expectDownloadUntil > Date.now())) why = 'no agent asked for it';
+    else if (running().length >= DL_AT_ONCE) why = `${DL_AT_ONCE} downloads are running already`;
+    else if (freeBytes() < DL_KEEP_FREE) why = 'under 10 GB free on the disk';
+    if (why) {
+      refused.add(guid); await cancel(guid);
+      if (early.get(guid)?.state === 'completed') dropStaged(guid); early.delete(guid);
+      log({ cmd: 'download', result: 'refused: ' + why, origin: originOf(url) }); return;
     }
+    t.expectDownloadUntil = 0;   // one ask, one download: the page can't add more of its own
     const d = { id: nextDownload++, name: unusedName(safeName(suggestedFilename)), tab: t.id, origin: originOf(url), state: 'downloading', received: 0, total: 0, started: new Date().toISOString() };
     downloads.set(guid, d); t.lastDownload = d.id;
     log({ cmd: 'download', result: 'started', origin: d.origin, file: d.name });
+    const e = early.get(guid); if (e) { early.delete(guid); await progress(e); }
   }
-  if (m.method === 'Browser.downloadProgress') {
-    const d = downloads.get(m.params.guid); if (!d) return;
+  if (m.method === 'Browser.downloadProgress') await progress(m.params);
+});
+async function progress(p) {
+  {
+    const { guid, state, receivedBytes, totalBytes } = p;
+    const d = downloads.get(guid);
+    if (!d) { if (refused.has(guid)) { if (state === 'completed') dropStaged(guid); } else early.set(guid, p); return; }
     lastUsed = Date.now();   // a download running counts as work: no update restarts the browser under it
-    d.received = m.params.receivedBytes; d.total = m.params.totalBytes;
-    if (m.params.state === 'inProgress' && d.total && d.total > freeBytes() - DL_KEEP_FREE && d.state === 'downloading') {
-      d.state = 'stopped: not enough free disk space'; await browser.send('Browser.cancelDownload', { guid: m.params.guid }).catch(() => {});
+    d.received = receivedBytes; d.total = totalBytes;
+    if (state === 'inProgress' && d.state === 'downloading') {
+      // What is still to come for every running download must leave 10 GB free; a size the site didn't say counts as 0.
+      const toCome = running().reduce((a, x) => a + Math.max(0, (x.total || 0) - (x.received || 0)), 0);
+      if (freeBytes() - toCome < DL_KEEP_FREE) { d.state = 'stopped: the disk would drop under 10 GB free'; await cancel(guid); log({ cmd: 'download', result: d.state, origin: d.origin, file: d.name }); }
     }
-    if (m.params.state === 'completed') {
-      try { renameSync(join(DOWNLOADS, m.params.guid), join(DOWNLOADS, d.name)); chmodSync(join(DOWNLOADS, d.name), 0o660); d.state = 'done'; d.file = join(DOWNLOADS, d.name); }
-      catch (e) { d.state = 'failed: ' + e.message; }
+    if (state === 'completed' && d.state === 'downloading') {
+      // From the vault-only folder to the shared one: opened without following links, checked to be a plain file, made
+      // readable by the owner's group through the open file, then moved. Nothing in the shared folder is followed.
+      let fd = null;
+      try {
+        fd = openSync(join(DOWNLOADING, guid), FS.O_RDONLY | FS.O_NOFOLLOW);
+        if (!fstatSync(fd).isFile()) throw new Error('not a plain file');
+        fchmodSync(fd, 0o660);
+        let moved = false;
+        for (let i = 0; i < 5 && !moved; i++) { try { renameSync(join(DOWNLOADING, guid), join(DOWNLOADS, d.name)); moved = true; } catch (e) { if (i === 4) throw e; d.name = unusedName(d.name); } }
+        d.state = 'done'; d.file = join(DOWNLOADS, d.name);
+      } catch (e) { d.state = 'failed: ' + e.message; try { unlinkSync(join(DOWNLOADING, guid)); } catch {} }
+      finally { if (fd !== null) closeSync(fd); }
       log({ cmd: 'download', result: d.state, origin: d.origin, file: d.name });
     }
-    if (m.params.state === 'canceled') { if (d.state === 'downloading') d.state = 'canceled'; rmSync(join(DOWNLOADS, m.params.guid), { force: true }); }
+    if (state === 'canceled' && d.state === 'downloading') d.state = 'canceled';
   }
-});
+}
 const downloadView = d => ({ download: d.id, name: d.name, from: d.origin, state: d.state, received: d.received, total: d.total || undefined, file: d.file });
 
 const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
@@ -126,7 +179,7 @@ const COMMANDS = {
     if (!t.allowed(url)) { await t.close(); throw new Error('only https:// pages can be opened'); }
     tabs.set(t.id, t); return { tab: t.id, url: await t.goto(url) };
   },
-  async goto({ tab, url }) { return { url: await tabOf(tab).goto(url) }; },
+  async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; return { url: await t.goto(url) }; },
   async see({ tab }) { return tabOf(tab).see(); },
   async click({ tab, ref }) { return { url: await tabOf(tab).click(Number(ref)) }; },
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
@@ -139,7 +192,7 @@ const COMMANDS = {
     const t = tabOf(tab);
     if (url && !t.allowed(url)) throw new Error('only https:// addresses');
     if (!url && ref === undefined) throw new Error('give ref= (a link or button to click) or url=');
-    if ([...downloads.values()].filter(d => d.state === 'downloading').length >= 3) return { result: 'busy', why: 'three downloads are running already; wait for one (vault downloads)' };
+    if (running().length >= DL_AT_ONCE) return { result: 'busy', why: 'three downloads are running already; wait for one (vault downloads)' };
     t.expectDownloadUntil = Date.now() + DL_WINDOW_MS; const before = t.lastDownload;
     if (url) await t.send('Page.navigate', { url }); else await t.click(Number(ref));
     for (let i = 0; i < 30 && t.lastDownload === before; i++) await new Promise(r => setTimeout(r, 500));
@@ -151,11 +204,12 @@ const COMMANDS = {
     if (clear !== undefined) {
       const e = [...downloads.entries()].find(([, d]) => d.id === Number(clear)); if (!e) throw new Error('no such download (vault downloads lists them)');
       const [guid, d] = e; if (d.state === 'downloading') await browser.send('Browser.cancelDownload', { guid }).catch(() => {});
-      if (d.file) rmSync(d.file, { force: true }); downloads.delete(guid); return { cleared: d.id };
+      if (d.file) { try { if (lstatSync(d.file).isFile()) unlinkSync(d.file); } catch {} }
+      downloads.delete(guid); return { cleared: d.id };
     }
     return { downloads: [...downloads.values()].map(downloadView), folder: DOWNLOADS };
   },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + [...downloads.values()].filter(d => d.state === 'downloading').length /* a running download holds off updates like an open tab */, downloading: [...downloads.values()].filter(d => d.state === 'downloading').length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + running().length /* a running download holds off updates like an open tab */, downloading: running().length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),

@@ -369,6 +369,25 @@ try {
       && ['downloading', 'done'].includes(started.state) && same && done.name === '_statement 2026.pdf' && second?.name === '_statement 2026 (2).pdf' && cleared.cleared === done.download && !existsSync(done.file)
       && after.downloads.length === 1, `page alone: ${(sneaky.downloads || []).length}; ${started.state} -> ${done?.state} ${done?.name}; second ${second?.name}; same bytes: ${same}`);
     await call('downloads', { clear: second?.download });
+
+    // One ask, one download: a page that tries a second one on its own gets nothing more; a link that opens a new tab works.
+    tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/files` })).tab;
+    const dbl = await call('download', { tab: tt, url: `http://127.0.0.1:${ports.plain}/double` });
+    await sleep(3500);
+    const afterDouble = (await call('downloads')).downloads || [];
+    for (const d of afterDouble) await call('downloads', { clear: d.download });
+    await call('close', { tab: tt });
+    tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/files` })).tab;
+    const pg2 = (await call('see', { tab: tt })).page; const blank = (pg2.match(/\[(\d+)\] link "Download in a new tab"/) || [])[1];
+    const pop = await call('download', { tab: tt, ref: blank });
+    let popList; for (let i = 0; i < 40; i++) { popList = (await call('downloads')).downloads || []; if (popList.some(d => d.state === 'done')) break; await sleep(250); }
+    const staging = readdirSync(join(DIR, 'downloading'));
+    for (const d of popList) await call('downloads', { clear: d.download });
+    await call('close', { tab: tt });
+    const logDl = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
+    check('downloads: one ask gets one download; a new-tab link works; nothing left half-done', !!dbl.download && afterDouble.length === 1 && /refused: no agent asked for it/.test(logDl)
+      && !!pop.download && popList.some(d => d.state === 'done') && staging.length === 0 && readdirSync(join(DIR, 'downloads')).length === 0,
+      `double: ${afterDouble.length} kept; new tab: ${pop.state || pop.result}; staging left: ${staging.length}`);
   }
 
   // 7i. Review, 9 Dec: a page on the saved site shows injected HTML: a form that would post the password to another site.
