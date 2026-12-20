@@ -5,16 +5,16 @@ import net from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs'];
 const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords
-and authenticator codes, without ever seeing them.
+and authenticator codes, without ever seeing them. Your important documents live there too, sealed.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
@@ -23,6 +23,8 @@ For agents (the skill explains each step):
   vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
   vault tick tab=N                              tick a "verify you are human" box once
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
+  vault docs                                    the owner's documents, by name only (never a file or a number)
+  vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
 For you (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
@@ -34,6 +36,10 @@ For you (each asks for your Mac password or Touch ID):
   vault import --all           bring in every saved Chrome password, banks, email and social included
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
+  vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
+                               save its number too, or replace one already there (a new one needs no Touch ID)
+  vault docs open "PAN card" [--for <company>]   open it in Preview; the copies delete themselves in 30 minutes
+  vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
   vault update                 update now (it also updates itself once a day)
   vault updates on|off         turn self-updates on or off
@@ -75,6 +81,8 @@ function asOwner(args) {
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
 keepUp();
+
+if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 
 if (OWNER.includes(cmd)) {
   if (cmd === 'import') {
@@ -128,9 +136,70 @@ function codesCommand(rest) {
   return 1;
 }
 
+// vault docs add (a new document): anyone, agents too, no Touch ID: it puts things in and can't read or change them.
+// vault docs add --replace | --number, open, remove: yours, through sudo, from your own Terminal.
+// Plain `vault docs` (names only) is for anyone.
+async function docsCommand([action, ...args]) {
+  const usage = 'usage: vault docs                         your documents, by name\n'
+    + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
+    + '       vault docs open "PAN card" [--for <company>]\n'
+    + '       vault docs remove "PAN card" [--for <company>]';
+  const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
+  if (!['add', 'open', 'remove'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
+  const pos = []; const flags = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--for' || a === '--until') { if (args[i + 1] === undefined) return bad(`${a} needs a value`); flags[a.slice(2)] = args[++i]; }
+    else if (a === '--number' && action === 'add') flags.number = true;
+    else if (a === '--replace' && action === 'add') flags.replace = true;
+    else if (a.startsWith('--')) return bad(`no option ${a}`);
+    else pos.push(a);
+  }
+  const [name, ...files] = pos;
+  if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
+  let whose = flags.for === undefined ? (action === 'add' ? 'me' : '-') : flags.for.trim();
+  if (flags.for !== undefined && ['-', 'owner'].includes(whose.toLowerCase())) return bad('--for takes a company or person name, or me for yours');
+  if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
+  if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
+  if (action !== 'add') return files.length ? bad('open and remove take only the name') : asOwner(['docs', action, name, whose]);
+  if (!files.length) return bad('give at least one file: a PDF or a picture');
+  const until = flags.until ?? '-';
+  if (until !== '-' && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return bad('give the date as YYYY-MM-DD');
+  const paths = files.map(f => resolve(f));
+  for (const p of paths) if (!existsSync(p)) return bad(`no file at ${p}`);
+  if (flags.number || flags.replace) return asOwner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
+  // A new document goes straight to the vault, no Touch ID.
+  const { readDocFiles } = await import('./docs-read.mjs');
+  let docFiles; try { docFiles = readDocFiles(paths); } catch (e) { console.error('vault: ' + e.message); return 1; }
+  const r = await new Promise(done => {
+    const c = net.createConnection(SOCK, () => {
+      c.write(JSON.stringify({ cmd: 'docs', action: 'add', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name, whose, until: until === '-' ? '' : until }) + '\n');
+      c.write(JSON.stringify({ files: docFiles }) + '\n');
+    });
+    const chunks = []; c.on('data', d => chunks.push(d));
+    c.on('end', () => { try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { done({ error: 'no answer from the vault' }); } });
+    c.on('error', e => done({ error: 'vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '') }));
+  });
+  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
+  if (r.error) { console.error('vault: ' + r.error); return 1; }
+  console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"`);
+  return 0;
+}
+
 if (!AGENT.includes(cmd)) { console.error(`vault: no command "${cmd}". vault help lists them.`); process.exit(1); }
 const req = { cmd, caller: process.env.VAULT_CALLER || `pid ${process.ppid}` };
 for (const a of rest) { const i = a.indexOf('='); if (i > 0) req[a.slice(0, i)] = a.slice(i + 1); }
 const c = net.createConnection(SOCK, () => c.write(JSON.stringify(req) + '\n'));
-let out = ''; c.on('data', d => out += d); c.on('end', () => { process.stdout.write(out); });
+let out = ''; c.on('data', d => out += d); c.on('end', () => { process.stdout.write(cmd === 'docs' && process.stdout.isTTY ? docsText(out) : out); });
 c.on('error', e => { console.error('vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '')); process.exit(2); });
+
+// vault docs, for a person at a terminal (agents get the JSON).
+function docsText(out) {
+  let r; try { r = JSON.parse(out); } catch { return out; }
+  if (r.error) return 'vault: ' + r.error + '\n';
+  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
+  if (!r.documents.length) return 'No documents yet. Add one with: vault docs add "PAN card" scan.pdf\n';
+  const lines = r.documents.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name))
+    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}`);
+  return lines.join('\n') + `\n\nOpen one with: vault docs open "<name>" (asks for your Touch ID or password).\n`;
+}

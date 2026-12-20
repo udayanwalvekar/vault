@@ -99,6 +99,25 @@ if [ -z "$TSIP" ]; then echo "  (skipped: Tailscale is not running on this Mac)"
   OUTS="${OUTS:-}$s$p$st$x"
 fi
 
+echo "== documents"
+# A document goes in through the owner's command (files read as you), is listed to agents by name only, and opens
+# byte for byte into a folder of yours that deletes itself (a test copy never pops Preview up).
+DD=$(as_user mktemp -d /tmp/vault-e2e-docs.XXXXXX); DMARK="e2e-doc-$RANDOM$RANDOM"
+as_user /bin/sh -c "printf '%%PDF-1.4\n%% $DMARK\n%%%%EOF\n' > '$DD/card.pdf'"
+a=$(/bin/bash "$APP/bin/vault-root" docs add "E2E card" me 2031-01-31 0 "$DD/card.pdf" 2>&1)
+l=$(vt docs)
+check "the owner seals a document; agents see its name only" "$(printf '%s' "$a" | grep -q '^Saved E2E card: 1 file' && printf '%s' "$l" | grep -q '"name":"E2E card"' && ! printf '%s' "$l" | grep -qF "$DMARK"; echo $?)" "$(printf '%s' "$a" | head -1)"
+o=$(/bin/bash "$APP/bin/vault-root" docs open "E2E card" - 2>&1); df=$(printf '%s' "$o" | sed -n 's/^Folder: //p')
+check "opened byte for byte, into a private folder of yours" "$([ -n "$df" ] && [ "$(stat -f '%Su %Lp' "$df")" = "$U 700" ] && cmp -s "$df/E2E card.pdf" "$DD/card.pdf"; echo $?)" "$(printf '%s' "$o" | head -1) ${df:+($(stat -f '%Su %Lp' "$df"))}"
+g1=$(vt docs add "E2E filed by an agent" "$DD/card.pdf"); g2=$(vt docs add "E2E filed by an agent" "$DD/card.pdf")
+check "an agent files a new document with no Touch ID, and can't replace it" "$(printf '%s' "$g1" | grep -q '^Saved E2E filed by an agent' && printf '%s' "$g2" | grep -q 'already a document'; echo $?)" "$(printf '%s' "$g1" | head -1 | cut -c1-80)"
+/bin/bash "$APP/bin/vault-root" docs remove "E2E filed by an agent" - >/dev/null 2>&1
+sleep 9
+r=$(/bin/bash "$APP/bin/vault-root" docs remove "E2E card" - 2>&1)
+sealed=0; grep -rlF "$DMARK" "$DATA" >/dev/null 2>&1 && sealed=1
+check "the copies delete themselves; sealed on disk; removed" "$([ -n "$df" ] && [ ! -e "$df" ] && [ "$sealed" = 0 ] && printf '%s' "$r" | grep -q 'Removed E2E card' && vt docs | grep -q '"documents":\[\]'; echo $?)" "copies left: $([ -n "$df" ] && [ -e "$df" ] && echo yes || echo no); plain on disk: $sealed"
+rm -rf "$DD"
+
 echo "== self-update"
 serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"

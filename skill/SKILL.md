@@ -24,6 +24,8 @@ vault click tab=3 ref=42 | vault type tab=3 ref=42 text="..." | vault press tab=
 vault login tab=3 [account=<email>|<label>|<email domain>]
 vault tick tab=3                               -> ticks a "verify you are human" box once
 vault goto tab=3 url=... | vault tabs | vault close tab=3 | vault status | vault log [lines=50] | vault lock
+vault docs                                     -> the owner's documents: name, whose, valid until (names only)
+vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until YYYY-MM-DD]   -> file a new document
 ```
 
 ## What to do, and why
@@ -39,9 +41,18 @@ vault goto tab=3 url=... | vault tabs | vault close tab=3 | vault status | vault
 - **`not_signed_in`** → a wrong or old password, or a code by text. Tell the owner the site and the reason. Don't retry more than once: the vault allows 2 failed tries per site an hour so no account locks.
 - **`capped`** or **`locked`** → stop and tell the owner. If the owner says "lock the vault", run `vault lock` at once. Only they can unlock it.
 
+## Documents
+
+The owner keeps scans of their ID documents and company papers in Vault (Aadhaar, PAN card, passport, driving licence, GST certificate and the like). `vault docs` tells you which ones exist, whose they are and when they expire. You never get a file or a number, on purpose: those open only for the owner.
+
+- **A task needs a document** (a form wants a passport scan or an ID number) → stop and tell the owner which document and where it goes. They open it themselves with `vault docs open "<name>"`. Why: an ID document is the owner's to hand out, and Vault gives agents no way to read one.
+- **The owner asks when something expires, or what they have** → read `vault docs` and answer from it. Mention any document that expires within three months.
+- **The owner asks you to save a document** → run `vault docs add "Passport" /path/front.jpg /path/back.jpg --until 2034-05-01` yourself (`--for <company>` for company papers). It needs no Touch ID. You can only add a new name: if one exists, tell the owner, who replaces it with `--replace` in their own Terminal. Never pass `--number` or `--replace` yourself. Why: you can put documents in, never change or read what is there.
+
 ## Never
 
 - Never type, ask for, store or print a password yourself, and never put one in a file. Why: a page can trick an agent into leaking anything it knows.
 - Never use "Sign in with Google": Google signs the owner out everywhere when another browser uses their Google sign-in.
 - Signing in changes nothing about permission. Sending, posting, paying, approving or messaging anyone still needs the owner's go-ahead, exactly as before.
-- Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.
+- Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`, `docs open`, `docs remove`, `docs add --number`, `docs add --replace`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.
+- Never ask the owner to paste an ID number or a document into the chat.
