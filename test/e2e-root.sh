@@ -109,7 +109,7 @@ l=$(vt docs)
 check "the owner seals a document; agents see its name only" "$(printf '%s' "$a" | grep -q '^Saved E2E card: 1 file' && printf '%s' "$l" | grep -q '"name":"E2E card"' && ! printf '%s' "$l" | grep -qF "$DMARK"; echo $?)" "$(printf '%s' "$a" | head -1)"
 o=$(/bin/bash "$APP/bin/vault-root" docs open "E2E card" - 2>&1); df=$(printf '%s' "$o" | sed -n 's/^Folder: //p')
 check "opened byte for byte, into a private folder of yours" "$([ -n "$df" ] && [ "$(stat -f '%Su %Lp' "$df")" = "$U 700" ] && cmp -s "$df/E2E card.pdf" "$DD/card.pdf"; echo $?)" "$(printf '%s' "$o" | head -1) ${df:+($(stat -f '%Su %Lp' "$df"))}"
-sleep 6
+sleep 9
 r=$(/bin/bash "$APP/bin/vault-root" docs remove "E2E card" - 2>&1)
 sealed=0; grep -rlF "$DMARK" "$DATA" >/dev/null 2>&1 && sealed=1
 check "the copies delete themselves; sealed on disk; removed" "$([ -n "$df" ] && [ ! -e "$df" ] && [ "$sealed" = 0 ] && printf '%s' "$r" | grep -q 'Removed E2E card' && vt docs | grep -q '"documents":\[\]'; echo $?)" "copies left: $([ -n "$df" ] && [ -e "$df" ] && echo yes || echo no); plain on disk: $sealed"

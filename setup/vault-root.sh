@@ -143,7 +143,10 @@ case "$cmd" in
     # document goes from the vault account straight to a private folder of yours, through a pipe, never a terminal.
     [ "${SUDO_USER:-}" = "$OWNER" ] || fail "run vault docs from $OWNER's account"
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
-    yours() { sudo -u "$OWNER" env HOME="$OWNER_HOME" ${INST:+VAULT_DOCS_TEST=1 VAULT_DOCS_MINUTES=0.05} "$APP/node" "$APP/cli/docs-files.mjs" "$@"; }   # test copies: nothing pops up
+    # --disable-sigusr1: anything running as you could otherwise send it a signal that opens a debugger into its memory.
+    yours() { sudo -u "$OWNER" env HOME="$OWNER_HOME" ${INST:+VAULT_DOCS_TEST=1 VAULT_DOCS_MINUTES=0.05} "$APP/node" --disable-sigusr1 "$APP/cli/docs-files.mjs" "$@"; }   # test copies: nothing pops up
+    # Opening and removing need you at a Terminal: an agent's shell has none, so a Touch ID prompt it set off does nothing.
+    you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     case "${1:-}" in
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
         [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number]"
@@ -156,8 +159,8 @@ case "$cmd" in
         fi
         { printf '%s\n' "$number"; yours read "$@"; } | admin docs add "$name" "$whose" "$until"; number=''
         ;;
-      open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; admin docs open "$2" "$3" | yours write ;;
-      remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; admin docs remove "$2" "$3" ;;
+      open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; you_here open; admin docs open "$2" "$3" | yours write ;;
+      remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; you_here remove; admin docs remove "$2" "$3" ;;
       *) fail "usage: vault docs add | open | remove" ;;
     esac
     ;;
@@ -168,8 +171,8 @@ case "$cmd" in
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."
     ALL=''; [ "${1:-}" = --all ] && ALL=--all
-    sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" "$APP/cli/sites.mjs" --export $ALL \
-      | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" "$APP/cli/import-chrome.mjs" \
+    sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/sites.mjs" --export $ALL \
+      | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-chrome.mjs" \
       | admin import
     ;;
   update) update "${1:-}" ;;

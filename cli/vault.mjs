@@ -154,12 +154,13 @@ function docsCommand([action, ...args]) {
   const [name, ...files] = pos;
   if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
   let whose = flags.for === undefined ? (action === 'add' ? 'me' : '-') : flags.for.trim();
+  if (flags.for !== undefined && ['-', 'owner'].includes(whose.toLowerCase())) return bad('--for takes a company or person name, or me for yours');
   if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
   if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
   if (action !== 'add') return files.length ? bad('open and remove take only the name') : asOwner(['docs', action, name, whose]);
   if (!files.length) return bad('give at least one file: a PDF or a picture');
   const until = flags.until ?? '-';
-  if (until !== '-' && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)))) return bad('give the date as YYYY-MM-DD');
+  if (until !== '-' && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return bad('give the date as YYYY-MM-DD');
   const paths = files.map(f => resolve(f));
   for (const p of paths) if (!existsSync(p)) return bad(`no file at ${p}`);
   return asOwner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);

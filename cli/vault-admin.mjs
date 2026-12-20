@@ -21,8 +21,9 @@ const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slic
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
 c.on('error', e => { console.error('cannot reach the vault gateway: ' + e.message); process.exit(2); });
-let out = ''; c.on('data', d => out += d);
+const chunks = []; c.on('data', d => chunks.push(d));   // raw bytes, decoded once: a name can span two chunks
 c.on('end', () => {
+  const out = Buffer.concat(chunks).toString('utf8');
   let r; try { r = JSON.parse(out); } catch { console.error('vault: no answer from the gateway'); process.exit(1); }
   if (r.error) { console.error('vault: ' + r.error); process.exit(1); }
   const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;

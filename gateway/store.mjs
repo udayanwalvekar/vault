@@ -3,7 +3,7 @@
 // appears on a command line or in a plain file. index.json holds names only (site origin, username, tag).
 // Lock: a lock file in the vault folder, which belongs to the separate vault account, so agents can't remove it.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,10 +107,15 @@ export class Store {
     this.saveIndex(left); return list.length - left.length;
   }
 
-  // Documents (vault docs): ID cards, passports, company papers. docs.json holds names only (name, whose, valid until,
-  // file names and sizes); each file and the document's number are sealed records. Only the owner's channel opens one.
-  docs() { try { return JSON.parse(readFileSync(join(this.dir, 'docs.json'), 'utf8')); } catch { return []; } }
-  saveDocs(list) { const f = join(this.dir, 'docs.json'); writeFileSync(f, JSON.stringify(list, null, 1), { mode: 0o600 }); chmodSync(f, 0o600); }
+  // Documents (vault docs): ID cards, passports, company papers. docs.json holds the document's name, whose, valid until
+  // and each file's kind and size, never a file's own name (scans often carry the ID number in it); each file and the
+  // document's number are sealed records. Only the owner's channel opens one.
+  // A missing list is empty; a damaged one stops everything, so saving can never drop the documents it couldn't read.
+  docs() { const f = join(this.dir, 'docs.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; }
+  saveDocs(list) {
+    const f = join(this.dir, 'docs.json'), tmp = f + '.new';
+    writeFileSync(tmp, JSON.stringify(list, null, 1), { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, f);
+  }
   // whose: undefined = any, '' = the owner's own, else a company or person, matched without case.
   findDocs(name, whose) {
     const n = String(name).toLowerCase();
@@ -121,8 +126,8 @@ export class Store {
     const id = randomBytes(8).toString('hex');
     for (const [i, f] of files.entries()) await exec(['put', this.dir, DOCNAME(id), 'file ' + i], f.data);
     if (number) await exec(['put', this.dir, DOCNAME(id), 'number'], number);
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ name: f.name, type: f.type, size: f.data.length })), added: new Date().toISOString() };
-    this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString() };
+    this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
   }

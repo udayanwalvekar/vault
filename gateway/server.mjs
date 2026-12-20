@@ -89,7 +89,7 @@ const COMMANDS = {
   async tick({ tab }) { return tabOf(tab).tick(); },
   async close({ tab }) { const t = tabOf(tab); await t.close(); tabs.delete(t.id); return { ok: true }; },
   async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?') }))) }; },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: store.docs().length, tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),
@@ -168,14 +168,16 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CONTROL.test(n) && n !== '-';
 // whose on the wire: 'me' = the owner's own, '-' = not said (any, when opening), else a company or person.
 const docWhose = w => w === 'me' ? '' : w === '-' || w === undefined ? undefined : String(w);
+let docsQueue = Promise.resolve();   // one document action at a time, so two saves of one name can't both keep theirs
 async function docsAdmin(head, body) {
   const name = String(head.name ?? '').trim(), whose = docWhose(head.whose);
   if (!docName(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' };
-  if (whose !== undefined && (whose.length > 40 || CONTROL.test(whose))) return { error: 'the --for name is too long' };
+  if (whose !== undefined && whose !== '' && (!whose.trim() || whose.length > 40 || CONTROL.test(whose) || ['owner', '-', 'me'].includes(whose.toLowerCase()))) return { error: 'give --for a company or person name of up to 40 characters' };
   if (head.action === 'add') {
+    if (whose === undefined) return { error: 'say whose document it is: yours, or --for <company>' };
     let p; try { p = JSON.parse(body); } catch { return { error: 'no files came through, so nothing was saved' }; }
     const until = String(head.until ?? '');
-    if (until && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)))) return { error: 'give the date as YYYY-MM-DD' };
+    if (until && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return { error: 'give the date as YYYY-MM-DD' };
     const number = String(p.number ?? '');
     if (number && !/^[A-Za-z0-9 ./-]{1,40}$/.test(number)) return { error: 'a document number has only letters, digits, spaces, dots, dashes or slashes (40 at most)' };
     const files = Array.isArray(p.files) ? p.files : [];
@@ -183,8 +185,8 @@ async function docsAdmin(head, body) {
     const out = []; let all = 0;
     for (const f of files) {
       const data = Buffer.from(String(f.b64 ?? ''), 'base64');
-      if (!data.length || data.length > DOC_FILE_MAX || !DOC_TYPES.includes(f.type) || !docName(String(f.name ?? '').slice(0, 60))) return { error: 'each file must be a PDF or a picture, up to 20 MB' };
-      all += data.length; out.push({ name: String(f.name).slice(0, 120).replace(CONTROL, '?'), type: f.type, data });
+      if (!data.length || data.length > DOC_FILE_MAX || !DOC_TYPES.includes(f.type)) return { error: 'each file must be a PDF or a picture, up to 20 MB' };
+      all += data.length; out.push({ type: f.type, data });
     }
     if (all > DOC_ALL_MAX) return { error: 'at most 60 MB in all for one document' };
     const r = await store.addDoc({ name, whose: whose ?? '', until, number, files: out });
@@ -197,7 +199,7 @@ async function docsAdmin(head, body) {
   if (head.action === 'remove') { await store.removeDoc(d); return { removed: 1, name: d.name, whose: d.whose }; }
   if (head.action === 'open') {
     const { files, number } = await store.openDoc(d);
-    return { name: d.name, whose: d.whose, until: d.until, number, files: files.map(f => ({ name: f.name, type: f.type, b64: f.data.toString('base64') })) };
+    return { name: d.name, whose: d.whose, until: d.until, number, files: files.map(f => ({ type: f.type, b64: f.data.toString('base64') })) };
   }
   return { error: 'vault docs: add, open or remove' };
 }
@@ -214,14 +216,19 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
     await store.add({ origin: o, username: String(e.username), secret: String(e.secret), tag, madeByAgent: false });
     added++; sites.add(o);
   });
-  let big = false;
+  let big = false, docChunks = [], docBytes = 0;
   conn.on('data', d => {
-    // A document's files arrive as one long line after the head: kept whole, never searched chunk by chunk.
-    if (head && head.cmd === 'docs') { if (!big) { body += d; if (body.length > DOC_BODY_MAX) { big = true; body = ''; } } return; }
+    // A document's files arrive as one long line after the head: kept as raw bytes, decoded once at the end.
+    if (head && head.cmd === 'docs') { if (!big) { docChunks.push(d); docBytes += d.length; if (docBytes > DOC_BODY_MAX) { big = true; docChunks = []; } } return; }
     buf += d; let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i); buf = buf.slice(i + 1);
-      if (!head) { try { head = JSON.parse(line); } catch { head = { cmd: 'bad' }; } if (head.cmd === 'docs') { body = buf; buf = ''; break; } continue; }
+      if (!head) {
+        try { head = JSON.parse(line); } catch {}
+        if (!head || typeof head !== 'object') head = { cmd: 'bad' };
+        if (head.cmd === 'docs') { docChunks.push(Buffer.from(buf)); docBytes = buf.length; buf = ''; break; }
+        continue;
+      }
       if (line.trim() && head.cmd === 'import') entry(line);
       else if (head.cmd === '2fa' || head.cmd === 'codes') body += line;
     }
@@ -249,7 +256,8 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       }
       else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp, keyOnly: !!e.keyOnly, shared: !!e.shared, fromOther: !e.totp && codes.has(e.origin, e.username) ? codes.state.from.name : undefined })) };
       else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.index().length };
-      else if (head.cmd === 'docs') res = big ? { error: 'too large: at most 10 files, 20 MB each and 60 MB in all' } : await docsAdmin(head, body);
+      else if (head.cmd === 'docs') res = big ? { error: 'too large: at most 10 files, 20 MB each and 60 MB in all' }
+        : await (docsQueue = docsQueue.catch(() => {}).then(() => docsAdmin(head, Buffer.concat(docChunks).toString('utf8'))));
       else if (head.cmd === 'codes') {
         // Authenticator codes between two of the owner's Macs, over Tailscale (gateway/codes.mjs).
         if (head.action === 'serve') res = await codes.serve(String(head.host ?? ''), String(head.name ?? ''));
@@ -259,7 +267,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       }
       else res = { error: 'admin commands: import, remove, 2fa, codes, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
-    body = '';
+    body = ''; docChunks = [];
     if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
     conn.end(JSON.stringify(res) + '\n');
   });

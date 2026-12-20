@@ -305,7 +305,7 @@ try {
       `${added.trim().slice(0, 60)}; ${listed.documents?.length} listed; wrong type: ${wrongType.trim().slice(0, 50)}`);
     check('docs: the owner opens one, byte for byte, in a private folder; the number shows only there', same && modes === '700/600' && shown.includes('Number: ' + NUMBER) && /there are 2 called "PAN card"/.test(ambiguous),
       `${outFiles.join(', ')}; modes ${modes}; ambiguous: ${ambiguous.trim().slice(0, 50)}`);
-    await sleep(4000);
+    await sleep(7000);
     check('docs: the opened copies delete themselves', !!folder && !existsSync(folder), folder);
     let sealedHits = 0; for (const f of readdirSync(join(DIR, 'store'))) if (readFileSync(join(DIR, 'store', f)).includes(MARK) || readFileSync(join(DIR, 'store', f)).includes(NUMBER)) sealedHits++;
     const rm1 = admin(['docs', 'remove', 'PAN card', 'GrowthX']), rm2 = admin(['docs', 'remove', 'PAN card', 'me']);
@@ -314,6 +314,17 @@ try {
     const leaks = [['replies', replies.join('\n')], ['log', logNow], ['gateway output', gwOut]].filter(([, t]) => t.includes(NUMBER) || t.includes(MARK)).map(([n]) => n);
     check('docs: files and number sealed on disk, never in replies, log or output; remove leaves nothing', sealedHits === 0 && leaks.length === 0 && after === before && left === 0 && /Removed PAN card for GrowthX/.test(rm1) && /Removed PAN card from/.test(rm2),
       `plain on disk: ${sealedHits}; found in: ${leaks.join(', ') || 'none'}; records ${before} -> ${after}; left ${left}`);
+    // The command's own checks (before any Touch ID), a file over 20 MB, and a broken request on the owner's channel.
+    const cli = (...a) => { try { execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...a], { env: { ...env, VAULT_APP: '' }, stdio: 'pipe' }); return 'accepted'; } catch (e) { return String(e.stderr || ''); } };
+    const forDash = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', '-');
+    const badDate = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--until', '2030-02-31');
+    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'GrowthX', '--until', '2030-02-28');   // passes the checks, then needs an installed vault
+    writeFileSync(join(FILES, 'huge.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(21 << 20)]));
+    let huge = ''; try { files('huge.pdf'); huge = 'accepted'; } catch (e) { huge = String(e.stderr || ''); }
+    await new Promise(res => { const c = net.createConnection(join(DIR, 'admin.sock'), () => c.end('null\n')); c.on('data', () => {}); c.on('close', res); c.on('error', res); });
+    const alive = await call('status');
+    check('docs: option checks, a file over 20 MB refused, a broken owner request harmless', /--for takes a company/.test(forDash) && /YYYY-MM-DD/.test(badDate) && /installed vault only/.test(goodArgs)
+      && /over 20 MB/.test(huge) && alive.documents === 0, `for -: ${forDash.split('\n')[0].slice(0, 50)}; date: ${badDate.split('\n')[0].slice(0, 40)}; huge: ${huge.trim().slice(0, 40)}; gateway: ${alive.version ? 'up' : 'DOWN'}`);
     rmSync(FILES, { recursive: true, force: true });
   }
 
