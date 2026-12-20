@@ -24,7 +24,7 @@ function rows(file, withBlob) {
   // immutable=1: read as a snapshot without taking Chrome's lock, so Chrome can stay open.
   const db = new DatabaseSync(new URL('file://' + encodeURI(file) + '?immutable=1'), { readOnly: true });
   try {
-    return db.prepare(`select signon_realm, origin_url, username_value, times_used${withBlob ? ', password_value' : ''}
+    return db.prepare(`select signon_realm, origin_url, username_value, times_used${withBlob ? ', password_value, max(date_created, date_password_modified) / 1000000 as changed' : ''}
                        from logins where blacklisted_by_user = 0 and length(password_value) > 0`).all();
   } finally { db.close(); }
 }
@@ -129,33 +129,52 @@ export function siteOf(host) {
   return p.slice(two ? -3 : -2).join('.');
 }
 
+// Google takes its password on one page, accounts.google.com. Chrome often saved a Google account's password on another
+// Google page (the Workspace sign-up, myaccount): a login with an email for a username saved on any https *.google.com page
+// also goes in for accounts.google.com, so the vault can type it there. Google already has that password either way.
+const GOOGLE_SIGNIN = 'https://accounts.google.com';
+const isGoogle = origin => { try { const h = new URL(origin).hostname; return origin.startsWith('https://') && siteOf(h) === 'google.com'; } catch { return false; } };
+
+// Which saved logins go in. rows: { origin (null for app rows), user, blob, changed (when the password was last set) } from
+// Chrome's files; keep: the sites that go in.
+export function pick(rows, keep, everything = false) {
+  // Default import: Chrome's saved values aren't tied to their site, and the same password always encrypts to the same
+  // bytes. So a value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name:
+  // something running as you could have planted that row to have the vault type your bank password into its own page.
+  // With everything (vault import --all), the owner chose to bring in every saved password (21 Dec 2026): nothing is held
+  // back, so a planted row is not caught either. That risk is the owner's, written in SECURITY.md.
+  const outside = new Set();
+  if (!everything) for (const { origin, blob } of rows) if (!origin || !keep.has(origin)) outside.add(blob);
+  const seen = new Set(); const out = []; let held = 0;
+  const add = (origin, user, blob) => { const key = origin + '\n' + user; if (seen.has(key)) return; seen.add(key); out.push({ origin, username: user, blob }); };
+  for (const { origin, user, blob } of rows) {
+    if (!origin || !keep.has(origin) || !user) continue;
+    if (outside.has(blob)) { held++; continue; }
+    add(origin, user, blob);
+  }
+  // Google logins saved on other Google pages, for the sign-in page. Email addresses ignore case. A real accounts.google.com
+  // row for that address wins; otherwise the password set most recently on any Google page.
+  if (everything) {
+    const real = new Set(out.filter(l => l.origin === GOOGLE_SIGNIN).map(l => l.username.toLowerCase()));
+    const newest = new Map();
+    for (const r of rows) {
+      if (!r.origin || r.origin === GOOGLE_SIGNIN || !keep.has(r.origin) || !isGoogle(r.origin) || !r.user || !r.user.includes('@')) continue;
+      const k = r.user.toLowerCase(); if (real.has(k)) continue;
+      const was = newest.get(k); if (!was || (Number(r.changed) || 0) > (Number(was.changed) || 0)) newest.set(k, r);
+    }
+    for (const r of newest.values()) add(GOOGLE_SIGNIN, r.user, r.blob);
+  }
+  return { logins: out, held };
+}
+
 function exportIn(everything = false) {
   const keep = new Set(sites().filter(s => goesIn(s.group, everything)).map(s => s.origin));
-  // Chrome's saved values aren't tied to their site, and the same password always encrypts to the same bytes. So a
-  // value also saved for a site that stays out (a bank, say) never goes in under an everyday site's name: something
-  // running as you could have planted that row to have the vault type your bank password into its own page.
-  // With everything, no site stays out, so that check has nothing to compare with: instead a value saved for two or
-  // more different sites stays out, because one of them could be the planted one. App rows (android://) don't count:
-  // the vault never types into an app, so a planted app row gains nothing.
-  const outside = new Set(); const all = []; const sitesOf = new Map();
-  for (const f of loginFiles()) for (const r of rows(f, true)) {
-    const origin = originOf(r.signon_realm); const blob = Buffer.from(r.password_value).toString('base64');
-    all.push({ origin, user: r.username_value, blob });
-    if (everything) { if (origin) { const set = sitesOf.get(blob) || new Set(); set.add(siteOf(new URL(origin).hostname)); sitesOf.set(blob, set); } if (origin && !keep.has(origin)) outside.add(blob); }
-    else if (!origin || !keep.has(origin)) outside.add(blob);
-  }
-  if (everything) for (const [blob, set] of sitesOf) if (set.size > 1) outside.add(blob);
-  const seen = new Set(); let n = 0, held = 0;
-  {
-    for (const { origin, user, blob } of all) {
-      if (!origin || !keep.has(origin) || !user) continue;
-      if (outside.has(blob)) { held++; continue; }
-      const r = { username_value: user, password_value: Buffer.from(blob, 'base64') };
-      const key = origin + '\n' + r.username_value; if (seen.has(key)) continue; seen.add(key);
-      process.stdout.write(JSON.stringify({ origin, username: r.username_value, blob }) + '\n'); n++;
-    }
-  }
-  process.stderr.write(`${n} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for ${everything ? 'more than one site' : 'a site that stays out'} (give each site its own password, or add it with vault add)` : '') + '\n');
+  const all = [];
+  for (const f of loginFiles()) for (const r of rows(f, true))
+    all.push({ origin: originOf(r.signon_realm), user: r.username_value, blob: Buffer.from(r.password_value).toString('base64'), changed: r.changed });
+  const { logins, held } = pick(all, keep, everything);
+  for (const l of logins) process.stdout.write(JSON.stringify(l) + '\n');
+  process.stderr.write(`${logins.length} saved logins selected from ${keep.size} sites` + (held ? `; ${held} left out because the same password is saved for a site that stays out (give each site its own password, or add it with vault add)` : '') + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
