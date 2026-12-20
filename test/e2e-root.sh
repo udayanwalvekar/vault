@@ -125,9 +125,10 @@ o=$(vt open url=https://github.com/udayanwalvekar/vault/releases); tab=$(printf 
 d=$(vt download tab="$tab" url="$DLURL"); id=$(printf '%s' "$d" | sed -n 's/.*"download":\([0-9]*\).*/\1/p')
 f=''; for _ in $(seq 1 60); do l=$(vt downloads); f=$(printf '%s' "$l" | sed -n 's/.*"state":"done"[^}]*"file":"\([^"]*\)".*/\1/p' | head -1); [ -n "$f" ] && break; sleep 1; done
 DT=$(as_user mktemp -d /tmp/vault-e2e-dl.XXXXXX); want=$(curl -fsSL "$DLURL" | shasum -a 256 | awk '{print $1}')
-mv_ok=1; [ -n "$f" ] && as_user mv "$f" "$DT/" && mv_ok=0
+fl=$([ -n "$f" ] && stat -f '%Su:%Sg %Lp' "$f" 2>&1; [ -n "$f" ] && stat -f '%Su:%Sg %Lp' "$(dirname "$f")" 2>&1 | sed 's/^/dir /')
+mv_ok=1; mv_err=''; [ -n "$f" ] && { mv_err=$(as_user mv "$f" "$DT/" 2>&1) && mv_ok=0; }
 got=$(as_user shasum -a 256 "$DT/$(basename "${f:-none}")" 2>/dev/null | awk '{print $1}')
-check "an agent downloads a file in the vault's browser; you can move it out, byte for byte" "$([ "$mv_ok" = 0 ] && [ -n "$got" ] && [ "$got" = "$want" ]; echo $?)" "$(printf '%s' "$d" | cut -c1-90); file: ${f:-none}"
+check "an agent downloads a file in the vault's browser; you can move it out, byte for byte" "$([ "$mv_ok" = 0 ] && [ -n "$got" ] && [ "$got" = "$want" ]; echo $?)" "file: ${f:-none} [$(printf '%s' "$fl" | tr '\n' ' ')] mv: ${mv_err:-ok}; hash ${got:0:12} vs ${want:0:12}"
 vt downloads clear="${id:-0}" >/dev/null; vt close tab="$tab" >/dev/null; rm -rf "$DT"
 
 echo "== self-update"

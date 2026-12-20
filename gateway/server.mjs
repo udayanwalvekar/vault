@@ -1,7 +1,8 @@
 // The vault gateway: the only door. Agents send one JSON request per connection over a private socket.
 // Replies say what happened. They never carry a password.
 import net from 'node:net';
-import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, renameSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, constants as FS } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, createReadStream, createWriteStream, constants as FS } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,9 +31,10 @@ await store.selfTest();
 // Authenticator codes from another Mac you own, or kept here for one (vault codes): off until the owner pairs two Macs.
 const codes = new Codes({ dir: DIR, store, log, allowLocal: ALLOW_HTTP_LOCAL });
 store.remote = codes; codes.start();
-// Downloads arrive in a folder only the vault account can open (DOWNLOADING), then each finished file moves to one the
-// owner's group can read and empty (DOWNLOADS). Installed, both sit next to the agents' socket, on the same disk, so a
-// file keeps that folder's group (the owner's) when it moves; in tests, inside the test folder.
+// Downloads arrive in a folder only the vault account can open (DOWNLOADING), then each finished file is written afresh
+// into one the owner's group can read and empty (DOWNLOADS): a new file takes that folder's group (the owner's), where a
+// moved or cloned one would keep the vault account's (found in the install test). Installed, both sit next to the
+// agents' socket; in tests, inside the test folder.
 const RUNDIR = process.env.VAULT_SOCK_GROUP === '1' ? dirname(SOCK) : DIR;
 const DOWNLOADS = join(RUNDIR, 'downloads'), DOWNLOADING = join(RUNDIR, 'downloading');
 mkdirSync(DOWNLOADS, { recursive: true }); chmodSync(DOWNLOADS, 0o770);
@@ -152,18 +154,28 @@ async function progress(p) {
       if (freeBytes() - toCome < DL_KEEP_FREE) { d.state = 'stopped: the disk would drop under 10 GB free'; await cancel(guid); log({ cmd: 'download', result: d.state, origin: d.origin, file: d.name }); }
     }
     if (state === 'completed' && d.state === 'downloading') {
-      // From the vault-only folder to the shared one: opened without following links, checked to be a plain file, made
-      // readable by the owner's group through the open file, then moved. Nothing in the shared folder is followed.
-      let fd = null;
+      // From the vault-only folder to the shared one: the finished file is opened without following links and checked to
+      // be a plain file; a new file is made in the shared folder (never over an existing name or link), its bytes copied
+      // in, then the staged one deleted. Nothing in the shared folder is followed.
+      d.state = 'finishing'; let src = null, dst = null, made = null;
       try {
-        fd = openSync(join(DOWNLOADING, guid), FS.O_RDONLY | FS.O_NOFOLLOW);
-        if (!fstatSync(fd).isFile()) throw new Error('not a plain file');
-        fchmodSync(fd, 0o660);
-        let moved = false;
-        for (let i = 0; i < 5 && !moved; i++) { try { renameSync(join(DOWNLOADING, guid), join(DOWNLOADS, d.name)); moved = true; } catch (e) { if (i === 4) throw e; d.name = unusedName(d.name); } }
+        src = openSync(join(DOWNLOADING, guid), FS.O_RDONLY | FS.O_NOFOLLOW);
+        const st = fstatSync(src); if (!st.isFile()) throw new Error('not a plain file');
+        if (freeBytes() < st.size + 1e9) throw new Error('not enough free disk space to hand the file over');
+        for (let i = 0; dst === null; i++) {
+          try { dst = openSync(join(DOWNLOADS, d.name), FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o660); made = d.name; }
+          catch (e) { if (e.code !== 'EEXIST' || i >= 20) throw e; d.name = unusedName(d.name); }
+        }
+        fchmodSync(dst, 0o660);
+        await pipeline(createReadStream(null, { fd: src, autoClose: false }), createWriteStream(null, { fd: dst, autoClose: false }));
         d.state = 'done'; d.file = join(DOWNLOADS, d.name);
-      } catch (e) { d.state = 'failed: ' + e.message; try { unlinkSync(join(DOWNLOADING, guid)); } catch {} }
-      finally { if (fd !== null) closeSync(fd); }
+      } catch (e) {
+        d.state = 'failed: ' + e.message;
+        if (made) { try { unlinkSync(join(DOWNLOADS, made)); } catch {} }
+      } finally {
+        for (const fd of [src, dst]) if (fd !== null) { try { closeSync(fd); } catch {} }
+        dropStaged(guid);
+      }
       log({ cmd: 'download', result: d.state, origin: d.origin, file: d.name });
     }
     if (state === 'canceled' && d.state === 'downloading') d.state = 'canceled';
