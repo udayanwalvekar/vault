@@ -72,7 +72,7 @@ export async function importFlow({ list = false, all = process.argv.includes('--
     if (!tot.sites) { line([['  No saved passwords on secure (https) sites in Google Chrome on this Mac.', '']]); return 0; }
     line([['  Bringing in every saved Chrome password: ', BOLD], [`${plural(tot.logins, 'login')} from ${plural(tot.sites, 'site')}`, ''], [', banks, email, Apple, Google and social included.', DIM]]);
     line([['  Agents still never see a password; Vault types each one only on its own site.', DIM]]);
-    line([['  A password saved for more than one site stays out. Give each site its own, or use vault add.', DIM]]);
+    line([['  Reused passwords come in too. Give a site its own password if that worries you.', DIM]]);
     let go = yes;
     if (!go) {
       let q = ask; const own = !q && watching();
