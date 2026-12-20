@@ -182,7 +182,7 @@ async function docsCommand([action, ...args]) {
   });
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (r.error) { console.error('vault: ' + r.error); return 1; }
-  console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"`);
+  console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"${whose !== 'me' ? ' --for "' + clean(whose) + '"' : ''}`);
   return 0;
 }
 
