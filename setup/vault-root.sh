@@ -149,7 +149,8 @@ case "$cmd" in
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     case "${1:-}" in
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
-        [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number]"
+        [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]"
+        you_here add   # replacing a document or saving its number is yours alone (a new one needs no Touch ID: vault docs add)
         name=$2 whose=$3 until=$4 ask=$5; shift 5
         number=''
         if [ "$ask" = 1 ]; then

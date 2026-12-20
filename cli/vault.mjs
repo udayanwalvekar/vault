@@ -24,6 +24,7 @@ For agents (the skill explains each step):
   vault tick tab=N                              tick a "verify you are human" box once
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
   vault docs                                    the owner's documents, by name only (never a file or a number)
+  vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
 For you (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
@@ -35,8 +36,8 @@ For you (each asks for your Mac password or Touch ID):
   vault import --all           bring in every saved Chrome password, banks, email and social included
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
-  vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] [--number]
-                               seal a document (ID card, passport, company papers); --number asks for its number
+  vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
+                               save its number too, or replace one already there (a new one needs no Touch ID)
   vault docs open "PAN card" [--for <company>]   open it in Preview; the copies delete themselves in 30 minutes
   vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
@@ -81,7 +82,7 @@ if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
 keepUp();
 
-if (cmd === 'docs' && rest.length) process.exit(docsCommand(rest));
+if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 
 if (OWNER.includes(cmd)) {
   if (cmd === 'import') {
@@ -135,10 +136,12 @@ function codesCommand(rest) {
   return 1;
 }
 
-// vault docs add | open | remove: yours, through sudo. Plain `vault docs` (names only) is for anyone, agents too.
-function docsCommand([action, ...args]) {
+// vault docs add (a new document): anyone, agents too, no Touch ID: it puts things in and can't read or change them.
+// vault docs add --replace | --number, open, remove: yours, through sudo, from your own Terminal.
+// Plain `vault docs` (names only) is for anyone.
+async function docsCommand([action, ...args]) {
   const usage = 'usage: vault docs                         your documents, by name\n'
-    + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number]\n'
+    + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
     + '       vault docs open "PAN card" [--for <company>]\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
@@ -148,6 +151,7 @@ function docsCommand([action, ...args]) {
     const a = args[i];
     if (a === '--for' || a === '--until') { if (args[i + 1] === undefined) return bad(`${a} needs a value`); flags[a.slice(2)] = args[++i]; }
     else if (a === '--number' && action === 'add') flags.number = true;
+    else if (a === '--replace' && action === 'add') flags.replace = true;
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
@@ -163,7 +167,23 @@ function docsCommand([action, ...args]) {
   if (until !== '-' && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return bad('give the date as YYYY-MM-DD');
   const paths = files.map(f => resolve(f));
   for (const p of paths) if (!existsSync(p)) return bad(`no file at ${p}`);
-  return asOwner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
+  if (flags.number || flags.replace) return asOwner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
+  // A new document goes straight to the vault, no Touch ID.
+  const { readDocFiles } = await import('./docs-read.mjs');
+  let docFiles; try { docFiles = readDocFiles(paths); } catch (e) { console.error('vault: ' + e.message); return 1; }
+  const r = await new Promise(done => {
+    const c = net.createConnection(SOCK, () => {
+      c.write(JSON.stringify({ cmd: 'docs', action: 'add', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name, whose, until: until === '-' ? '' : until }) + '\n');
+      c.write(JSON.stringify({ files: docFiles }) + '\n');
+    });
+    const chunks = []; c.on('data', d => chunks.push(d));
+    c.on('end', () => { try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { done({ error: 'no answer from the vault' }); } });
+    c.on('error', e => done({ error: 'vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '') }));
+  });
+  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
+  if (r.error) { console.error('vault: ' + r.error); return 1; }
+  console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"`);
+  return 0;
 }
 
 if (!AGENT.includes(cmd)) { console.error(`vault: no command "${cmd}". vault help lists them.`); process.exit(1); }

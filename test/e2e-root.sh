@@ -109,6 +109,9 @@ l=$(vt docs)
 check "the owner seals a document; agents see its name only" "$(printf '%s' "$a" | grep -q '^Saved E2E card: 1 file' && printf '%s' "$l" | grep -q '"name":"E2E card"' && ! printf '%s' "$l" | grep -qF "$DMARK"; echo $?)" "$(printf '%s' "$a" | head -1)"
 o=$(/bin/bash "$APP/bin/vault-root" docs open "E2E card" - 2>&1); df=$(printf '%s' "$o" | sed -n 's/^Folder: //p')
 check "opened byte for byte, into a private folder of yours" "$([ -n "$df" ] && [ "$(stat -f '%Su %Lp' "$df")" = "$U 700" ] && cmp -s "$df/E2E card.pdf" "$DD/card.pdf"; echo $?)" "$(printf '%s' "$o" | head -1) ${df:+($(stat -f '%Su %Lp' "$df"))}"
+g1=$(vt docs add "E2E filed by an agent" "$DD/card.pdf"); g2=$(vt docs add "E2E filed by an agent" "$DD/card.pdf")
+check "an agent files a new document with no Touch ID, and can't replace it" "$(printf '%s' "$g1" | grep -q '^Saved E2E filed by an agent' && printf '%s' "$g2" | grep -q 'already a document'; echo $?)" "$(printf '%s' "$g1" | head -1 | cut -c1-80)"
+/bin/bash "$APP/bin/vault-root" docs remove "E2E filed by an agent" - >/dev/null 2>&1
 sleep 9
 r=$(/bin/bash "$APP/bin/vault-root" docs remove "E2E card" - 2>&1)
 sealed=0; grep -rlF "$DMARK" "$DATA" >/dev/null 2>&1 && sealed=1

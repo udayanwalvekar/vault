@@ -318,13 +318,31 @@ try {
     const cli = (...a) => { try { execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...a], { env: { ...env, VAULT_APP: '' }, stdio: 'pipe' }); return 'accepted'; } catch (e) { return String(e.stderr || ''); } };
     const forDash = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', '-');
     const badDate = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--until', '2030-02-31');
-    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'GrowthX', '--until', '2030-02-28');   // passes the checks, then needs an installed vault
+    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'GrowthX', '--until', '2030-02-28', '--replace');   // passes the checks, then needs an installed vault
     writeFileSync(join(FILES, 'huge.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(21 << 20)]));
     let huge = ''; try { files('huge.pdf'); huge = 'accepted'; } catch (e) { huge = String(e.stderr || ''); }
-    await new Promise(res => { const c = net.createConnection(join(DIR, 'admin.sock'), () => c.end('null\n')); c.on('data', () => {}); c.on('close', res); c.on('error', res); });
+    const raw = (sock, text) => new Promise(res => { const c = net.createConnection(sock, () => c.write(text)); const ch = []; c.on('data', d => ch.push(d)); c.on('end', () => res(Buffer.concat(ch).toString())); c.on('error', e => res('ERR ' + e.message)); setTimeout(() => { c.destroy(); res('timeout'); }, 15000); });
+    await raw(join(DIR, 'admin.sock'), 'null\n'); await raw(SOCK, 'null\n'); await raw(SOCK, '[1]\n');
     const alive = await call('status');
-    check('docs: option checks, a file over 20 MB refused, a broken owner request harmless', /--for takes a company/.test(forDash) && /YYYY-MM-DD/.test(badDate) && /installed vault only/.test(goodArgs)
+    check('docs: option checks, a file over 20 MB refused, broken requests harmless', /--for takes a company/.test(forDash) && /YYYY-MM-DD/.test(badDate) && /installed vault only/.test(goodArgs)
       && /over 20 MB/.test(huge) && alive.documents === 0, `for -: ${forDash.split('\n')[0].slice(0, 50)}; date: ${badDate.split('\n')[0].slice(0, 40)}; huge: ${huge.trim().slice(0, 40)}; gateway: ${alive.version ? 'up' : 'DOWN'}`);
+
+    // An agent adds a new document with no Touch ID (the vault command, as an agent runs it), but can't replace one,
+    // save a number, or get anything back out.
+    const agentCli = (...a) => { try { return execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...a], { env: { ...env, VAULT_APP: '' }, stdio: 'pipe' }).toString(); } catch (e) { return 'ERR ' + String(e.stderr || ''); } };
+    const firstAdd = agentCli('docs', 'add', 'Driving licence', join(FILES, 'pan back.png'), '--until', '2028-10-12');
+    const secondAdd = agentCli('docs', 'add', 'Driving licence', join(FILES, 'pan front.pdf'));
+    const withNumber = await raw(SOCK, JSON.stringify({ cmd: 'docs', action: 'add', caller: 'test', name: 'Voter ID', whose: 'me' }) + '\n' + JSON.stringify({ number: NUMBER, files: [{ type: 'application/pdf', b64: pdf.toString('base64') }] }) + '\n');
+    const tooBig = await raw(SOCK, JSON.stringify({ cmd: 'docs', action: 'add', caller: 'test', name: 'Huge', whose: 'me' }) + '\n' + 'A'.repeat(90 << 20) + '\n');
+    const agentList = await call('docs');
+    const dl = (agentList.documents || []).find(d => d.name === 'Driving licence');
+    const opened2 = execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), 'docs', 'open', 'Driving licence', '-'], { env, maxBuffer: 64 << 20 });
+    const back = JSON.parse(opened2.toString()).files?.[0]?.b64;
+    check('docs: an agent adds a new one with no Touch ID, and can\'t replace one or save a number', /^Saved Driving licence: 1 file/.test(firstAdd) && /already a document called "Driving licence"/.test(secondAdd)
+      && /only be saved by the owner/.test(withNumber) && /too large/.test(tooBig) && dl?.files === 1 && dl?.valid_until === '2028-10-12' && agentList.documents.length === 1
+      && Buffer.from(back || '', 'base64').equals(png) && !replies.join('\n').includes(png.toString('base64').slice(0, 40)),
+      `${firstAdd.trim().slice(0, 50)}; again: ${secondAdd.trim().slice(5, 60)}; number: ${withNumber.slice(0, 50)}; big: ${tooBig.slice(0, 30)}`);
+    admin(['docs', 'remove', 'Driving licence', 'me']);
     rmSync(FILES, { recursive: true, force: true });
   }
 

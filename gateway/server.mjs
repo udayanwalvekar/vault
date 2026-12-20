@@ -134,18 +134,42 @@ const COMMANDS = {
 };
 
 if (existsSync(SOCK)) rmSync(SOCK);
+let uploading = false;   // one document upload from agents at a time, so they can't fill the gateway's memory
 const server = net.createServer(conn => {
-  let buf = ''; let handled = false;
+  let buf = ''; let handled = false; let upload = null;
   conn.on('error', () => {});                       // a caller that hangs up early must not stop the gateway
+  conn.on('close', () => { if (upload) { upload = null; uploading = false; } });
   conn.setTimeout(120000, () => conn.destroy());
+  // vault docs add: the head line, then the files as one long line. Kept as raw bytes, searched only chunk by chunk.
+  const uploadData = async d => {
+    const i = d.indexOf(10);
+    upload.chunks.push(i < 0 ? d : d.subarray(0, i)); upload.n += i < 0 ? d.length : i;
+    if (upload.n > DOC_BODY_MAX) { handled = true; upload = null; uploading = false; return conn.end(JSON.stringify({ error: 'too large: at most 10 files, 20 MB each and 60 MB in all' }) + '\n'); }
+    if (i < 0) return;
+    handled = true; const { head, chunks } = upload; upload = null; lastUsed = Date.now();
+    let res; try { res = await (docsQueue = docsQueue.catch(() => {}).then(() => docsAdd(head, Buffer.concat(chunks).toString('utf8'), { byAgent: true }))); } catch (e) { res = { error: e.message }; }
+    uploading = false;
+    log({ caller: String(head.caller ?? 'unknown').slice(0, 80), cmd: 'docs add', doc: String(head.name ?? '').slice(0, 60), result: res.error ? 'error: ' + res.error : 'ok' });
+    if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
+  };
   conn.on('data', async d => {
     if (handled) return;
+    if (upload) return uploadData(d);
     buf += d;
-    if (buf.length > 65536) { handled = true; return conn.end(JSON.stringify({ error: 'request too large' }) + '\n'); }
-    const i = buf.indexOf('\n'); if (i < 0) return;
+    const i = buf.indexOf('\n');
+    if ((i < 0 ? buf.length : i) > 65536) { handled = true; return conn.end(JSON.stringify({ error: 'request too large' }) + '\n'); }
+    if (i < 0) return;
     handled = true;                                  // one request per connection, run once
-    let req; try { req = JSON.parse(buf.slice(0, i)); } catch { return conn.end(JSON.stringify({ error: 'bad request' }) + '\n'); }
+    let req; try { req = JSON.parse(buf.slice(0, i)); } catch {}
+    if (!req || typeof req !== 'object' || Array.isArray(req)) return conn.end(JSON.stringify({ error: 'bad request' }) + '\n');
     const { cmd, caller = 'unknown', ...args } = req;
+    if (cmd === 'docs' && args.action === 'add') {
+      if (uploading) return conn.end(JSON.stringify({ error: 'busy: another document is being saved; try again in a moment' }) + '\n');
+      uploading = true; handled = false; upload = { head: { ...args, caller }, chunks: [], n: 0 };
+      const rest = Buffer.from(buf.slice(i + 1)); buf = '';
+      if (rest.length) return uploadData(rest);
+      return;
+    }
     const fn = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
     if (fn && !['status', 'log'].includes(cmd)) lastUsed = Date.now();
     let res;
@@ -169,13 +193,23 @@ const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CON
 // whose on the wire: 'me' = the owner's own, '-' = not said (any, when opening), else a company or person.
 const docWhose = w => w === 'me' ? '' : w === '-' || w === undefined ? undefined : String(w);
 let docsQueue = Promise.resolve();   // one document action at a time, so two saves of one name can't both keep theirs
-async function docsAdmin(head, body) {
+function docNames(head) {
   const name = String(head.name ?? '').trim(), whose = docWhose(head.whose);
   if (!docName(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' };
   if (whose !== undefined && whose !== '' && (!whose.trim() || whose.length > 40 || CONTROL.test(whose) || ['owner', '-', 'me'].includes(whose.toLowerCase()))) return { error: 'give --for a company or person name of up to 40 characters' };
-  if (head.action === 'add') {
-    if (whose === undefined) return { error: 'say whose document it is: yours, or --for <company>' };
+  return { name, whose };
+}
+// Adding: the owner (through sudo) may replace a document and save its number. An agent may only add a new one,
+// with no number: it can put things in, never change or read what is there.
+async function docsAdd(head, body, { byAgent = false } = {}) {
+  const n = docNames(head); if (n.error) return n;
+  const { name, whose } = n;
+  if (whose === undefined) return { error: 'say whose document it is: yours, or --for <company>' };
+  {
     let p; try { p = JSON.parse(body); } catch { return { error: 'no files came through, so nothing was saved' }; }
+    if (byAgent && p.number) return { error: 'a document number can only be saved by the owner, in their own Terminal: vault docs add ... --number' };
+    if (byAgent && store.findDocs(name, whose).length) return { error: `there is already a document called "${name}"${whose ? ' for ' + whose : ''}. Only the owner can replace it, in their own Terminal: vault docs add "${name}" <files> --replace`, exists: true };
+    if (byAgent && store.docs().length >= 200) return { error: 'the vault holds 200 documents already; the owner can remove some with vault docs remove' };
     const until = String(head.until ?? '');
     if (until && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return { error: 'give the date as YYYY-MM-DD' };
     const number = String(p.number ?? '');
@@ -192,6 +226,11 @@ async function docsAdmin(head, body) {
     const r = await store.addDoc({ name, whose: whose ?? '', until, number, files: out });
     return { saved: true, replaced: r.replaced, files: out.length, number: !!number };
   }
+}
+async function docsAdmin(head, body) {
+  if (head.action === 'add') return docsAdd(head, body);
+  const n = docNames(head); if (n.error) return n;
+  const { name, whose } = n;
   const found = store.findDocs(name, whose);
   if (!found.length) return { error: `no document called "${name}"${whose ? ' for ' + whose : ''}. vault docs lists them` };
   if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours` };
