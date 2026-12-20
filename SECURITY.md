@@ -20,6 +20,8 @@
 
 **Your documents.** Each file of a document you save with `vault docs add`, and its number, is sealed like a password, so a copy of the disk shows nothing. Your files are read as you, never as administrator, so the command can't be pointed at a file you couldn't open yourself, and each must really be a PDF or a picture (20 MB at most, 10 files). Agents can add a new document (no Touch ID, so they can file papers for you) and list documents by name, whose and expiry date. That is all: they can't replace a document, save a number, or get a file or a number back, and they send one document at a time, at most 200 in all. Opening or removing one asks for your Mac password or Touch ID and works only from your own Terminal, so a fingerprint prompt an agent set off opens nothing. The copies go into a folder only your account can open and delete themselves after 30 minutes (a restart empties that folder too); the number shows on your screen only, never in the command's output. The programs that hold an opened document or your Chrome passwords as you refuse the signal that would open a debugger into them.
 
+**Downloads.** Agents can download a file in the vault's browser (`vault download`), signed in as you, as they can already read the page. A page can't start a download on its own: Vault cancels any download that doesn't come from a tab an agent asked to download on, in the last 5 minutes. Finished files go to one folder that only the vault account and your account can open, keep the site's file name with anything that could act as a path removed, and stop if your disk would drop under 10 GB free. At most three run at once.
+
 **Locked accounts.** At most 15 sign-ins an hour, and 2 failed tries per site an hour.
 
 ## What it doesn't protect against

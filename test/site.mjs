@@ -12,7 +12,7 @@ const PASS = '<label>Password <input name="password" type="password" autocomplet
 const codeOk = (key, c) => [-30e3, 0, 30e3].some(d => totp({ secret: key }, Date.now() + d).code === c);
 const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>${label} <input name="otp" autocomplete="one-time-code" inputmode="numeric"></label>`);
 
-export function startSite({ user, pass, ports, record, totpKey }) {
+export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buffer.from('%PDF-1.4 test') }) {
   const servers = [];
   const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
     [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform' };
@@ -32,6 +32,11 @@ export function startSite({ user, pass, ports, record, totpKey }) {
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': 'sid=ok; path=/' }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
         if (req.url === '/home') return html(page('Welcome, ' + user, /sid=ok/.test(req.headers.cookie || '') ? '<p>Signed in.</p>' : '<p>Not signed in.</p>'));
+        // Downloads: a link to a file, and a page that tries to start one on its own.
+        if (req.url === '/files') return html(page('Your files', '<a href="/file/statement.pdf">Download statement</a> <a href="/file/statement.pdf" target="_blank">Download in a new tab</a>'));
+        if (req.url === '/double') return html(page('Two files', '<p>Here you go.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 200); setTimeout(() => { const f = document.createElement("iframe"); f.src = "/file/statement.pdf"; document.body.appendChild(f); }, 1500)</script>'));
+        if (req.url === '/file/statement.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="../statement 2026.pdf"' }); return res.end(fileBytes); }
+        if (req.url === '/sneaky') return html(page('Hello', '<p>Nothing here.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 300)</script>'));
         if (kind === 'plain') {
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Sign in', '<p>Wrong password</p>' + form('/', EMAIL + PASS)));
           return html(page('Sign in', form('/', EMAIL + PASS)));

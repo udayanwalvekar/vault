@@ -118,6 +118,19 @@ sealed=0; grep -rlF "$DMARK" "$DATA" >/dev/null 2>&1 && sealed=1
 check "the copies delete themselves; sealed on disk; removed" "$([ -n "$df" ] && [ ! -e "$df" ] && [ "$sealed" = 0 ] && printf '%s' "$r" | grep -q 'Removed E2E card' && vt docs | grep -q '"documents":\[\]'; echo $?)" "copies left: $([ -n "$df" ] && [ -e "$df" ] && echo yes || echo no); plain on disk: $sealed"
 rm -rf "$DD"
 
+echo "== downloads"
+# A real file from a public https site, downloaded by the vault's browser on an agent's ask, then moved out by you.
+DLURL=https://github.com/udayanwalvekar/vault/releases/download/v0.5.0/manifest.json
+o=$(vt open url=https://github.com/udayanwalvekar/vault/releases); tab=$(printf '%s' "$o" | sed -n 's/.*"tab":\([0-9]*\).*/\1/p')
+d=$(vt download tab="$tab" url="$DLURL"); id=$(printf '%s' "$d" | sed -n 's/.*"download":\([0-9]*\).*/\1/p')
+f=''; for _ in $(seq 1 60); do l=$(vt downloads); f=$(printf '%s' "$l" | sed -n 's/.*"state":"done"[^}]*"file":"\([^"]*\)".*/\1/p' | head -1); [ -n "$f" ] && break; sleep 1; done
+DT=$(as_user mktemp -d /tmp/vault-e2e-dl.XXXXXX); want=$(curl -fsSL "$DLURL" | shasum -a 256 | awk '{print $1}')
+fl=$([ -n "$f" ] && stat -f '%Su:%Sg %Lp' "$f" 2>&1; [ -n "$f" ] && stat -f '%Su:%Sg %Lp' "$(dirname "$f")" 2>&1 | sed 's/^/dir /')
+mv_ok=1; mv_err=''; [ -n "$f" ] && { mv_err=$(as_user mv "$f" "$DT/" 2>&1) && mv_ok=0; }
+got=$(as_user shasum -a 256 "$DT/$(basename "${f:-none}")" 2>/dev/null | awk '{print $1}')
+check "an agent downloads a file in the vault's browser; you can move it out, byte for byte" "$([ "$mv_ok" = 0 ] && [ -n "$got" ] && [ "$got" = "$want" ]; echo $?)" "file: ${f:-none} [$(printf '%s' "$fl" | tr '\n' ' ')] mv: ${mv_err:-ok}; hash ${got:0:12} vs ${want:0:12}"
+vt downloads clear="${id:-0}" >/dev/null; vt close tab="$tab" >/dev/null; rm -rf "$DT"
+
 echo "== self-update"
 serve "$TR/download/v0.0.2"; out=$(/bin/bash "$APP/bin/vault-root" update 2>&1)
 check "a newer signed release is installed" "$([ "$(ver)" = 0.0.2 ]; echo $?)" "$(ver)"

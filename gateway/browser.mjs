@@ -17,8 +17,8 @@ export function findChrome() {
 }
 
 export class Browser {
-  constructor({ profile, headless = true }) {
-    this.profile = profile; this.headless = headless;
+  constructor({ profile, headless = true, downloads }) {
+    this.profile = profile; this.headless = headless; this.downloads = downloads;
     this.id = 0; this.pending = new Map(); this.listeners = new Set(); this.buf = '';
   }
 
@@ -40,6 +40,9 @@ export class Browser {
     this.proc.stdio[4].on('data', d => this.onData(d));
     this.proc.on('exit', code => { for (const [, p] of this.pending) p.reject(new Error('browser exited ' + code)); this.pending.clear(); this.exited = true; });
     await this.send('Target.setDiscoverTargets', { discover: true });
+    // Downloads land in one folder, named by Chrome's own id until finished, and the gateway hears about each one
+    // (it cancels any an agent didn't ask for). Without a folder, downloads stay off.
+    await this.send('Browser.setDownloadBehavior', this.downloads ? { behavior: 'allowAndName', downloadPath: this.downloads, eventsEnabled: true } : { behavior: 'deny' });
     return this;
   }
 

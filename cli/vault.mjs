@@ -9,12 +9,12 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'download', 'downloads'];
 const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
-const HELP = `Vault ${VERSION}: your agents sign in to websites with your saved passwords
-and authenticator codes, without ever seeing them. Your important documents live there too, sealed.
+const HELP = `Vault ${VERSION}: your agents sign in to websites and download files there with your saved
+passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
@@ -23,6 +23,8 @@ For agents (the skill explains each step):
   vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
   vault tick tab=N                              tick a "verify you are human" box once
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
+  vault download tab=N ref=R | url=https://...  download a file in the vault's browser (signed in as the owner)
+  vault downloads [clear=ID]                    downloads and where each finished file is; clear= deletes one
   vault docs                                    the owner's documents, by name only (never a file or a number)
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
