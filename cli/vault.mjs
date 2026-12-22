@@ -37,7 +37,8 @@ For you (each asks for your Mac password or Touch ID):
   vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
   vault codes [stop]           show, or stop, codes between your Macs
   vault browser 9222           let Vault sign in directly inside your browser on that debugging port, for your agents
-  vault browser 9222 off       stop that
+  vault browser chrome         the same in your everyday Chrome, through Vault's add-on (it says how to put it in)
+  vault browser 9222 off       stop that (or: chrome off)
   vault share https://site.example 9222   let agents have this site, signed in, in your browser on that debugging port
   vault share https://site.example off    stop that
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
@@ -97,9 +98,9 @@ if (cmd === 'share' && rest.length && !rest[0].startsWith('tab=')) {
   process.exit(asOwner(['share', ...rest]));
 }
 
-// vault browser <port> [off] is the owner's; plain vault browser lists what is allowed.
+// vault browser <port|chrome> [off] is the owner's; plain vault browser lists what is allowed.
 if (cmd === 'browser' && rest.length) {
-  if (!/^\d+$/.test(rest[0]) || !(rest.length === 1 || (rest.length === 2 && rest[1] === 'off'))) { console.error('usage: vault browser <debugging port> [off]'); process.exit(1); }
+  if (!/^(\d+|chrome)$/.test(rest[0]) || !(rest.length === 1 || (rest.length === 2 && rest[1] === 'off'))) { console.error('usage: vault browser <debugging port, or chrome> [off]'); process.exit(1); }
   process.exit(asOwner(['browser', ...rest]));
 }
 

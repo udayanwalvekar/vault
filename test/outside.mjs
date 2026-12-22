@@ -42,8 +42,8 @@ const newHour = async () => { gw.kill('SIGTERM'); await new Promise(y => gw.on('
 let out = null;
 try {
   await startGateway();
-  for (const n of ['plain', 'two', 'trap', 'code', 'totp', 'spa']) admin(['add', at(n), USER], PASS);
-  admin(['2fa', at('totp'), USER], TOTP_KEY);
+  for (const n of ['plain', 'two', 'trap', 'code', 'totp', 'spa', 'choose']) admin(['add', at(n), USER], PASS);
+  for (const n of ['totp', 'choose']) admin(['2fa', at(n), USER], TOTP_KEY);
 
   let r = await signIn('plain');
   check('a browser the owner did not allow is refused', r.result === 'not_allowed', r.result);
@@ -89,10 +89,11 @@ try {
   const kinds = []; for (const u of ['https://accounts.google.com/signin', 'https://www.icicibank.com/', 'https://github.com/login', 'https://mail.zoho.com']) kinds.push((await call('login', { in: OUT, url: u })).result);
   check('Google, banks and accounts that reset others are never typed there', kinds.every(k => k === 'vault_only'), kinds.join(', '));
 
-  // A step is left (a code the vault has no key for): the tab stays and works like any other, until vault close.
+  // A step is left (a code the vault has no key for): the tab stays for the agent's own browser tool. Through the vault it
+  // can only be signed in on and closed.
   r = await signIn('code');
-  const left = r.tab, view = await call('see', { tab: left }), noDl = await call('download', { tab: left, url: at('plain') + '/' }), noShare = await call('share', { tab: left });
-  check('a code the vault has no key for is left to the agent, on a tab it can use', r.result === 'needs_code' && /textbox/.test(view.page || '') && [noDl, noShare].every(x => /own browser only/.test(x.error || '')), `${r.result}; ${noDl.error}`);
+  const left = r.tab, no = await Promise.all([['see'], ['click', { ref: 1 }], ['type', { ref: 1, text: 'x' }], ['press', { key: 'Enter' }], ['goto', { url: at('plain') + '/' }], ['tick'], ['download', { url: at('plain') + '/' }], ['share']].map(([c, more]) => call(c, { tab: left, ...more })));
+  check('a code the vault has no key for is left to the agent, in a tab the vault does nothing else in', r.result === 'needs_code' && /own browser tool/.test(r.why) && r.ref === undefined && (await call('tabs')).tabs.some(x => x.tab === left && x.in === OUT) && no.every(x => /own browser tool/.test(x.error || '')), `${r.result}; ${no[0].error}`);
   r = await signIn('plain');
   check('at most 5 sign-ins an hour', r.result === 'capped' && /outside/.test(r.why), `${r.result}: ${r.why}`);
   await call('close', { tab: left });
@@ -105,6 +106,12 @@ try {
   check('a password also used for Google is not typed outside', fine === 'signed_in' && r.result === 'vault_only' && /same password/.test(r.why) && posts.length === before, `${fine}, then ${r.result}`);
   admin(['remove', 'https://accounts.google.com', USER]); admin(['add', at('spa'), USER], PASS); r = await signIn('spa');
   check('once it is not, the site works again', r.result === 'signed_in', r.result);
+
+  // The password is right, and the page asks how to check it is you: not called signed in, and the tab stays to finish.
+  r = await signIn('choose'); const asks = r.result; const pick = (await (await local('/json/list')).json()).find(p => p.url.startsWith(at('choose')));
+  if (pick) { const ws = new WebSocket(pick.webSocketDebuggerUrl); await new Promise(y => { ws.onopen = y; }); ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `[...document.querySelectorAll('a, button')].find(x => /authenticator/i.test(x.innerText)).click()`, userGesture: true } })); await sleep(1500); ws.close(); }
+  r = await call('login', { tab: r.tab });
+  check('a page that asks how to check it is you is not "signed in"; the vault types the code once the app is picked', asks === 'needs_code' && r.result === 'signed_in' && /authenticator/.test(r.two_step || '') && !(await call('tabs')).tabs.some(x => x.in), `${asks}, then ${r.result} ${r.why || ''}`);
 
   // The other browser going away mid-way takes its tabs with it and nothing else.
   r = await signIn('code'); out.kill('SIGKILL'); await sleep(600);

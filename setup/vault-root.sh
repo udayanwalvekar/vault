@@ -13,7 +13,7 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
-admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
+admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
   if launchctl print "system/$1" >/dev/null 2>&1; then
@@ -144,8 +144,8 @@ case "$cmd" in
     [ "$2" = off ] || [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault share in your own Terminal"
     admin share "$1" "$2"
     ;;
-  browser)   # a browser of yours the vault may sign in to directly; the Touch ID prompt decides, as for share
-    { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = off ]; }; } || fail "usage: vault browser <debugging port> [off]"
+  browser)   # a browser of yours the vault may sign in to directly; the Touch ID prompt is what decides
+    { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = off ]; }; } || fail "usage: vault browser <debugging port, or chrome> [off]"
     admin browser "$@"
     ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;

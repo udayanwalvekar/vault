@@ -16,6 +16,8 @@ run totp "$NODE" test/totp.mjs
 run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
 run outside env TEST_DIR="$T/o" "$NODE" test/outside.mjs
+run hostile env TEST_DIR="$T/h" "$NODE" test/hostile.mjs
+for p in 1 2 3 4; do run "chrome-$p" env PART=$p TEST_DIR="$T/a$p" "$NODE" test/chrome.mjs; done
 for p in 1 2 3 4 5; do run "gateway-$p" env PART=$p TEST_DIR="$T/g$p" "$NODE" test/run.mjs "$@"; done
 fail=0
 for i in "${!pids[@]}"; do

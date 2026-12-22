@@ -131,7 +131,7 @@ else
     || fail "this release is not signed by Vault's maker. Nothing changed."
 fi
 [ -z "$(find "$STAGE/src" -type l)" ] || fail "the release contains links. Nothing changed."
-for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs setup/apply.sh setup/vault-root.sh skill/SKILL.md release-keys.pub; do
+for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
   [ -f "$STAGE/src/$f" ] || fail "the release is missing $f. Nothing changed."
 done
 file "$STAGE/src/gateway/vaultkey" | grep -q 'Mach-O 64-bit executable arm64' || fail "vaultkey is not an Apple silicon program. Nothing changed."
@@ -192,7 +192,7 @@ while IFS= read -r -d '' l; do   # no link may point outside the staged copy
 done < <(find "$STAGE/app" -type l -print0)
 
 echo "3/6 the program, version $V"
-cp -R "$STAGE/src/gateway" "$STAGE/src/cli" "$STAGE/src/skill" "$STAGE/app/"
+cp -R "$STAGE/src/gateway" "$STAGE/src/cli" "$STAGE/src/skill" "$STAGE/src/addon" "$STAGE/app/"
 cp "$STAGE/src/setup/apply.sh" "$STAGE/src/setup/vault-root.sh" "$STAGE/app/setup/"
 cp "$STAGE/src/setup/vault-root.sh" "$STAGE/app/bin/vault-root"
 if [ -f "$STAGE/keys.pub" ]; then cp "$STAGE/keys.pub" "$STAGE/app/release-keys.pub"   # a first install pins the installer's keys

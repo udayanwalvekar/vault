@@ -34,12 +34,13 @@ B=$(mktemp -d "${TMPDIR:-/tmp}/vault-release.XXXXXX")
 # Tests build from the folder as it is.
 SRC=$B/src; mkdir -p "$SRC"
 if [ -z "$TEST" ]; then COMMIT=$(git rev-parse HEAD); git archive "$COMMIT" | tar -x -C "$SRC"
-else COMMIT=test; cp -R gateway cli setup skill tools LICENSE release-keys.pub "$SRC/"; fi
+else COMMIT=test; cp -R gateway cli setup skill addon tools LICENSE release-keys.pub "$SRC/"; fi
 mkdir -p "$B/pkg/gateway" "$B/pkg/cli" "$B/pkg/setup" "$B/pkg/skill"
 swiftc -O "$SRC/gateway/vaultkey.swift" -o "$B/pkg/gateway/vaultkey"
 cp "$SRC"/gateway/*.mjs "$B/pkg/gateway/"; cp "$SRC"/cli/*.mjs "$B/pkg/cli/"
 cp "$SRC/setup/apply.sh" "$SRC/setup/vault-root.sh" "$B/pkg/setup/"; cp "$SRC/skill/SKILL.md" "$B/pkg/skill/"
-cp "$SRC/LICENSE" "$B/pkg/"
+cp "$SRC/LICENSE" "$B/pkg/"; cp -R "$SRC/addon" "$B/pkg/addon"
+sed -i '' "s/\"version\": \"[0-9.]*\"/\"version\": \"$V\"/" "$B/pkg/addon/manifest.json"   # so a Chrome that has it loaded starts the new one
 if [ -n "$TEST" ]; then   # throwaway keys, made once; the test installer is handed <keydir>.pub
   mkdir -p "$(dirname "$KEYDIR")"; [ -f "$KEYDIR/mldsa.key" ] || "$B/pkg/gateway/vaultkey" release-keygen "$KEYDIR" test > "$KEYDIR.pub"
   cp "$KEYDIR.pub" "$B/pkg/release-keys.pub"
@@ -48,7 +49,7 @@ else cp "$SRC/release-keys.pub" "$B/pkg/release-keys.pub"; fi
 [ -n "$TEST" ] && [ -n "$BROKEN" ] && echo "throw new Error('broken on purpose (test release)');" >> "$B/pkg/gateway/server.mjs"
 printf '%s\n' "$V" > "$B/pkg/VERSION"
 T=vault-$V.tar.gz
-COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg" gateway cli setup skill release-keys.pub LICENSE VERSION
+COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg" gateway cli setup skill addon release-keys.pub LICENSE VERSION
 SHA=$(shasum -a 256 "$B/$T" | awk '{print $1}')
 printf '{"name":"vault","version":"%s","commit":"%s","tarball":"%s","sha256":"%s","min_chrome":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
   "$V" "$COMMIT" "$T" "$SHA" "$CHROME_MIN" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"

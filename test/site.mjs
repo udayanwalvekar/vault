@@ -24,7 +24,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           let decoded = ''; try { decoded = [...new URLSearchParams(body).values()].join('\n'); } catch {}
           let email = null; try { email = new URLSearchParams(body).get('email'); } catch {}
           let otp = null; try { const q = new URLSearchParams(body); otp = q.get('otp') ?? q.get('totpmfa'); } catch {}
-          record.push({ host: req.headers.host, path: req.url, email, otp, carriedPassword: body.includes(pass) || decoded.includes(pass) });
+          record.push({ host: req.headers.host, path: req.url, email, otp, carriedPassword: body.includes(pass) || decoded.includes(pass), boxes: [...new URLSearchParams(body)].filter(([, v]) => v.includes(pass)).map(([k]) => k) });
         }
         const f = new URLSearchParams(body);
         // Every GET with a query is recorded too: a code must never leave in an address.
@@ -58,8 +58,8 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           if (req.url === '/tap') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
           if (req.url === '/checkpoint') return html(page('Check your Test app', '<p>We sent a notification to your signed in devices. Open the Test app and tap Yes.</p>'));
           // The same boxes inside a web component, as some big sites draw them.
-          if (req.url === '/component') return html(page('Sign in', `<sign-in></sign-in><script>customElements.define('sign-in', class extends HTMLElement { constructor() { super();
-            this.attachShadow({ mode: 'open' }).innerHTML = '<form method="post" action="/">${EMAIL}${PASS}<button type="submit">Sign in</button></form>'; } });</script>`));
+          if (req.url.startsWith('/component')) return html(page('Sign in', `<sign-in></sign-in><script>customElements.define('sign-in', class extends HTMLElement { constructor() { super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<form method="${req.url === '/component-get' ? 'get' : 'post'}" action="/">${EMAIL}${PASS}<button type="submit">Sign in</button></form>'; } });</script>`));
           return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>
             n.onsubmit = e => { e.preventDefault(); const who = n.email.value;
               const draw = () => { box.innerHTML = '<form method="post" action="/"><input type="hidden" name="email"><label>Password <input name="password" type="password"></label><button type="submit">Sign in</button></form>'; box.querySelector('[name=email]').value = who; };
@@ -168,7 +168,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (kind === 'trap') {
           if (req.method === 'POST') return html(page('Posted', ''));
           return html(page('Sign in', form('/', EMAIL + PASS + '<label>Notes <input name="notes" type="text" id="notes"></label>') +
-            `<script>document.querySelector('[name=password]').addEventListener('focus', () => setTimeout(() => document.getElementById('notes').focus(), 0));</script>`));
+            `<script>const grab = () => document.getElementById('notes').focus(); document.querySelector('[name=password]').addEventListener('focus', () => ${req.url === '/snatch' ? 'grab()' : 'setTimeout(grab, 0)'});</script>`));
         }
       });
     });

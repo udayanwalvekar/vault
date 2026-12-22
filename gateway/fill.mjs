@@ -6,7 +6,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
 
-function okScheme(origin, allowHttpLocal) {
+export function okScheme(origin, allowHttpLocal) {
   if (!origin) return false;
   if (origin.startsWith('https://')) return true;
   return allowHttpLocal && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
@@ -158,7 +158,8 @@ export async function login(tab, store, opts = {}) {
   }
 }
 
-// check, when given, says why this login may not be typed here (null: it may). It runs before anything is typed.
+// check, when given, says why this login may not be typed here (null: it may). It runs before anything is typed, and once
+// more with the password itself, right before that is.
 async function signIn(tab, store, { account, allowHttpLocal = false, check } = {}, track) {
   const mainFrame = await tab.mainFrameId();
   const pageOrigin = originOf(await tab.url());
@@ -214,6 +215,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false, check } = {
 
   const before = await tab.url();
   let secret = await store.secret(origin, entry.username);
+  const late = check ? await check(entry, secret) : null;
+  if (late) { secret = null; return { result: 'vault_only', origin, why: late }; }
   track(pw, true);
   const r = await typeSecretInto(tab, pw, secret, true);
   if (r !== 'ok') { secret = null; return { result: 'refused', why: 'the cursor jumped away from the password box; nothing was left on the page', origin }; }
