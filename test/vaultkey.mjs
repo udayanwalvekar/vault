@@ -31,5 +31,10 @@ try {
   ok('files are owner-only (600)', fs.readdirSync(dir).every(f => (fs.statSync(join(dir, f)).mode & 0o777) === 0o600));
   const kb = fs.readFileSync(join(dir, 'key.sealed')); const kb2 = Buffer.from(kb); kb2[60] ^= 1; fs.writeFileSync(join(dir, 'key.sealed'), kb2);
   ok('damaged chip-key blob refused', fails(['get', dir, 'https://site4.example', 'me@example.com']));
+  // A program in its place that quits before it is handed anything: an error for the asker, never the end of the gateway.
+  const G = join(dir, 'g'), from = join(dirname(fileURLToPath(import.meta.url)), '../gateway'); fs.mkdirSync(G);
+  for (const f of ['store.mjs', 'totp.mjs']) fs.copyFileSync(join(from, f), join(G, f)); fs.writeFileSync(join(G, 'vaultkey'), '#!/bin/sh\necho gone >&2; exit 3\n', { mode: 0o755 });
+  const { Store } = await import(join(G, 'store.mjs')); let said = ''; await new Store(dir).add({ origin: 'https://a.example', username: 'u', secret: 'x'.repeat(8e6) }).catch(e => { said = e.message; });
+  ok('the helper stopping early is an error, not a crash', said === 'gone', said.slice(0, 80));
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 console.log(`${R.filter(Boolean).length} of ${R.length} passed`); process.exit(R.every(Boolean) ? 0 : 1);

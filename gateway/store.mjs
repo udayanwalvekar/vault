@@ -19,7 +19,8 @@ const DOC_BUFFER = 96 << 20;   // a document's file can be up to 20 MB
 const exec = (args, input, maxBuffer = 1 << 20) => new Promise((resolve, reject) => {
   const p = execFile(BIN, args, { maxBuffer, encoding: 'buffer' }, (err, stdout, stderr) =>
     err ? reject(new Error((stderr || '').toString().trim() || err.message)) : resolve(stdout));
-  p.stdin.end(input === undefined ? '' : input);
+  p.stdin.on('error', () => {});   // on a busy Mac it can be done before it is handed anything: how it ended (above) is what counts
+  p.stdin.end(input);
 });
 
 export class Store {
