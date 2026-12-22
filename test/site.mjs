@@ -32,6 +32,10 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': ['sid=ok; path=/', `session=${session}; path=/; HttpOnly; Max-Age=86400`] }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
         if (req.url === '/wait.js') return setTimeout(() => { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(''); }, 1500);
+        // Checks the password by script and takes 14 s to answer (Google checks this way): the same form shows until then.
+        if (/^\/late(-no)?$/.test(req.url)) return req.method === 'POST' ? setTimeout(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(req.url === '/late' ? 'yes' : 'no'); }, 14e3)
+          : html(page('Sign in', form(req.url, EMAIL + PASS) + `<p id="o"></p><script>document.forms[0].onsubmit = async e => { e.preventDefault(); o.textContent = 'Signing in…';
+            const a = await (await fetch(location.pathname, { method: 'POST', body: new URLSearchParams(new FormData(e.target)) })).text(); if (a === 'yes') location = '/home'; else o.textContent = 'Wrong password'; };</script>`));
         // A home page so heavy that every look at it takes seconds (as LinkedIn's on a busy Mac).
         if (req.url === '/heavy') return req.method === 'POST' ? (res.writeHead(302, { location: '/heavy-home' }), res.end()) : html(page('Sign in', form('/heavy', EMAIL + PASS)));
         if (req.url === '/heavy-home') return html(page('Welcome', '<p>Signed in.</p><script>setInterval(() => { for (const end = Date.now() + 2500; Date.now() < end;); }, 30)</script>'));

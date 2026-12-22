@@ -47,7 +47,7 @@ vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until Y
 - **`bot_check`** → `vault tick tab=N`, then `vault login tab=N` once more. If it says `needs_human`, stop and tell the owner the site and that a person must pass the check. Never try to beat a puzzle.
 - **`which_account`** → the site has several saved logins. Pick by the job, with `account=` set to the exact email, a label, or an email domain (`account=company.com`). Unsure → ask the owner which account, naming the site.
 - **`no_login`** → the site isn't in the vault. Tell the owner the site. Never ask them to paste a password in chat; they add it themselves with `vault add`.
-- **`not_signed_in`** → a wrong or old password, or a code by text. Tell the owner the site and the reason. Don't retry more than once: the vault allows 2 failed tries per site an hour so no account locks.
+- **`not_signed_in`** → a wrong or old password, or a code by text. Look with `vault see` first: if the page shows the owner's account, it worked, and you go on. Otherwise tell the owner the site and the reason. Don't retry more than once: the vault allows 2 failed tries per site an hour so no account locks.
 - **`capped`** or **`locked`** → stop and tell the owner. If the owner says "lock the vault", run `vault lock` at once. Only they can unlock it.
 
 ## Downloads

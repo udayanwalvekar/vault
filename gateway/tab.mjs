@@ -238,20 +238,26 @@ export class Tab {
   // Stops any request from this tab whose address carries a secret (the password, or an authenticator code), as typed
   // or encoded. On only while a form the vault filled is being sent; every other request goes on untouched. A secret
   // made only of digits counts only as a number of its own, not inside a longer one (a timestamp, an id).
+  // It also knows whether the site still owes an answer to something the page sent meanwhile (waiting): a site that checks
+  // the password by script shows the same form until then.
   async guardAddresses(secrets) {
     const list = (Array.isArray(secrets) ? secrets : [secrets]).filter(Boolean);
     const forms = [...new Set(list.filter(x => !/^\d+$/.test(x)).flatMap(x => [x, encodeURIComponent(x), new URLSearchParams({ x }).toString().slice(2)]))];
     const numbers = list.filter(x => /^\d+$/.test(x)).map(x => new RegExp('(^|\\D)' + x + '(\\D|$)'));
-    const g = { blocked: false };
+    const sent = new Set(), g = { blocked: false, waiting: () => sent.size > 0 };
     const off = this.b.on(async m => {
-      if (m.sessionId !== this.sessionId || m.method !== 'Fetch.requestPaused') return;
-      const { requestId, request } = m.params;
+      if (m.sessionId !== this.sessionId) return;
+      if (['Network.responseReceived', 'Network.loadingFinished', 'Network.loadingFailed'].includes(m.method)) return void sent.delete(m.params.requestId);
+      if (m.method !== 'Fetch.requestPaused') return;
+      const { requestId, request, networkId, resourceType } = m.params;
+      if (networkId && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && ['Document', 'XHR', 'Fetch'].includes(resourceType)) sent.add(networkId);
       const hit = forms.some(f => request.url.includes(f)) || numbers.some(r => r.test(request.url));
       if (hit) g.blocked = true;
       await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
     });
+    await this.send('Network.enable').catch(() => {});   // without it the wait is only the usual one
     await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); off(); forms.length = 0; numbers.length = 0; };
+    g.stop = async () => { await this.send('Fetch.disable').catch(() => {}); await this.send('Network.disable').catch(() => {}); off(); sent.clear(); forms.length = 0; numbers.length = 0; };
     return g;
   }
 
