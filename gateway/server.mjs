@@ -105,7 +105,9 @@ for (const f of readdirSync(DOWNLOADS)) {
   try { const st = lstatSync(join(DOWNLOADS, f)); if (st.isFile()) downloads.set('old-' + f, { id: nextDownload++, name: f, origin: '?', state: 'done', received: st.size, total: st.size, file: join(DOWNLOADS, f) }); } catch {}
 }
 async function whoseFrame(frameId) {
-  for (const t of tabs.values()) if (t.targetId === frameId) return t;   // the tab itself, or a new tab it opened: no waiting
+  // The tab itself, or a window it opened: no waiting. A window's download counts as its opener's, unless an agent asked in the window.
+  const own = [...tabs.values()].find(t => t.targetId === frameId);
+  if (own && (own.expectDownloadUntil > Date.now() || !popups.has(frameId))) return own;
   if (popups.has(frameId)) return popups.get(frameId);
   for (const t of tabs.values()) {
     if (t.targetId === frameId) return t;
@@ -113,17 +115,33 @@ async function whoseFrame(frameId) {
   }
   return popups.get(frameId) || null;
 }
+// Windows a page opens become tabs an agent can use, up to WINDOWS_AT_ONCE; any more are closed.
+const WINDOWS_AT_ONCE = 10; let lastClick = null; const gone = new Set();
+async function adoptWindow(targetId, opener) {
+  if ([...tabs.values()].filter(t => t.openedBy !== undefined).length >= WINDOWS_AT_ONCE) { await browser.send('Target.closeTarget', { targetId }).catch(() => {}); return; }
+  try {
+    const t = await Tab.adopt(browser, targetId, nextTab++, opener ? opener.id : null, ALLOW_HTTP_LOCAL);
+    if (!gone.has(targetId)) tabs.set(t.id, t);
+  } catch {}   // it closed again before the vault got to it (a download in a new tab does that)
+}
+const windowsOf = t => [...tabs.values()].filter(w => w.openedBy === t.id);
 const cancel = guid => browser.send('Browser.cancelDownload', { guid }).catch(() => {});
 // A small file can finish before the gateway has decided whose it is: its progress waits here, then is replayed (or,
 // for a refused one, the finished file is deleted).
 const early = new Map(), refused = new Set();
 const dropStaged = guid => { try { if (lstatSync(join(DOWNLOADING, guid)).isFile()) unlinkSync(join(DOWNLOADING, guid)); } catch {} };
 browser.on(async m => {
-  if (m.method === 'Target.targetCreated' && m.params.targetInfo?.openerId) {
-    const opener = [...tabs.values()].find(t => t.targetId === m.params.targetInfo.openerId);
-    if (opener) popups.set(m.params.targetInfo.targetId, opener);
+  if (m.method === 'Target.targetCreated' && m.params.targetInfo?.openerId && m.params.targetInfo.type === 'page') {
+    const { targetId, openerId } = m.params.targetInfo;
+    // A window opened from a frame (Google's own button) names the frame, not the tab: then it is the tab clicked last.
+    const opener = [...tabs.values()].find(t => t.targetId === openerId) || (lastClick && Date.now() - lastClick.at < 10e3 ? lastClick.tab : null);
+    if (opener) popups.set(targetId, opener);
+    await adoptWindow(targetId, opener);
   }
-  if (m.method === 'Target.targetDestroyed') popups.delete(m.params.targetId);
+  if (m.method === 'Target.targetDestroyed') {
+    popups.delete(m.params.targetId); gone.add(m.params.targetId);
+    for (const t of tabs.values()) if (t.targetId === m.params.targetId) tabs.delete(t.id);   // a sign-in window closes itself when it is done
+  }
   if (m.method === 'Browser.downloadWillBegin') {
     const { guid, frameId, url, suggestedFilename } = m.params;
     const t = await whoseFrame(frameId);
@@ -186,7 +204,10 @@ async function progress(p) {
 }
 const downloadView = d => ({ download: d.id, name: d.name, from: d.origin, state: d.state, received: d.received, total: d.total || undefined, file: d.file });
 
-const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); return t; };
+const tabOf = id => { const t = tabs.get(Number(id)); if (!t) throw new Error('no such tab (vault tabs lists them)'); if (t.busy) throw new Error('busy: the vault is signing in on this tab'); t.used = true; return t; };
+
+// Tells the agent about the windows its page opened, so it can carry on there.
+const withWindows = (t, r) => { const w = windowsOf(t).map(x => x.id); return w.length ? { ...r, opened_tabs: w } : r; };
 
 const COMMANDS = {
   async open({ url }) {
@@ -195,13 +216,18 @@ const COMMANDS = {
     tabs.set(t.id, t); return { tab: t.id, url: await t.goto(url) };
   },
   async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; return { url: await t.goto(url) }; },
-  async see({ tab }) { return tabOf(tab).see(); },
-  async click({ tab, ref }) { return { url: await tabOf(tab).click(Number(ref)) }; },
+  async see({ tab }) { const t = tabOf(tab); return withWindows(t, await t.see()); },
+  async click({ tab, ref }) { const t = tabOf(tab); lastClick = { tab: t, at: Date.now() }; return withWindows(t, { url: await t.click(Number(ref)) }); },
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
   async press({ tab, key }) { await tabOf(tab).press(key); return { ok: true }; },
   async tick({ tab }) { return tabOf(tab).tick(); },
-  async close({ tab }) { const t = tabOf(tab); await t.close(); tabs.delete(t.id); return { ok: true }; },
-  async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?') }))) }; },
+  // Windows this tab opened that no agent looked at close with it, so none is left holding off updates.
+  async close({ tab }) {
+    const t = tabOf(tab);
+    for (const w of windowsOf(t)) if (!w.used) { await w.close(); tabs.delete(w.id); }
+    await t.close(); tabs.delete(t.id); return { ok: true };
+  },
+  async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?'), opened_by: t.openedBy ?? undefined }))) }; },
   // vault download tab=N ref=R (click a download link or button) or url=https://... (open a file's address).
   async download({ tab, ref, url }) {
     const t = tabOf(tab);
@@ -248,6 +274,9 @@ const COMMANDS = {
     if (store.locked) return LOCKED;
     const t = tabOf(tab);
     const origin = originOf(await t.url());
+    // The page that opened this window can send it to another site at any moment, even while a password is being typed.
+    // The sign-in is shared by all tabs, so it happens in a tab of the vault's own instead.
+    if (t.openedBy !== undefined) return { result: 'own_tab_first', origin, why: `another page opened this window, so the vault types no password in it. Run vault open url=${origin}, then vault login on that new tab; once it says signed_in, close it, come back to this window, and pick the account (vault goto this window's address again if it still asks for a password)` };
     const cap = capped(origin); if (cap) return { result: 'capped', why: cap };
     const attempt = { at: Date.now(), origin }; fills.push(attempt); saveFills();
     t.busy = true;   // the agent is paused on this tab while the vault types
@@ -321,7 +350,7 @@ const server = net.createServer(conn => {
     let res;
     if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin });
+    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
     if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });

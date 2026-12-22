@@ -19,7 +19,7 @@ If `vault` on this Mac turns out to be another program (HashiCorp Vault has the 
 
 ```
 vault open url=https://site.example/login     -> {"tab":3,"url":...}   (https only)
-vault see tab=3                                -> the page as roles and names, each with a [ref]
+vault see tab=3                                -> the page as roles and names, each with a [ref]; opened_tabs = windows it opened
 vault click tab=3 ref=42 | vault type tab=3 ref=42 text="..." | vault press tab=3 key=Enter|Tab|Escape
 vault login tab=3 [account=<email>|<label>|<email domain>]
 vault tick tab=3                               -> ticks a "verify you are human" box once
@@ -34,6 +34,9 @@ vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until Y
 ## What to do, and why
 
 - **A site you need is signed out.** Do the whole task in the vault's browser: `vault open` the sign-in page, then `vault login`, then carry on with `see`, `click`, `type`. Why: the password is only typed there, and the signed-in session stays in that browser for next time. Example: "check my Notion page" and Notion asks for a login → `vault open url=https://www.notion.so/login`, `vault login tab=N`, then `see`.
+- **The site has "Continue with Google" (or Apple, GitHub, Microsoft) and `vault login` says `no_login`.** The owner probably signs in there through Google. Press that button with `vault click`. If Google opens in the same tab, pick the account, or run `vault login` there. If it opens a new window, the answer (and `vault see`) has `opened_tabs`: use that tab number with `see` and `click` like any tab, and pick the account. It closes itself when done; then `see` the first tab again. Which Google account: as for `which_account`. Why: many sites have no password of their own, so this is the only way in. Example: Notion → `vault click tab=3 ref=<Continue with Google>` → `opened_tabs: [4]` → `vault see tab=4` → click the account.
+- **`own_tab_first`** → a window another page opened wants a password. Run `vault open` with the address in the answer, `vault login` there, close that tab, then go back to the window and pick the account. Why: the page that opened a window can swap it for a fake one while a password is being typed, so the vault only types in tabs of its own.
+- **Google asks the owner to allow something** (a site wants to read their email, files or contacts, or says it will make a new account) → stop and ask the owner. Plain sign-in, sharing only name, email and picture with a site they already use, is fine. Why: access handed out this way stays after you leave.
 - **Close your tabs when the task is done** (`vault close tab=N`). Why: Vault waits for a quiet moment with no open tabs to update itself.
 - **`signed_in`** → continue the task in that tab.
 - **`needs_code`** → the password worked and the site sent a one-time code. If the owner's notes say where codes arrive and you can read that inbox, read the newest code from that site (read only), then `vault type tab=N ref=<ref from the answer> text=<code>` and `vault press tab=N key=Enter`, then `see` to confirm. Otherwise (a text message, an authenticator app, or no notes) stop and ask the owner for the code, naming the site. Why: a code is short-lived, but it still goes only into that box, never into a file, a note or another message.
@@ -72,7 +75,7 @@ The owner keeps scans of their ID documents and company papers in Vault (Aadhaar
 ## Never
 
 - Never type, ask for, store or print a password yourself, and never put one in a file. Why: a page can trick an agent into leaking anything it knows.
-- Never use "Sign in with Google": Google signs the owner out everywhere when another browser uses their Google sign-in.
+- Never copy the owner's signed-in Google session (cookies) from their Chrome into another browser: Google then signs them out everywhere. Signing in to Google with `vault login` is fine: Google sees one more computer.
 - Signing in changes nothing about permission. Sending, posting, paying, approving or messaging anyone still needs the owner's go-ahead, exactly as before.
 - Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`, `share <site> <port>`, `docs open`, `docs remove`, `docs add --number`, `docs add --replace`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.
 - Never ask the owner to paste an ID number or a document into the chat.

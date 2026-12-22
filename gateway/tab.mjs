@@ -15,6 +15,17 @@ export class Tab {
     return t;
   }
 
+  // A window a page opened by itself ("Continue with Google" does this): the agent can see and click in it like any tab.
+  // openedBy marks it, because the page that opened it can still send it elsewhere: the vault never types a secret there.
+  static async adopt(browser, targetId, id, openedBy, allowHttpLocal = false) {
+    const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+    const t = new Tab(browser, targetId, sessionId, id, allowHttpLocal);
+    t.openedBy = openedBy;
+    await t.send('Page.enable');
+    await t.send('DOM.enable');
+    return t;
+  }
+
   send(method, params) { return this.b.send(method, params, this.sessionId); }
 
   // Only real web pages. javascript:, file:, chrome:, data: and the like would let an agent run code in a page
@@ -64,6 +75,8 @@ export class Tab {
       lines.push(line);
       if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
     }
+    // Google's own button sits in a frame of Google's, which the view above can't see into. A click on the frame presses it.
+    for (const id of await this.googleButtons().catch(() => [])) lines.push(`[${id}] button "Sign in with Google" (Google's own button)`);
     return { url: await this.url(), page: lines.join('\n') };
   }
 
@@ -140,6 +153,24 @@ export class Tab {
         functionDeclaration: 'function () { const b = this.getBoundingClientRect(); return this.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && b.width > 1 && b.height > 1 && b.bottom + scrollY > 0 && b.right + scrollX > 0; }' });
       return r.result.value === true;
     } catch { return true; }   // can't tell: treat it as a check, and leave it to a person
+  }
+
+  async googleButtons() {
+    const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
+    const ids = [];
+    const walk = n => {
+      if (n.nodeName === 'IFRAME') {
+        const l = n.attributes || []; const i = l.findIndex((x, k) => k % 2 === 0 && x.toLowerCase() === 'src');
+        if (i >= 0 && l[i + 1].startsWith('https://accounts.google.com/gsi/button')) ids.push(n.backendNodeId);
+      }
+      for (const c of n.children || []) walk(c);
+      for (const c of n.shadowRoots || []) walk(c);
+      if (n.contentDocument) walk(n.contentDocument);
+    };
+    walk(root);
+    const shown = [];
+    for (const backendNodeId of ids) { try { const { model } = await this.send('DOM.getBoxModel', { backendNodeId }); if (model.width > 20 && model.height > 10) shown.push(backendNodeId); } catch {} }
+    return shown;
   }
 
   async tokenPresent() {

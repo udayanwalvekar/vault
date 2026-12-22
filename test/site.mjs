@@ -15,7 +15,7 @@ const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>
 export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buffer.from('%PDF-1.4 test'), session = 'none' }) {
   const servers = [];
   const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
-    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform', [ports.ghost]: 'ghost', [ports.puzzle]: 'puzzle', [ports.box]: 'box' };
+    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform', [ports.ghost]: 'ghost', [ports.puzzle]: 'puzzle', [ports.box]: 'box', [ports.slide]: 'slide' };
   for (const port of Object.keys(kinds)) {
     const kind = kinds[port];
     const s = http.createServer((req, res) => {
@@ -38,6 +38,17 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (req.url === '/double') return html(page('Two files', '<p>Here you go.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 200); setTimeout(() => { const f = document.createElement("iframe"); f.src = "/file/statement.pdf"; document.body.appendChild(f); }, 1500)</script>'));
         if (req.url === '/file/statement.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="../statement 2026.pdf"' }); return res.end(fileBytes); }
         if (req.url === '/sneaky') return html(page('Hello', '<p>Nothing here.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 300)</script>'));
+        // Pages that open windows of their own, as "Continue with Google" does.
+        if (req.url === '/opener') return html(page('Join', `<button onclick="window.w = window.open('/', 'signin', 'width=500,height=600')">Continue with Test</button> <button onclick="window.open('/closes', 'c')">Quick window</button>`));
+        if (req.url === '/closes') return html(page('Done', '<script>setTimeout(() => window.close(), 700)</script>'));
+        if (req.url === '/many') return html(page('Many', '<button onclick="for (let i = 0; i < 14; i++) window.open(\'/home\', \'m\' + i)">Open many</button>'));
+        if (kind === 'slide') {   // the name, then a password box that is drawn three times while the page slides in (as X does)
+          if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
+          return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>
+            n.onsubmit = e => { e.preventDefault(); const who = n.email.value;
+              const draw = () => { box.innerHTML = '<form method="post" action="/"><input type="hidden" name="email"><label>Password <input name="password" type="password"></label><button type="submit">Sign in</button></form>'; box.querySelector('[name=email]').value = who; };
+              draw(); for (let ms = 100; ms <= 900; ms += 100) setTimeout(draw, ms); };</script>`));
+        }
         if (kind === 'plain') {
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Sign in', '<p>Wrong password</p>' + form('/', EMAIL + PASS)));
           return html(page('Sign in', form('/', EMAIL + PASS)));

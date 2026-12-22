@@ -111,6 +111,22 @@ async function waitFor(tab, test, ms) {
   return null;
 }
 
+// A password box that has just appeared is often drawn again, or the cursor moved, while the page slides in (X does this).
+// Wait until the same box has stood still for 0.9 s, at most 6 s. Nothing secret is typed meanwhile.
+async function settled(tab, pw, mainFrame, origin) {
+  let calm = 0, last = pw, shape = '';
+  for (let i = 0; i < 20 && calm < 3; i++) {
+    await sleep(300);
+    let now, s = ''; try {
+      now = (await findFields(tab)).find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin);
+      if (now) s = JSON.stringify((await tab.send('DOM.getBoxModel', { backendNodeId: now.id })).model.content);
+    } catch { now = null; }   // mid-navigation
+    if (now && last && now.id === last.id && s === shape) calm++; else calm = 0;
+    last = now; shape = s;
+  }
+  return last;
+}
+
 // Still on the page? A removed box can linger in memory, detached, so ask the page itself.
 async function onPage(tab, field) { try { return await inPage(tab, field, 'function () { return this.isConnected; }') === true; } catch { return false; } }
 
@@ -154,6 +170,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
     await pressEnter(tab);
     pw = await waitFor(tab, f => f.find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin), 10000);
     if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name', origin };
+    pw = await settled(tab, pw, mainFrame, origin);
+    if (!pw) return { result: 'not_signed_in', why: 'the password box went away again after the name', origin };
     if (originOf(await tab.url()) !== origin) return { result: 'refused', why: 'the page moved to a different site', origin };
   } else {
     if (originOf(pw.docUrl) !== origin) return { result: 'refused', why: 'password box is on a different site', origin };

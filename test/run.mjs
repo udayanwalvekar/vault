@@ -18,7 +18,7 @@ const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); pro
 const USER = 'test-user@example.com';
 const PASS = randomBytes(15).toString('base64url') + '!Aa1';
 const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710,
-  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717, ghost: 8718, puzzle: 8719, box: 8720 };
+  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717, ghost: 8718, puzzle: 8719, box: 8720, slide: 8721 };
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key, and one that isn't
 const SESSION = randomBytes(24).toString('hex');   // the sign-in cookie the site hands out: no agent may see it
@@ -48,7 +48,7 @@ let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d =>
 for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
 const admin = (args, input) => execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env, input: input ?? '' }).toString();
 const ownerOut = [];   // what the owner's terminal showed (it may show a code; agents never get it)
-for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw, ports.totp, ports.choose, ports.digits, ports.codeaway, ports.totpwrong, ports.samepage, ports.otherform, ports.ghost, ports.puzzle, ports.box])
+for (const p of [ports.plain, ports.two, ports.spa, ports.trap, ports.show, ports.code, ports.inject, ports.getform, ports.redraw, ports.totp, ports.choose, ports.digits, ports.codeaway, ports.totpwrong, ports.samepage, ports.otherform, ports.ghost, ports.puzzle, ports.box, ports.slide])
   if (gwOut.includes('gateway ready')) admin(['add', `http://127.0.0.1:${p}`, USER], PASS);
 if (gwOut.includes('gateway ready')) {
   for (const p of [ports.choose, ports.digits, ports.codeaway, ports.samepage, ports.otherform]) ownerOut.push(admin(['2fa', `http://127.0.0.1:${p}`, USER], TOTP_KEY));
@@ -360,6 +360,39 @@ try {
       `${firstAdd.trim().slice(0, 50)}; again: ${secondAdd.trim().slice(5, 60)}; number: ${withNumber.slice(0, 50)}; big: ${tooBig.slice(0, 30)}`);
     admin(['docs', 'remove', 'Driving licence', 'me']);
     rmSync(FILES, { recursive: true, force: true });
+  }
+
+  // 7o. Windows a page opens ("Continue with Google"): the agent can use them, the vault types no password in one.
+  {
+    const tt = (await call('open', { url: `http://127.0.0.1:${ports.slide}/opener` })).tab;
+    const btn = async (tab, name) => ((await call('see', { tab })).page.match(new RegExp('\\[(\\d+)\\] button "' + name + '"')) || [])[1];
+    await call('click', { tab: tt, ref: await btn(tt, 'Continue with Test') });
+    let w; for (let i = 0; i < 20 && !w; i++) { w = ((await call('see', { tab: tt })).opened_tabs || [])[0]; if (!w) await sleep(100); }
+    const inWindow = w ? await call('see', { tab: w }) : {};
+    const n0 = posts.length;
+    const no = w ? await call('login', { tab: w }) : {};
+    const typedThere = posts.length - n0;
+    const listed = (await call('tabs')).tabs.find(x => x.tab === w);
+    // Signing in on a tab of its own, on a page that redraws its password box as it slides in, then back to the window.
+    const own = (await call('open', { url: `http://127.0.0.1:${ports.slide}/` })).tab;
+    const ownR = await call('login', { tab: own });
+    await call('close', { tab: own });
+    if (w) await call('goto', { tab: w, url: `http://127.0.0.1:${ports.slide}/home` });
+    const back = w ? await call('see', { tab: w }) : {};
+    check('a window a page opens is a tab the agent can use; the vault types no password in it', !!w && /textbox "Email"/.test(inWindow.page || '') && no.result === 'own_tab_first' && typedThere === 0 && listed?.opened_by === tt,
+      `window tab ${w}; login there: ${no.result}; posts: ${typedThere}`);
+    check('a password box drawn again and again while the page slides in still gets the password', ownR.result === 'signed_in', `${ownR.result} ${ownR.why || ''}`);
+    check('after signing in on its own tab, the window is signed in too', /Signed in\./.test(back.page || ''), (back.page || '').slice(0, 60).replace(/\n/g, ' '));
+    await call('click', { tab: tt, ref: await btn(tt, 'Quick window') }); await sleep(1800);
+    const afterQuick = (await call('tabs')).tabs.filter(x => x.opened_by === tt).length;
+    if (w) await call('close', { tab: w });
+    await call('close', { tab: tt });
+    const many = (await call('open', { url: `http://127.0.0.1:${ports.plain}/many` })).tab;
+    await call('click', { tab: many, ref: await btn(many, 'Open many') }); await sleep(1500);
+    const opened = (await call('tabs')).tabs.filter(x => x.opened_by === many).length;
+    await call('close', { tab: many }); await sleep(300);
+    const left = (await call('tabs')).tabs.filter(x => x.opened_by !== undefined).length;
+    check('a window that closes itself leaves the list; at most 10 at once; unused ones close with their page', afterQuick === 1 && opened <= 10 && left === 0, `after a quick window: ${afterQuick}; of 14: ${opened}; left: ${left}`);
   }
 
   // 7n. Downloads: an agent downloads a file in the vault's browser; a page can't start one by itself.
