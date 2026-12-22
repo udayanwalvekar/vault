@@ -381,6 +381,18 @@ try {
     const compR = await call('login', { tab: comp }), compPage = await call('see', { tab: comp });
     await call('close', { tab: comp });
     check('sign-in boxes inside a web component', compR.result === 'signed_in' && /Signed in\./.test(compPage.page || ''), `${compR.result} ${compR.why || ''}`);
+    for (const [path, name] of [['/decoy', 'a hidden password box beside the name box is left alone; the visible one gets the password'], ['/front', 'a page that waits to be in front works in a tab behind another'], ['/faint', 'see-through boxes that can be typed in still work']]) {
+      const a = (await call('open', { url: `http://127.0.0.1:${ports.slide}${path}` })).tab, b = (await call('open', { url: `http://127.0.0.1:${ports.plain}/home` })).tab;
+      const lr = await call('login', { tab: a }), pg = await call('see', { tab: a });
+      check(name, lr.result === 'signed_in' && /Signed in\./.test(pg.page || ''), `${lr.result} ${lr.why || ''}`);
+      await call('close', { tab: a }); await call('close', { tab: b });
+    }
+    const tp = (await call('open', { url: `http://127.0.0.1:${ports.slide}/tap` })).tab, tapR = await call('login', { tab: tp }); await call('close', { tab: tp });
+    check('a site waiting for a tap on the phone is not called signed in', tapR.result === 'needs_tap', `${tapR.result} ${tapR.why || ''}`);
+    const n1 = posts.length, ta = (await call('open', { url: `http://127.0.0.1:${ports.choose}/tapfirst` })).tab, first = await call('login', { tab: ta });
+    const app = ((await call('see', { tab: ta })).page.match(/\[(\d+)\] link "Use your authenticator app"/) || [])[1]; await call('click', { tab: ta, ref: app });
+    const then = await call('login', { tab: ta }); await call('close', { tab: ta });
+    check('waiting for a tap with a saved key: pick the app, login again, the vault types the code', first.result === 'needs_tap' && !!first.code_step && then.result === 'signed_in' && !!then.two_step && posts.slice(n1).every(p => p.otp !== USER), `${first.result}, then ${then.result} ${then.why || ''}`);
     check('secrets are checked and typed in one step, never with a separate typing message', !/Input\.insertText/.test(readFileSync(join(ROOT, 'gateway/fill.mjs'), 'utf8')));
     if (w) await call('goto', { tab: w, url: `http://127.0.0.1:${ports.slide}/home` });
     const back = w ? await call('see', { tab: w }) : {};
@@ -391,6 +403,10 @@ try {
     await call('click', { tab: tt, ref: await btn(tt, 'Quick window') }); await sleep(1800);
     const afterQuick = (await call('tabs')).tabs.filter(x => x.opened_by === tt).length;
     if (w) await call('close', { tab: w });
+    await call('click', { tab: tt, ref: await btn(tt, 'Ask window') }); let aw; for (let i = 0; i < 20 && !aw; i++) { aw = ((await call('see', { tab: tt })).opened_tabs || [])[0]; if (!aw) await sleep(100); }
+    let allow; for (let i = 0; i < 20 && !allow; i++) { allow = await btn(aw, 'Allow'); if (!allow) await sleep(100); }
+    const c0 = Date.now(), lastC = await call('click', { tab: aw, ref: allow });
+    check('a window that closes on the last click says so at once', lastC.result === 'closed' && Date.now() - c0 < 5000 && lastC.why.includes('tab ' + tt), `${lastC.result || lastC.error} in ${Date.now() - c0} ms`);
     await call('close', { tab: tt });
     const many = (await call('open', { url: `http://127.0.0.1:${ports.plain}/many` })).tab;
     const more = await btn(many, 'Open one more');   // Chrome lets a page open one window per click

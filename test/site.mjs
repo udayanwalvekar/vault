@@ -39,11 +39,24 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (req.url === '/file/statement.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="../statement 2026.pdf"' }); return res.end(fileBytes); }
         if (req.url === '/sneaky') return html(page('Hello', '<p>Nothing here.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 300)</script>'));
         // Pages that open windows of their own, as "Continue with Google" does.
-        if (req.url === '/opener') return html(page('Join', `<button onclick="window.w = window.open('/', 'signin', 'width=500,height=600')">Continue with Test</button> <button onclick="window.open('/closes', 'c')">Quick window</button>`));
+        if (req.url === '/opener') return html(page('Join', `<button onclick="window.w = window.open('/', 'signin', 'width=500,height=600')">Continue with Test</button> <button onclick="window.open('/closes', 'c')">Quick window</button> <button onclick="window.open('/allow', 'a')">Ask window</button>`));
+        if (req.url === '/allow') return html(page('Allow?', '<button onclick="window.close()">Allow</button>'));
         if (req.url === '/closes') return html(page('Done', '<script>setTimeout(() => window.close(), 700)</script>'));
         if (req.url === '/many') return html(page('Many', '<button onclick="window.n = (window.n || 0) + 1; window.open(\'/home\', \'m\' + window.n)">Open one more</button>'));
         if (kind === 'slide') {   // the name, then a password box that is drawn three times while the page slides in (as X does)
-          if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
+          if (req.method === 'POST' && req.url === '/') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
+          // As X does: a hidden password box beside the name box; the one a person sees comes after the name.
+          if (req.url === '/decoy') return html(page('Sign in', `<form id="d" method="post" action="/"><label>Email <input name="email" autocomplete="username"></label><input id="p" name="password" type="password" inert style="opacity:0;position:absolute;pointer-events:none"><button>Next</button></form><script>
+            let named = false; d.onsubmit = e => { if (!named) { e.preventDefault(); named = true; d.email.readOnly = true; setTimeout(() => { p.inert = false; p.style.opacity = 1; p.style.position = 'static'; }, 400); } };</script>`));
+          // As Google does: the password box is only drawn while the tab is the one in front.
+          if (req.url === '/front') return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>
+            n.onsubmit = e => { e.preventDefault(); const who = n.email.value; box.innerHTML = 'Loading'; const go = () => { if (document.visibilityState !== 'visible' || !document.hasFocus()) return setTimeout(go, 200);
+              box.innerHTML = '<form method="post" action="/"><input type="hidden" name="email"><label>Password <input name="password" type="password"></label><button>Sign in</button></form>'; box.querySelector('[name=email]').value = who; }; go(); };</script>`));
+          // Boxes drawn see-through over the page's own art, as a few sites do.
+          if (req.url === '/faint') return html(page('Sign in', '<style>input{opacity:0}</style>' + form('/', EMAIL + PASS)));
+          // As LinkedIn does: the password is right, then it waits for a tap on the phone.
+          if (req.url === '/tap') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
+          if (req.url === '/checkpoint') return html(page('Check your Test app', '<p>We sent a notification to your signed in devices. Open the Test app and tap Yes.</p>'));
           // The same boxes inside a web component, as some big sites draw them.
           if (req.url === '/component') return html(page('Sign in', `<sign-in></sign-in><script>customElements.define('sign-in', class extends HTMLElement { constructor() { super();
             this.attachShadow({ mode: 'open' }).innerHTML = '<form method="post" action="/">${EMAIL}${PASS}<button type="submit">Sign in</button></form>'; } });</script>`));
@@ -103,6 +116,8 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
           return html(page('Sign in', form('/', EMAIL + PASS)));
         }
+        if (kind === 'choose' && req.url === '/tapfirst') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
+        if (kind === 'choose' && req.url === '/checkpoint') return html(page('Check your phone', '<p>Tap Yes on your phone to sign in.</p><p><a href="/app">Use your authenticator app</a></p>'));
         if (kind === 'choose') {   // asks how to send the code first; no code box until the person picks
           if (passwordOk()) return html(page('How should we check it is you?', '<p><a href="/app">Authenticator app</a></p><p><a href="/sms">Text message</a></p>'));
           if (req.url === '/app') return html(page('Enter the code from your app', CODEFORM('/otp', 'Code')));
