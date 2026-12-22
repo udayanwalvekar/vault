@@ -7,8 +7,13 @@ const port = async () => (await chrome.storage.local.get('port')).port || PORT; 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let ws = null, starting = null;
 
-const mine = new Set();   // tabs the add-on opened
-let working = null;       // the tab a sign-in is under way in
+// The tabs the add-on opened, and the one a sign-in is under way in. Chrome may stop this worker at any moment and start it
+// again later, so both are also kept where that doesn't lose them, and a sign-in cut off that way is cleaned up first.
+const mine = new Set(); let working = null;
+const keep = () => chrome.storage.session.set({ mine: [...mine], working });
+const back = (async () => { const was = await chrome.storage.session.get(['mine', 'working']); for (const t of was.mine || []) mine.add(t); if (was.working != null) await REQUESTS.done({ tab: was.working, close: true }); })().catch(() => {});
+// The owner went to look at one: it is theirs from then on, and the add-on never closes it.
+chrome.tabs.onActivated.addListener(async ({ tabId }) => { await back; if (mine.delete(tabId)) await keep(); });
 const inPage = async (tabId, fn, ...args) => {
   await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['page.js'] });
   const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: (f, a) => vault[f](...a), args: [fn, args] });
@@ -18,12 +23,13 @@ const loaded = async tabId => { for (let i = 0; i < 80; i++) { await sleep(250);
 const hasBoxes = async tabId => { try { const l = await inPage(tabId, 'look'); return l.pw || l.user ? l : null; } catch { return null; } };
 
 const REQUESTS = {
-  // A tab already waiting at this site's sign-in, most recently used first; otherwise a new one, behind the one in front.
+  // A tab already waiting at this site's sign-in with nothing typed in it, most recently used first; otherwise a new one,
+  // behind the one in front.
   async find({ url }) {
-    const { origin } = new URL(url);
+    const { origin } = new URL(url); if (!(await chrome.windows.getAll({ windowTypes: ['normal'] })).length) return { none: true };
     const there = (await chrome.tabs.query({ status: 'complete' })).filter(t => { try { return new URL(t.url).origin === origin; } catch { return false; } }).sort((a, b) => b.lastAccessed - a.lastAccessed);
-    for (const t of there.slice(0, 5)) { const l = await hasBoxes(t.id); if (l?.pw) return { tab: t.id, made: false }; }
-    const t = await chrome.tabs.create({ url, active: false }); mine.add(t.id); await loaded(t.id);
+    for (const t of there.slice(0, 5)) { const l = await hasBoxes(t.id); if (l?.pw && !l.inUse) return { tab: t.id, made: false }; }
+    const t = await chrome.tabs.create({ url, active: false }); mine.add(t.id); working = t.id; await keep(); await loaded(t.id);
     for (let i = 0; i < 16 && !(await hasBoxes(t.id)); i++) await sleep(500);
     return { tab: t.id, made: true };
   },
@@ -32,10 +38,11 @@ const REQUESTS = {
   send: ({ tab, what }) => inPage(tab, 'send', what),
   state: ({ tab }) => inPage(tab, 'state'),
   // Nothing the vault typed stays behind.
-  async done({ tab, close }) { working = null; await inPage(tab, 'empty').catch(() => {}); if (close && mine.delete(tab)) await chrome.tabs.remove(tab).catch(() => {}); return true; },
+  async done({ tab, close }) { await inPage(tab, 'empty').catch(() => {}); if (close && mine.delete(tab)) await chrome.tabs.remove(tab).catch(() => {}); working = null; await keep(); return true; },
 };
 
 async function connect() {
+  await back;
   const { secret } = await chrome.storage.local.get('secret');
   if (!secret || (ws && ws.readyState <= 1)) return;
   const s = ws = new WebSocket(`ws://127.0.0.1:${await port()}/`), nonce = random(18); let line = null, beat = 0, queue = Promise.resolve(), out = Promise.resolve();
@@ -54,7 +61,7 @@ async function connect() {
       if (q.version && q.version !== chrome.runtime.getManifest().version && (await chrome.storage.local.get('tried')).tried !== q.version) { await chrome.storage.local.set({ tried: q.version }); setTimeout(() => chrome.runtime.reload(), 500); }
       return;
     }
-    if (q.args?.tab !== undefined) working = q.args.tab;
+    if (q.args?.tab !== undefined && working !== q.args.tab) { working = q.args.tab; await keep(); }
     let a; try { if (!Object.hasOwn(REQUESTS, q.op)) throw 0; a = { ok: await REQUESTS[q.op](q.args || {}) }; } catch { a = { failed: true }; }   // no words of a page go back
     say({ id: q.id, ...a });
   }).catch(end); };

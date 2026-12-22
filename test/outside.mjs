@@ -35,7 +35,8 @@ let gw, gwOut = '';
 const startGateway = async () => {
   gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env }); let mine = '';
   for (const s of [gw.stdout, gw.stderr]) s.on('data', d => { mine += d; gwOut += d; });
-  for (let i = 0; i < 80 && !mine.includes('gateway ready'); i++) await sleep(250);
+  for (let i = 0; i < 360 && !mine.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
+  if (!mine.includes('gateway ready')) throw new Error('the gateway did not start in 90 seconds. It said: ' + (mine || 'nothing') + (gw.exitCode === null ? '' : ' (it stopped, ' + gw.exitCode + ')'));
 };
 // A new hour for the caps: they live in a file of the vault's, read at start.
 const newHour = async () => { gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); rmSync(join(DIR, 'caps.json'), { force: true }); await startGateway(); };

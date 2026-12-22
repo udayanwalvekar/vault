@@ -2,7 +2,7 @@
 // own vault, browser and ports, so it can run next to the other checks. Exits non-zero if any check fails.
 //   TEST_DIR=<empty scratch folder> node test/chrome.mjs       SHOTS=<folder> also saves pictures of the add-on's page
 //   CHROME=<path of a Google Chrome> runs them in that one, in a profile of its own and out of sight.
-//   PART=1 to 4 runs one part of it, with its own ports, so all four can run side by side (tools/test.sh does).
+//   PART=1 to 5 runs one part of it, with its own ports, so all five can run side by side (tools/test.sh does).
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,7 +40,7 @@ let gw, gwOut = '', br = null;
 const startGateway = async () => {
   gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env }); let mine = '';
   for (const s of [gw.stdout, gw.stderr]) s.on('data', d => { mine += d; gwOut += d; });
-  await until(() => mine.includes('gateway ready'), 20000);
+  if (!(await until(() => mine.includes('gateway ready') || gw.exitCode !== null, 90000)) || gw.exitCode !== null) throw new Error('the gateway did not start in 90 seconds. It said: ' + (mine || 'nothing') + (gw.exitCode === null ? '' : ' (it stopped, ' + gw.exitCode + ')'));
 };
 const newHour = async () => { gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); rmSync(join(DIR, 'caps.json'), { force: true }); await startGateway(); };
 
@@ -156,6 +156,33 @@ try {
   check('the owner can stop it, and the line closes', /no longer signs in/.test(off) && r.result === 'not_allowed' && !listening, r.result);
   await call('lock'); check('lock stops it', (await signIn('plain')).result === 'locked');
   }
+  if (part(5)) {
+  await newHour(); await until(async () => (await call('browser')).browsers[0]?.open, 40000);
+  const open = async path => (await (await local('/json/new?' + encodeURIComponent(path))).json()), VALUES = `[...document.querySelectorAll('input:not([type=hidden])')].map(x => x.value).join()`;
+  // What the owner typed is theirs: the vault neither uses that tab nor empties it.
+  const theirs = await open(at('plain') + '/'); await sleep(600); await inTab(theirs, js => js(`document.querySelector('[type=password]').value = 'their own words'`));
+  r = await signIn('plain'); const kept = await inTab(theirs, js => js(VALUES)), none = await call('login', { in: 'chrome', url: at('show') + '/', account: 'nobody@example.com' });
+  check('a page the owner is typing in is left alone', r.result === 'signed_in' && /their own words/.test(kept) && none.result === 'no_login', `${r.result}; ${none.result}`);
+  await local('/json/close/' + theirs.id);
+  // Stopped before the password: the name the vault typed goes too.
+  const stay = await open(at('trap') + '/snatch'); await sleep(600);
+  await inTab(stay, async (js, send) => { await send('Emulation.setFocusEmulationEnabled', { enabled: true }); r = await call('login', { in: 'chrome', url: at('trap') + '/snatch' }); });
+  check('nothing the vault typed stays on a page, the name included', r.result === 'refused' && await inTab(stay, js => js(VALUES)) === ',,', `${r.result}: ${await inTab(stay, js => js(VALUES + `.replace(/[^,]/g, 'x')`))}`);
+  await local('/json/close/' + stay.id);
+  r = await call('login', { in: 'chrome', url: at('trap') + '/broken' });
+  check('an error page after the password is not "signed in"', r.result === 'failed' && /error page/.test(r.why), `${r.result} ${r.why || ''}`);
+  // The owner looks at the tab while the vault works in it: it is theirs from then on.
+  const before = posts.length, asked = signIn('two'); await until(() => posts.slice(before).some(p => p.email), 20000);
+  await local('/json/activate/' + (await list()).find(p => p.url.startsWith(at('two'))).id); r = await asked;
+  check('a tab the owner went to look at is not closed', r.result === 'signed_in' && (await sites()).some(u => u.startsWith(at('two'))), `${r.result}; ${(await sites()).join()}`);
+  for (const t of (await list()).filter(p => p.type === 'page' && p.url.startsWith('http'))) await local('/json/close/' + t.id);
+  // Chrome stops the add-on half way: it cleans up when it starts again.
+  const mark = posts.length, cut = signIn('two'); await until(() => posts.slice(mark).some(p => p.email), 20000);
+  const w = (await list()).find(t => t.type === 'service_worker' && t.url.includes(ADDON_ID)); await local('/json/close/' + w.id); r = await cut;
+  const gone = await until(async () => !(await sites()).length, 45000);
+  check('the add-on stopped half way: no password typed late, and its tab goes once it is back', gone && r.result === 'failed', `${r.result} ${r.why || ''}; tabs ${(await sites()).length}`);
+  }
+
   if (part(4)) {
   await newHour(); await until(async () => (await call('browser')).browsers[0]?.open, 40000);
   // The password is right, and the page asks how to check it is you.

@@ -374,7 +374,7 @@ const notAllowed = where => ({ result: 'not_allowed', why: `the owner has not le
 // What a try counts as, once it is over.
 function counted(attempt, r) {
   if (r.result === 'not_signed_in') attempt.failed = true;
-  if (['which_account', 'no_login', 'vault_only', 'not_found'].includes(r.result)) delete attempt.outside;   // nothing was typed there
+  if (['which_account', 'no_login', 'vault_only', 'not_found', 'no_browser'].includes(r.result)) delete attempt.outside;   // nothing was typed there
   saveFills(); return r;
 }
 // Signing in outside the vault's own browser: an agent hears only the vault's own words, never that browser's, and the log
@@ -389,7 +389,7 @@ const checkFor = (where, caller) => async (entry, secret) => {
 };
 const STEP_LEFT = ['needs_code', 'needs_tap', 'bot_check'];
 const halfway = (where, e) => stopped(where) || { result: 'failed', why: e.own ? e.message : 'that browser stopped answering half way through the sign-in. Look at the site there, then try again' };
-const SIGNED_IN = { 'signed_in': 'that browser is signed in now: reload the site in your own tab there', 'not_found': 'if the site is already signed in there, there is nothing to do' };
+const SIGNED_IN = { 'signed_in': 'the site took the password and its sign-in page is gone: reload the site in your own tab there, and check it is signed in', 'not_found': 'if the site is already signed in there, there is nothing to do' };
 function plain(where, r) {
   const stop = r.result === 'vault_only' && stopped(where); if (stop) return stop;
   const { result, origin, account, accounts, two_step, authenticator, why } = r;

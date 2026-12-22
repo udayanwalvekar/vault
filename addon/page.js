@@ -2,7 +2,7 @@
 // a few fixed words what the page looks like. It never reports what a page says. It runs in a world of its own, which the
 // page's own scripts can't see into, and only in the page itself, never in a frame of it.
 globalThis.vault ??= (() => {
-  const refs = {}; let blocked = false;
+  const refs = {}, typed = new Set(); let blocked = false;   // typed: the boxes the vault put something in
   const inside = el => el.shadowRoot || chrome.dom?.openOrClosedShadowRoot?.(el) || null;
   const each = function* (root) { for (const el of root.querySelectorAll('*')) { yield el; const s = el instanceof HTMLElement ? inside(el) : null; if (s) yield* each(s); } };
   const inputs = () => [...each(document)].filter(el => el instanceof HTMLInputElement && el.type !== 'hidden');
@@ -48,7 +48,7 @@ globalThis.vault ??= (() => {
       const users = all.filter(el => isUser(el) && shows(el) && (!refs.pw || (el.compareDocumentPosition(refs.pw) & 4)));
       const near = refs.pw?.form ? users.filter(el => el.form === refs.pw.form) : users;
       refs.user = (refs.pw ? near.at(-1) || users.at(-1) : users.find(el => /username|email/.test(el.getAttribute('autocomplete') || '') || el.type === 'email') || users[0]) || null;
-      return { origin: location.origin, user: !!refs.user, pw: !!refs.pw, sendsTo: sendsTo(refs.pw || refs.user), check: humanCheck() };
+      return { origin: location.origin, user: !!refs.user, pw: !!refs.pw, sendsTo: sendsTo(refs.pw || refs.user), check: humanCheck(), inUse: !!refs.pw?.value };
     },
     // Checks the page and the box, and types, in one go. true only if the box now holds exactly what was given.
     type(what, value, origin) {
@@ -58,7 +58,7 @@ globalThis.vault ??= (() => {
       if (what === 'code' && boxes.length > 1 && boxes.length < value.length) return false;
       const parts = boxes.length > 1 ? [...value] : [value];
       for (const [i, part] of parts.entries()) {
-        const el = boxes[i]; el.focus(); el.select?.();
+        const el = boxes[i]; el.focus(); el.select?.(); typed.add(el);
         if (el.getRootNode().activeElement !== el || (what === 'pw' && el.type !== 'password')) { this.empty(); return false; }
         if (!document.execCommand('insertText', false, part) || el.value !== part) if (el.isConnected && el.value !== part) set(el, part);
         if (el.isConnected && el.value !== part && !(what === 'code' && !el.value)) { set(el, ''); this.empty(); return false; }
@@ -85,8 +85,10 @@ globalThis.vault ??= (() => {
     state() {
       const t = words(), pws = inputs().filter(el => el.type === 'password'), boxes = codeBoxes();
       return { origin: location.origin, pw: pws.some(el => shows(el)), pwGone: !refs.pw?.isConnected, blocked, check: humanCheck(), codeBox: boxes.length > 0, codeGone: !refs.code?.[0]?.isConnected,
-        kind: BY_APP.test(t) ? 'app' : SENT_CODE.test(t) ? 'sent' : ASKS_CODE.test(t) ? 'ask' : null, tap: SIGNING_IN.test(location.pathname) && PHONE_TAP.test(t) };
+        kind: BY_APP.test(t) ? 'app' : SENT_CODE.test(t) ? 'sent' : ASKS_CODE.test(t) ? 'ask' : null, tap: SIGNING_IN.test(location.pathname) && PHONE_TAP.test(t), error: (performance.getEntriesByType('navigation')[0]?.responseStatus || 0) >= 400 };
     },
-    empty() { let n = 0; for (const el of [...inputs().filter(x => x.type === 'password'), refs.pw, ...(refs.code || [])]) if (el?.isConnected && el.value) { set(el, ''); n++; } return n; },
+    // Empties what the vault typed, and once it typed a password, every password box (a page can draw its form again with
+    // what was in it). Where it typed nothing, what is there is the owner's, and stays.
+    empty() { const pws = [...typed].some(el => el === refs.pw) ? inputs().filter(x => x.type === 'password') : []; for (const el of new Set([...typed, ...pws])) if (el.isConnected && el.value) set(el, ''); typed.clear(); return true; },
   };
 })();

@@ -107,7 +107,8 @@ export class ChromeLine {
 // password went in moments ago and the site wanted to check it is them; then only the code is typed.
 const LEFT = 'in the tab that is open in the owner\'s Chrome', AGAIN = 'run the same vault login within 3 minutes, and the vault types the code';
 export async function chromeLogin(line, store, { url, account, resume, check, allowHttpLocal }) {
-  const { tab, made } = resume || await line.ask('find', { url }, 40000);
+  const { tab, made, none } = resume || await line.ask('find', { url }, 40000);
+  if (none) return { result: 'no_browser', why: 'the owner\'s Chrome has no window open: ask them to open one' };
   const act = (op, args = {}) => line.ask(op, { tab, ...args });
   let r = null;
   try {
@@ -170,6 +171,7 @@ async function after(act, store, entry, origin, typed = false) {
     if (now.check) return { result: 'bot_check', ...who, why: `the site wants "verify you are human": a person has to do it, ${LEFT}` };
     if (now.pw || !now.pwGone || now.codeBox) { calm = 0; continue; }
     if (++calm < 4) continue;
+    if (now.error) return { result: 'failed', ...who, why: 'after the password the site answered with an error page, so this may not have worked. Look at the site there, then try again' };
     if (now.tap) return { result: 'needs_tap', ...who, why: `the password was accepted, and the site waits for a tap on the owner's phone. Ask the owner to approve it there; the page is ${LEFT}` };
     if (now.kind && hasKey && !typed) return { result: 'needs_code', ...who, authenticator: true, why: `the password was accepted, but the page may still ask how to check it is you, ${LEFT}. Look at it. If it asks, pick the authenticator app, then ${AGAIN}. If it doesn't, the sign-in is done` };
     return { result: 'signed_in', ...who, ...(typed ? { two_step: 'authenticator code, typed by the vault' } : {}) };

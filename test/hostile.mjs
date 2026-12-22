@@ -19,12 +19,13 @@ const results = [], sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (name, pass, detail = '') => { results.push(!!pass); console.log((pass ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
 
 async function vault(n) {
-  const dir = join(DIR, 'v' + n), sock = join(homedir(), `.avth${n}-${process.pid}.sock`), port = 14200 + n; mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const env = { ...process.env, VAULT_DIR: dir, VAULT_SOCK: sock, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(14220 + n), VAULT_CHROME_PORT: String(14240 + n) };
+  const dir = join(DIR, 'v' + n), sock = join(homedir(), `.avth${n}-${process.pid}.sock`), port = 14400 + n; mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const env = { ...process.env, VAULT_DIR: dir, VAULT_SOCK: sock, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(14420 + n), VAULT_CHROME_PORT: String(14440 + n) };
   const v = { dir, port, out: '', dead: false, said: '' };
   v.p = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env }); v.p.on('exit', () => { v.dead = true; });
   for (const s of [v.p.stdout, v.p.stderr]) s.on('data', d => { v.out += d; });
-  for (let i = 0; i < 120 && !v.out.includes('gateway ready'); i++) await sleep(250);
+  for (let i = 0; i < 360 && !v.out.includes('gateway ready') && !v.dead; i++) await sleep(250);
+  if (!v.out.includes('gateway ready')) throw new Error('a gateway did not start in 90 seconds. It said: ' + v.out);
   v.call = (cmd, args = {}) => new Promise(y => { let o = ''; const c = net.createConnection(sock, () => c.write(JSON.stringify({ cmd, caller: 'test', ...args }) + '\n')); c.on('data', d => o += d); c.on('error', () => {}); c.on('close', () => { v.said += o; try { y(JSON.parse(o)); } catch { y({ nothing: true }); } }); });
   v.admin = (args, input = '') => { try { return execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env, input, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'NO ' + e.stderr; } };
   v.log = () => readFileSync(join(dir, 'log.jsonl'), 'utf8');

@@ -166,6 +166,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         }
         if (kind === 'frame') return html(page('Framed', `<iframe src="http://127.0.0.1:${ports.plain}/" width="600" height="400"></iframe>`));
         if (kind === 'trap') {
+          if (req.method === 'POST' && req.headers.referer?.endsWith('/broken')) { res.writeHead(503, { 'content-type': 'text/html' }); return res.end(page('Something went wrong', '')); }
           if (req.method === 'POST') return html(page('Posted', ''));
           return html(page('Sign in', form('/', EMAIL + PASS + '<label>Notes <input name="notes" type="text" id="notes"></label>') +
             `<script>const grab = () => document.getElementById('notes').focus(); document.querySelector('[name=password]').addEventListener('focus', () => ${req.url === '/snatch' ? 'grab()' : 'setTimeout(grab, 0)'});</script>`));
