@@ -1,6 +1,6 @@
 # Vault
 
-Your AI agents sign in to websites and download files there with your saved passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed.
+Your AI agents sign in to websites and download files there with your saved passwords and authenticator codes, without ever seeing them. A site you allow can be handed over, already signed in, to another browser of yours. Your important documents live in Vault too, sealed.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
@@ -30,6 +30,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
 | `vault import --all` | Brings in every saved Chrome password on a secure site, banks, email, Apple, Google and social included. Your choice, for when you want agents to handle everything. |
 | `vault list` | Every saved login: the site and the username, never the password. |
+| `vault share https://site.com 9222` | For a job that has to run in another browser of yours on this Mac: lets agents have this one site there, already signed in. The number is that browser's debugging port. Vault signs in on its own side and copies over only that site's sign-in, never the password. The Google, bank, payment, government, email and cloud sites on Vault's lists are refused. Put `off` instead of the number to stop it. |
 | `vault downloads` | Files your agents downloaded in Vault's browser (an export, a statement), and where each one is. Agents use `vault download` for them; a page can't start one by itself. |
 | `vault docs add "PAN card" front.jpg back.jpg` | Seals a new document: one or more PDFs or pictures. Add `--until 2030-03-11` for when it expires and `--for <company>` for a company's papers. No Touch ID, so your agents can file documents for you too. Add `--number` to save its number (typed, never shown) or `--replace` to swap one that's there: those two ask for Touch ID. |
 | `vault docs open "PAN card"` | Opens it in Preview, with its number if you saved one. The copies delete themselves after 30 minutes. |

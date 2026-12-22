@@ -12,6 +12,7 @@ import { Store } from './store.mjs';
 import { login, originOf, codeBoxes, enterCode, pageText, codePageKind } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
+import { Share } from './share.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
 const ALLOW_HTTP_LOCAL = process.env.VAULT_ALLOW_HTTP_LOCAL === '1';   // tests only
@@ -31,6 +32,8 @@ await store.selfTest();
 // Authenticator codes from another Mac you own, or kept here for one (vault codes): off until the owner pairs two Macs.
 const codes = new Codes({ dir: DIR, store, log, allowLocal: ALLOW_HTTP_LOCAL });
 store.remote = codes; codes.start();
+// Sites the owner allowed the vault to hand over, signed in, to another browser of theirs (vault share).
+const share = new Share({ dir: DIR, allowLocal: ALLOW_HTTP_LOCAL });
 // Downloads arrive in a folder only the vault account can open (DOWNLOADING), then each finished file is written afresh
 // into one the owner's group can read and empty (DOWNLOADS): a new file takes that folder's group (the owner's), where a
 // moved or cloned one would keep the vault account's (found in the install test). Installed, both sit next to the
@@ -226,6 +229,17 @@ const COMMANDS = {
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),
       note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent' };
+  },
+  // vault share tab=N: hands the site on this tab, signed in, to the browser the owner named for it. Only sites the owner
+  // allowed; the agent gets a yes or no, never a cookie. Without tab=, the sites that are allowed.
+  async share({ tab }) {
+    if (tab === undefined) return { sites: share.list().map(e => ({ site: e.origin, port: e.port })) };
+    if (store.locked) return LOCKED;
+    const t = tabOf(tab); const origin = originOf(await t.url());
+    const site = share.find(origin);
+    if (!site) return { result: 'not_allowed', origin, why: 'the owner has not allowed this site to leave the vault\'s browser. Do the job in this tab, or tell the owner the site: they allow it with vault share <site> <port>' };
+    log({ cmd: 'share', result: 'handing over', origin, port: site.port });   // written first, whatever answers on that port
+    return share.give(t, site);
   },
   async lock() { await store.lock(); return { locked: true }; },
   // The log, for "what did agents sign in to?" It never holds a password.
@@ -425,6 +439,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
           else { const { keyOnly, shared } = await store.setCode(head.origin, head.username, k, { share: codes.serving }); res = { saved: true, keyOnly, shared, ...totp(k) }; }
         }
       }
+      else if (head.cmd === 'share') res = head.off ? share.stop(String(head.origin ?? '')) : share.allow(String(head.origin ?? ''), head.port);
       else if (head.cmd === 'list') res = { logins: store.index().map(e => ({ site: e.origin, username: e.username, label: e.tag, twoStep: !!e.totp, keyOnly: !!e.keyOnly, shared: !!e.shared, fromOther: !e.totp && codes.has(e.origin, e.username) ? codes.state.from.name : undefined })) };
       else if (head.cmd === 'status') res = { version: VERSION, locked: store.locked, logins: store.index().length };
       else if (head.cmd === 'docs') res = big ? { error: 'too large: at most 10 files, 20 MB each and 60 MB in all' }
@@ -436,10 +451,10 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
         else if (head.action === 'stop') res = await codes.stop();
         else { await codes.sync(); res = codes.status(); }
       }
-      else res = { error: 'admin commands: import, remove, 2fa, codes, docs, list, unlock, status' };
+      else res = { error: 'admin commands: import, remove, 2fa, codes, share, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported });
+    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? originOf(head.origin) ?? '?' : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });
