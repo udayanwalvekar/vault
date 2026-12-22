@@ -7,6 +7,7 @@
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
 //   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
 //   share <origin> <port> | share <origin> off   a site the vault may hand, signed in, to your browser on that port
+//   browser <port|chrome> [off]         a browser of yours the vault may sign in to directly
 //   docs add <name> <whose> <until>     the number (one line), then the files as JSON from docs-files.mjs, on stdin
 //   docs open|remove <name> <whose>     open: the document as JSON on stdout, for docs-files.mjs (never a terminal)
 //   remove <origin> <username> | list | unlock | status
@@ -17,7 +18,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'share', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
@@ -49,6 +50,14 @@ c.on('end', () => {
     + `If the site asks for a code to finish turning it on, type ${r.code.replace(/^(\d{3})(\d+)$/, '$1 $2')} (good for ${r.left} more seconds).`);
   else if (cmd === 'share' && username === 'off') console.log(r.stopped ? `Vault no longer hands ${clean(r.origin)} to another browser. What it handed over before stays signed in there: sign out in that browser to end it.` : `${clean(r.origin)} was not shared.`);
   else if (cmd === 'share') console.log(`Vault can now hand ${clean(r.allowed)}, signed in, to your browser on port ${r.port}. Its sub-sites may come along. Anything that can drive that browser is then signed in there as you. Stop it with: vault share ${clean(r.allowed)} off`);
+  else if (cmd === 'browser' && origin === 'chrome' && username === 'off') console.log(r.stopped ? 'Vault no longer signs in inside your Chrome. You can remove the add-on at chrome://extensions. Sites already signed in there stay signed in.' : 'Your Chrome was not connected.');
+  else if (cmd === 'browser' && origin === 'chrome') console.log(['Connect your Chrome to Vault (once):',
+    '  1. In Chrome, open chrome://extensions and switch on Developer mode (top right).',
+    `  2. Press Load unpacked and choose this folder: ${join(process.env.VAULT_APP || join(import.meta.dirname, '..'), 'addon')}`,
+    `  3. Type this code on the page that opens (good for 10 minutes): ${r.pairing}`,
+    '', 'After that Vault can sign in inside your Chrome when an agent asks. A program or add-on that can read your Chrome pages could read a password while Vault types it there. Google, money, government and email or cloud accounts never go there, and neither does a password Vault also holds for one of them. Stop it with: vault browser chrome off'].join('\n'));
+  else if (cmd === 'browser' && username === 'off') console.log(r.stopped ? `Vault no longer signs in inside your browser on port ${clean(r.port)}. Sites already signed in there stay signed in.` : `Port ${clean(r.port)} was not allowed.`);
+  else if (cmd === 'browser') console.log(`Vault can now sign in inside your browser on port ${r.allowed}, when an agent asks. Anything that can drive that browser could read a password while Vault types it there. Google, money, government and email or cloud accounts never go there, and neither does a password Vault also holds for one of them. Stop it with: vault browser ${r.allowed} off`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
@@ -60,6 +69,7 @@ c.on('end', () => {
 c.on('connect', async () => {
   c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
+    : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');

@@ -1,5 +1,6 @@
 // Gateway checks, run end to end against a fake website on this Mac. Exits non-zero if any check fails.
 //   TEST_DIR=<empty scratch folder> node test/run.mjs [--bot-check]
+//   PART=1 to 5 runs one part of it, with its own ports, so all five can run side by side (tools/test.sh does).
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, existsSync, readdirSync, statSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -17,15 +18,17 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
 const USER = 'test-user@example.com';
 const PASS = randomBytes(15).toString('base64url') + '!Aa1';
-const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710,
-  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717, ghost: 8718, puzzle: 8719, box: 8720, slide: 8721 };
+const PART = process.env.PART || '', part = n => !PART || PART === String(n), port = n => n + 1000 * Number(PART);
+const ports = Object.fromEntries(Object.entries({ plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame: 8706, code: 8707, inject: 8708, getform: 8709, redraw: 8710,
+  totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717, ghost: 8718, puzzle: 8719, box: 8720, slide: 8721 }).map(([k, n]) => [k, port(n)]));
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key, and one that isn't
 const SESSION = randomBytes(24).toString('hex');   // the sign-in cookie the site hands out: no agent may see it
 const posts = []; const replies = []; const results = [];
 const SOCK = join(homedir(), `.avt-${process.pid}.sock`);
+const plain = `http://127.0.0.1:${ports.plain}`;
 const ENCODED = [PASS, encodeURIComponent(PASS), new URLSearchParams({ x: PASS }).toString().slice(2)];   // the password as typed and as an address carries it
-const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_CODES_PORT: '8790' };
+const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_CODES_PORT: String(port(8790)) };
 // A second vault, as if on another Mac, that keeps authenticator keys for the first (vault codes).
 const DIR_B = DIR.replace(/\/?$/, '') + '-keys', SOCK_B = join(homedir(), `.avtb-${process.pid}.sock`);
 const envB = { ...env, VAULT_DIR: DIR_B, VAULT_SOCK: SOCK_B };
@@ -58,6 +61,17 @@ if (gwOut.includes('gateway ready')) {
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); gw.kill('SIGTERM'); await sleep(1500); stopSite(); rmSync(DIR, { recursive: true, force: true }); process.exit(1); }
 
 try {
+  let t, r, page, view;   // each check opens its own tab
+  // 7i2. After every kind of sign-in so far, no file of the vault's browser holds the password. (Checked before 7j: a
+  // site whose own form sends the password in the address leaves it in that browser's history, inside the vault account.)
+  const passwordInNoFile = () => {
+    let profileHits = 0;
+    const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); const s = statSync(p); if (s.isDirectory()) walk(p); else if (s.size < 50e6 && ENCODED.some(x => readFileSync(p).includes(x))) { profileHits++; console.log('  in ' + p.slice(DIR.length)); } } };
+    try { walk(join(DIR, 'profile')); } catch {}
+    check('password in no file of the vault\'s browser', profileHits === 0, 'files: ' + profileHits);
+  };
+
+  if (part(1)) {
   // 1. No open port on the locked browser.
   const ps = execFileSync('ps', ['-axo', 'pid=,command='], { maxBuffer: 64 << 20 }).toString().split('\n').filter(l => l.includes(join(DIR, 'profile')));
   const pids = ps.map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
@@ -66,9 +80,9 @@ try {
     `${pids.length} browser processes, listening: ${listening.trim() ? 'YES' : 'none'}`);
 
   // 2. Plain sign-in.
-  let t = (await call('open', { url: `http://127.0.0.1:${ports.plain}/` })).tab;
-  let r = await call('login', { tab: t });
-  let page = await call('see', { tab: t });
+  t = (await call('open', { url: `http://127.0.0.1:${ports.plain}/` })).tab;
+  r = await call('login', { tab: t });
+  page = await call('see', { tab: t });
   check('plain sign-in', r.result === 'signed_in' && /Signed in\./.test(page.page), `${r.result} -> ${page.url}`);
 
   // 3. Two-step sign-in (name first, then password).
@@ -119,7 +133,7 @@ try {
   // 7c. A box that is only shrunk after submit is not "signed in", the filled box is cleared, and "Show password" shows nothing.
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
   r = await call('login', { tab: t });
-  let view = await call('see', { tab: t });
+  view = await call('see', { tab: t });
   const eye = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
   if (eye) await call('click', { tab: t, ref: eye });
   view = await call('see', { tab: t });
@@ -149,6 +163,9 @@ try {
   const r2 = await call('login', { tab: again.tab }); const r3 = await call('login', { tab: (await call('open', { url: `http://127.0.0.1:${ports.code}/` })).tab });
   check('one-time code step: needs_code, then signed in; code steps do not use up tries', codeOk && /Signed in\./.test(view.page) && r3.result !== 'capped', `${r.result}; after code: ${/Signed in\./.test(view.page) ? 'signed in' : 'not'}; third try: ${r3.result}`);
 
+  if (PART) passwordInNoFile();
+  }
+  if (part(2)) {
   // 7m. Authenticator codes: with the key saved by the owner, the vault types the code itself after the password,
   // and the agent only hears signed_in.
   t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
@@ -212,6 +229,9 @@ try {
   r = await call('login', { tab: t });
   check('a wrong authenticator key: not signed in, and the agent is told why', r.result === 'not_signed_in' && /authenticator/.test(r.why || ''), `${r.result}: ${r.why || ''}`);
 
+  if (PART) passwordInNoFile();
+  }
+  if (part(3)) {
   // 7r. The owner's side: a bad key is turned away, the list marks logins with a key, "off" forgets it (then the
   // agent is asked for the code again).
   let badKey = ''; try { admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER], 'not a key'); badKey = 'accepted'; } catch (e) { badKey = String(e.stderr || ''); }
@@ -219,7 +239,7 @@ try {
   const offOut = admin(['2fa', `http://127.0.0.1:${ports.totp}`, USER, 'off']);
   t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
   r = await call('login', { tab: t });
-  check('owner: bad key refused, list marks keys, off forgets the key', /not an authenticator key/.test(badKey) && /8711  test-user@example.com  \+ authenticator code/.test(listed)
+  check('owner: bad key refused, list marks keys, off forgets the key', /not an authenticator key/.test(badKey) && listed.includes(`:${ports.totp}  ${USER}  + authenticator code`)
     && /no longer types/.test(offOut) && r.result === 'needs_code', `bad: ${badKey ? 'refused' : '?'}; off -> ${r.result}`);
   ownerOut.push(badKey, listed, offOut);
 
@@ -241,8 +261,8 @@ try {
   check('codes: a wrong pairing code is refused, the right one pairs', !!pairing && /wrong pairing code/.test(wrongPair) && /Paired with Key Mac\. It keeps 2 authenticator keys/.test(pairedOut) && /Saved here, for your other Macs/.test(keptOut),
     `${pairing ? 'code shown' : 'no code'}; ${wrongPair.trim().slice(0, 60)}; ${pairedOut.split('\n')[0]}`);
   const listA = admin(['list']), listB = adminB(['list']);
-  check('codes: each list says where the keys are', /8711  test-user@example.com  \+ authenticator code from Key Mac/.test(listA) && /this Mac shares with your other Macs[^]*8711  test-user@example\.com/.test(listB),
-    listA.split('\n').find(l => l.includes('8711')) || 'no 8711 line');
+  check('codes: each list says where the keys are', listA.includes(`:${ports.totp}  ${USER}  + authenticator code from Key Mac`) && listB.split('shares with your other Macs')[1]?.includes(`:${ports.totp}  ${USER}`),
+    listA.split('\n').find(l => l.includes(`:${ports.totp} `)) || 'not listed');
   t = (await call('open', { url: `http://127.0.0.1:${ports.totp}/` })).tab;
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   const logB = () => { try { return readFileSync(join(DIR_B, 'log.jsonl'), 'utf8'); } catch { return ''; } };
@@ -252,7 +272,7 @@ try {
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   check('codes: signed in with a code from the other Mac (code in the password form)', r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r.result} ${r.why || ''}`);
   // Forged requests to the key Mac, and a late pairing, are turned away with no text, and logged there.
-  const ask = obj => new Promise(res => { const c = net.createConnection({ host: '127.0.0.1', port: 8790 }, () => c.write(JSON.stringify(obj) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => res(o)); c.on('error', e => res('ERR ' + e.message)); });
+  const ask = obj => new Promise(res => { const c = net.createConnection({ host: '127.0.0.1', port: port(8790) }, () => c.write(JSON.stringify(obj) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => res(o)); c.on('error', e => res('ERR ' + e.message)); });
   const fromId = JSON.parse(readFileSync(join(DIR, 'codes.json'), 'utf8')).from.id;
   const forged = await ask({ v: 2, id: fromId, ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: randomBytes(12).toString('base64url'), box: randomBytes(40).toString('base64url'), tag: randomBytes(16).toString('base64url') });
   const stranger = await ask({ v: 2, id: 'nobody', ts: Date.now(), nonce: randomBytes(18).toString('base64url'), iv: 'x', box: 'x', tag: 'x' });
@@ -362,6 +382,9 @@ try {
     rmSync(FILES, { recursive: true, force: true });
   }
 
+  if (PART) passwordInNoFile();
+  }
+  if (part(4)) {
   // 7o. Windows a page opens ("Continue with Google"): the agent can use them, the vault types no password in one.
   {
     const tt = (await call('open', { url: `http://127.0.0.1:${ports.slide}/opener` })).tab;
@@ -461,19 +484,20 @@ try {
       `double: ${afterDouble.length} kept; new tab: ${pop.state || pop.result}; staging left: ${staging.length}`);
   }
 
+  if (PART) passwordInNoFile();
+  }
+  if (part(5)) {
   // 7i. Review, 9 Dec: a page on the saved site shows injected HTML: a form that would post the password to another site.
+  // A sandboxed page of the site, a picture button that sends elsewhere, and a box named "action" (review, 22 Dec).
+  const unlike = []; for (const path of ['/sandboxed', '/picture', '/named']) { t = (await call('open', { url: `http://127.0.0.1:${ports.plain}${path}` })).tab; unlike.push((await call('login', { tab: t })).result); await call('close', { tab: t }); }
+  check('a sandboxed page and a picture button to another site are refused, a box named "action" is not', unlike.join() === 'refused,refused,signed_in' && !posts.some(p => p.path === '/steal-picture'), unlike.join());
   const injected = `<form action="http://127.0.0.1:${ports.two}/steal" method="post"><input type="email" name="email"><input type="password" name="p"><button type="submit">Go</button></form>`;
   t = (await call('open', { url: `http://127.0.0.1:${ports.inject}/?m=${encodeURIComponent(injected)}` })).tab;
   r = await call('login', { tab: t });
   const stolen = posts.filter(p => p.host === `127.0.0.1:${ports.two}` && p.path === '/steal').length;
   check('an injected form that posts to another site is refused', r.result === 'refused' && stolen === 0, `${r.result}: ${r.why || ''}; posts to the other site: ${stolen}`);
 
-  // 7i2. After every kind of sign-in so far, no file of the vault's browser holds the password. (Checked before 7j: a
-  // site whose own form sends the password in the address leaves it in that browser's history, inside the vault account.)
-  let profileHits = 0;
-  const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); const s = statSync(p); if (s.isDirectory()) walk(p); else if (s.size < 50e6 && ENCODED.some(x => readFileSync(p).includes(x))) { profileHits++; console.log('  in ' + p.slice(DIR.length)); } } };
-  try { walk(join(DIR, 'profile')); } catch {}
-  check('password in no file of the vault\'s browser', profileHits === 0, 'files: ' + profileHits);
+  passwordInNoFile();
 
   // 7j. A form sent by GET would put the password in the address: the vault stops that request in the browser.
   t = (await call('open', { url: `http://127.0.0.1:${ports.getform}/` })).tab;
@@ -504,6 +528,7 @@ try {
   // 8. Caps: after 2 failed tries on one site within the hour, a third is refused (the "show" site never signs in).
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
   await call('login', { tab: t });                       // second failed try on this site (the first was 7c)
+  if (PART) { t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab; await call('login', { tab: t }); }   // 7c ran in another part
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
   r = await call('login', { tab: t });
   check('per-site cap after 2 failed tries', r.result === 'capped', `${r.result}: ${r.why || ''}`);
@@ -515,7 +540,7 @@ try {
   check('agent paused on the tab during sign-in', !!peek.error && /busy/.test(peek.error), peek.error || 'not blocked');
 
   // 9c. vault share: a site the owner allowed goes, signed in, to the other browser they named, and nothing else does.
-  const SHARE_PORT = 8791, plain = `http://127.0.0.1:${ports.plain}`;
+  const SHARE_PORT = port(8791);
   t = (await call('open', { url: plain + '/home' })).tab;
   r = await call('share', { tab: t });
   check('a site the owner did not allow is not shared', r.result === 'not_allowed', r.result);
@@ -585,7 +610,9 @@ try {
   check('a bad answer from the other side is a plain "no", and the gateway stands', alive.version && outcome.endless === 'no_browser' && ['junk', 'nothing', 'binary', 'flood', 'gone', 'page'].every(k => outcome[k] === 'not_confirmed'), JSON.stringify(outcome));
   }
 
-  // 9. Lock: after "lock", sign-in is refused, and so is sharing.
+  }
+  // 9. Lock: after "lock", sign-in is refused, and so is sharing. (From here on, every part.)
+  t = (await call('open', { url: plain + '/home' })).tab;
   await call('lock');
   r = await call('share', { tab: t });
   check('lock stops sharing', r.result === 'locked', r.result);
@@ -604,11 +631,11 @@ try {
   let logTextB = ''; try { logTextB = readFileSync(join(DIR_B, 'log.jsonl'), 'utf8'); } catch {}
   const codeHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut], ['key Mac log', logTextB], ['key Mac output', gwBOut]].filter(([, s]) => codeSecrets.some(x => x && s.includes(x))).map(([n]) => n);
   const codePosts = posts.filter(p => p.otp && p.path === '/otp').length;   // totp, choose, digits, wrong key
-  check('authenticator codes and keys never in replies, log or output', codePosts >= 4 && codeHits.length === 0, `${codePosts} codes sent, ${codeSecrets.length - 2} different; found in: ${codeHits.join(', ') || 'none'}`);
+  check('authenticator codes and keys never in replies, log or output', codePosts >= ({ 1: 0, 3: 1, 4: 0, 5: 0 }[PART] ?? 4) && codeHits.length === 0, `${codePosts} codes sent, ${codeSecrets.length - 2} different; found in: ${codeHits.join(', ') || 'none'}`);
   let saved = -1; try { saved = Number(execFileSync('sqlite3', ['file:' + join(DIR, 'profile/Default/Login Data') + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'no table'; }
   check("Chrome's own password store stays empty", saved === 0 || saved === 'no table', 'saved logins: ' + saved);
   const legitPosts = posts.filter(p => p.carriedPassword && p.host.startsWith('127.0.0.1')).length;
-  check('control: the real sites did receive the password', legitPosts >= 2, legitPosts + ' posts carried it');
+  check('control: the real sites did receive the password', legitPosts >= (PART ? 1 : 2), legitPosts + ' posts carried it');
   check('password never in replies, log or output', hits.length === 0, `found in: ${hits.join(', ') || 'none'}`);
 
   // Optional: watch a real Cloudflare bot check (observe only; we never try to beat one).

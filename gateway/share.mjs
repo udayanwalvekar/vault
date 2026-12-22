@@ -35,7 +35,8 @@ export function siteCookies(cookies, origin) {
 function siteIn(text, allowLocal) {
   try { const u = new URL(text); return (u.protocol === 'https:' || (allowLocal && u.protocol === 'http:' && u.hostname === '127.0.0.1')) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
 }
-const refusal = origin => { const g = groupOf(origin); return NEVER.includes(g) ? `${origin} stays in the vault's own browser. ${GROUP_INFO[g].name}: ${GROUP_INFO[g].why}` : null; };
+export const refusal = origin => { const g = groupOf(String(origin).replace(/\.+(?=(:\d+)?$)/, ''));   // bank.example. is bank.example
+  return NEVER.includes(g) ? `${origin} stays in the vault's own browser. ${GROUP_INFO[g].name}: ${GROUP_INFO[g].why}` : null; };
 
 export class Share {
   constructor({ dir, allowLocal = false }) { this.file = join(dir, 'share.json'); this.allowLocal = allowLocal; }
@@ -77,7 +78,7 @@ export class Share {
 // connection is cut. No answer may throw outside these promises, since that would stop the whole gateway.
 const ANSWER_MAX = 64 << 10;
 
-function browserPath(port) {
+export function browserPath(port) {
   return new Promise((resolve, reject) => {
     let body = '';
     const end = (err, v) => { clearTimeout(timer); req.destroy(); err ? reject(err) : resolve(v); };

@@ -6,7 +6,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export function originOf(url) { try { return new URL(url).origin; } catch { return null; } }
 
-function okScheme(origin, allowHttpLocal) {
+export function okScheme(origin, allowHttpLocal) {
   if (!origin) return false;
   if (origin.startsWith('https://')) return true;
   return allowHttpLocal && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
@@ -53,9 +53,15 @@ const FOCUS = `function (wantPw) { this.focus(); if (this.select) this.select();
 // and if the page has moved on, that document is gone and nothing is typed. (Checking first and typing with a second
 // message left a gap of a few ms: a window the tab had opened earlier could send the tab to another site in it, and the
 // password was typed there. Review, 22 Dec.) getRootNode: a box inside a web component has its own active element.
-const TYPE = `function (s, wantPw, origin) { if (location.origin !== origin) return false; this.focus(); if (this.select) this.select();
+const TYPE = `function (s, wantPw, origin, until) { if (Date.now() > until) return 'late'; if (location.origin !== origin || self.origin !== origin) return false; this.focus(); if (this.select) this.select();
   if (this.getRootNode().activeElement !== this || (wantPw && this.type !== 'password')) return false;
   return document.execCommand('insertText', false, s); }`;
+// A page too busy to get to it in time types nothing: whoever asked has given up by then, or the owner has said stop. In
+// another browser that time is short, and it is asked again.
+async function put(tab, field, s, wantPw, origin) {
+  for (let i = 0; i < 8; i++) { const r = await inPage(tab, field, TYPE, s, wantPw, origin, Date.now() + (tab.outside ? 1500 : 30e3)); if (r !== 'late') return r; }
+  return false;
+}
 const LEN = `function () { return this.getRootNode().activeElement === this ? this.value.length : -1; }`;
 const CLEAR = `function () { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   set.call(this, ''); this.dispatchEvent(new Event('input', { bubbles: true })); return true; }`;
@@ -66,9 +72,10 @@ const SCRUB = `function (s) { let n = 0; for (const el of new Set([this, ...this
 
 // Where pressing Enter sends the form: its action, and its default button's formaction if it has one. Both must be
 // the saved site, or a page that shows injected HTML could post the password somewhere else (review, 9 Dec).
-const FORM_TARGETS = `function () { const f = this.form; if (!f) return [];
-  const bs = [...f.elements].filter(e => (e.type === 'submit' || e.type === 'image') && e.hasAttribute('formaction'));
-  return [f.action].concat(bs.map(b => b.formAction)); }`;
+// Asked of the browser, since a box named "action" would answer for the form; and an image button is not in its elements.
+const FORM_TARGETS = `function () { const f = this.form; if (!f) return []; const of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f);
+  const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image') && e.hasAttribute('formaction'));
+  return [of('action')].concat(bs.map(b => b.formAction)); }`;
 // After a sign-in, every password box in every frame is emptied, whatever it holds: a page that takes the form away
 // and draws it again keeps the values. (It never looks at what is in them, so it can't be used to test a guess.)
 const EMPTY_PW = `function () { let n = 0; const empty = root => { for (const el of root.querySelectorAll('*')) {
@@ -87,7 +94,7 @@ async function emptyPasswordBoxes(tab) {
 }
 
 async function typeSecretInto(tab, field, secret, isPassword) {
-  if (!(await inPage(tab, field, TYPE, secret, isPassword, originOf(field.docUrl)).catch(() => false))) return 'focus_moved';
+  if (!(await put(tab, field, secret, isPassword, originOf(field.docUrl)).catch(() => false))) return 'focus_moved';
   const len = await inPage(tab, field, LEN).catch(() => -1);
   if (len !== secret.length) { await inPage(tab, field, SCRUB, secret).catch(() => {}); return 'focus_moved'; }
   return 'ok';
@@ -158,7 +165,9 @@ export async function login(tab, store, opts = {}) {
   }
 }
 
-async function signIn(tab, store, { account, allowHttpLocal = false } = {}, track) {
+// check, when given, says why this login may not be typed here (null: it may). It runs before anything is typed, and once
+// more with the password itself, right before that is.
+async function signIn(tab, store, { account, allowHttpLocal = false, check } = {}, track) {
   const mainFrame = await tab.mainFrameId();
   const pageOrigin = originOf(await tab.url());
   // Only boxes in the page itself, never in a frame: a page could frame the real sign-in page and steal the cursor.
@@ -181,6 +190,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   if (!entries.length) return { result: 'no_login', origin, why: 'no saved login for this exact site' };
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
+  const no = check ? await check(entry) : null;
+  if (no) return { result: 'vault_only', origin, why: no };
 
   let userBox = null;   // the box the vault typed the username into, never taken for a code box
   // Two-step sign-in: the name first, then the password on the next screen.
@@ -211,6 +222,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
 
   const before = await tab.url();
   let secret = await store.secret(origin, entry.username);
+  const late = check ? await check(entry, secret) : null;
+  if (late) { secret = null; return { result: 'vault_only', origin, why: late }; }
   track(pw, true);
   const r = await typeSecretInto(tab, pw, secret, true);
   if (r !== 'ok') { secret = null; return { result: 'refused', why: 'the cursor jumped away from the password box; nothing was left on the page', origin }; }
@@ -336,10 +349,10 @@ async function typeCode(tab, origin, boxes, code) {
   if (boxes.length > 1) {   // one digit per box; the page may move the cursor along by itself
     if (boxes.length < code.length) typed = false;
     for (let i = 0; typed && i < code.length; i++) {
-      if (!(await inPage(tab, boxes[i], TYPE, code[i], false, origin).catch(() => false))) { typed = false; break; }
+      if (!(await put(tab, boxes[i], code[i], false, origin).catch(() => false))) { typed = false; break; }
       if ((await inPage(tab, boxes[i], VALUE_LEN).catch(() => 1)) !== 1) typed = false;
     }
-  } else if (!(await inPage(tab, boxes[0], TYPE, code, false, origin).catch(() => false))) typed = false;
+  } else if (!(await put(tab, boxes[0], code, false, origin).catch(() => false))) typed = false;
   else {
     const n = await inPage(tab, boxes[0], VALUE_LEN).catch(() => code.length);   // a page that sends the form at the last digit has moved on
     if (n !== code.length) typed = false;
