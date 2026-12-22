@@ -1,16 +1,16 @@
 // Just enough WebSocket for the vault's two lines on this Mac (outside.mjs, chrome.mjs): whole text messages, with a
-// limit on one message and on how much may arrive in ten seconds, so whatever is at the other end can't stall the gateway.
+// limit on one message, and on how much and how often in ten seconds, so whatever is at the other end can't stall the gateway.
 import { createHash, randomBytes } from 'node:crypto';
 
 export const accept = key => createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
 
 // Feed it what arrives. hear gets each whole message; end is called once, at the first thing that breaks the rules.
-export function reader({ max, flood, masked, hear, end }) {
-  let bufs = [], have = 0, need = 2, parts = [], size = 0, since = Date.now(), came = 0, over = false;
+export function reader({ max, flood, often = Infinity, masked, hear, end }) {
+  let bufs = [], have = 0, need = 2, parts = [], size = 0, since = Date.now(), came = 0, count = 0, over = false;
   const stop = () => { over = true; bufs = parts = []; end(); };
   return d => {
     if (over) return;
-    if (Date.now() - since > 10e3) { since = Date.now(); came = 0; }
+    if (Date.now() - since > 10e3) { since = Date.now(); came = count = 0; }
     if ((came += d.length) > flood) return stop();
     bufs.push(d); have += d.length;
     while (!over && have >= need) {
@@ -23,6 +23,7 @@ export function reader({ max, flood, masked, hear, end }) {
       const body = masked ? Buffer.from(b.subarray(at, at + n)) : b.subarray(at, at + n);
       if (masked) for (let i = 0; i < n; i++) body[i] ^= b[start + (i & 3)];
       bufs = [b.subarray(at + n)]; have -= at + n; need = 2;
+      if (++count > often || parts.length > 4096) return stop();   // endless tiny or empty pieces cost memory too
       if (kind === 9 || kind === 10) continue;
       if (kind !== (parts.length ? 0 : 1)) return stop();
       parts.push(body); size += n;

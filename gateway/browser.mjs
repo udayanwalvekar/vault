@@ -90,9 +90,9 @@ export class Browser {
     const id = ++this.id;
     const msg = { id, method, params }; if (sessionId) msg.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const late = setTimeout(() => { if (this.pending.delete(id)) reject(new Error('timeout ' + method)); }, 30000);
+      this.pending.set(id, { resolve: v => { clearTimeout(late); resolve(v); }, reject: e => { clearTimeout(late); reject(e); } });
       this.write(JSON.stringify(msg));
-      setTimeout(() => { if (this.pending.has(id)) { this.pending.delete(id); reject(new Error('timeout ' + method)); } }, 30000);
     });
   }
 

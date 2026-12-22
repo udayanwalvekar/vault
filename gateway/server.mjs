@@ -242,7 +242,9 @@ const release = b => { if (--b.using <= 0) b.letGo(); };
 function dropAway(t) { away.delete(t.id); if (t.held) { t.held = false; release(t.b); } }
 async function closeAway(t) { await Promise.race([t.close(), new Promise(r => setTimeout(r, 2000))]); dropAway(t); }
 // The owner said stop (vault browser ... off, vault lock): cut at once, also in the middle of a sign-in.
-function cutAway(port) { for (const [p, b] of [...others]) if (port === undefined || String(p) === String(port)) b.letGo([...away.values()].filter(t => t.b === b).map(t => t.targetId)); }
+function cutAway(port) { for (const [p, b] of [...others]) if (port === undefined || String(p) === String(port)) b.letGo(); }
+// Logins are about to be saved, and a password about to be typed outside may become one that stays home: stop those sign-ins.
+function stopTyping() { for (const t of [...away.values()]) if (t.busy) t.b.letGo(); if (chromeBusy) chrome.cut(); }
 
 // Tells the agent about the windows its page opened, so it can carry on there.
 const withWindows = (t, r) => { const w = windowsOf(t).map(x => x.id); return w.length ? { ...r, opened_tabs: w } : r; };
@@ -294,7 +296,7 @@ const COMMANDS = {
     }
     return { downloads: [...downloads.values()].map(downloadView), folder: DOWNLOADS };
   },
-  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + away.size + running().length /* a running download holds off updates like an open tab */, downloading: running().length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
+  async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + away.size + (chromeBusy ? 1 : 0) + running().length /* a running download holds off updates like an open tab */, downloading: running().length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),
@@ -365,8 +367,10 @@ async function signInOn(t, origin, account, check) {
           }
         }
       }
+      if (t.outside && t.b.exited && r.result !== 'signed_in') throw new Error('that browser closed');   // cut off, which says nothing about the password
       return counted(attempt, r);
     }
+    catch (e) { if (e.own) { delete attempt.outside; saveFills(); } throw e; }   // the vault's own reason, from before the password
     finally { t.busy = false; }
 }
 
@@ -388,20 +392,23 @@ const checkFor = (where, caller) => async (entry, secret) => {
   return null;
 };
 const STEP_LEFT = ['needs_code', 'needs_tap', 'bot_check'];
-const halfway = (where, e) => stopped(where) || { result: 'failed', why: e.own ? e.message : 'that browser stopped answering half way through the sign-in. Look at the site there, then try again' };
+const halfway = (where, e) => stopped(where) || { result: 'failed', in: where, why: e.own ? e.message : outside.saving ? 'the owner is saving logins in the vault right now, so it stopped this sign-in; try again in a moment' : 'that browser stopped answering half way through the sign-in. Look at the site there, then try again' };
 const SIGNED_IN = { 'signed_in': 'the site took the password and its sign-in page is gone: reload the site in your own tab there, and check it is signed in', 'not_found': 'if the site is already signed in there, there is nothing to do' };
-function plain(where, r) {
+function plain(where, asked, r) {
   const stop = r.result === 'vault_only' && stopped(where); if (stop) return stop;
-  const { result, origin, account, accounts, two_step, authenticator, why } = r;
-  return { result, origin: origin?.slice(0, 200), account, accounts, two_step, authenticator, why, in: where, note: SIGNED_IN[result] };
+  const { result, account, accounts, two_step, authenticator } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
+  // The page's own address is that browser's word too: only the site asked for, or one with a saved login, is named.
+  const origin = known ? r.origin : undefined, why = known || result !== 'no_login' ? r.why : 'that page went on to another site, and the vault has no login for that one. Look at the address there, and give that site\'s sign-in page as url=';
+  return { result, origin, account, accounts, two_step, authenticator, why, in: where, note: SIGNED_IN[result] };
 }
 
+const AWAY_MS = ALLOW_HTTP_LOCAL && Number(process.env.VAULT_AWAY_MS) || 100e3;   // a sign-in that takes longer is no sign-in
 async function loginAway(t, account, caller) {
   if (t.busy) throw new Error(BUSY);
   let r = stopped(t.outside);
   if (!r) {
     t.busy = true;
-    try { r = plain(t.outside, await signInOn(t, originOf(await t.url()), account, checkFor(t.outside, caller)).then(x => {
+    try { r = plain(t.outside, t.asked, await t.b.within(AWAY_MS, t.url().then(url => signInOn(t, originOf(url), account, checkFor(t.outside, caller)))).then(x => {
       // Signed in, by the look of it, but the page talks about checking it is them: the tab stays until someone has looked.
       if (x.code_step) return { ...x, result: 'needs_code', authenticator: true, why: `the password was accepted, but the page may still ask how to check it is you. Look at the tab the vault left open there. If it asks, pick the authenticator app, then run vault login tab=${t.id} within 3 minutes: the vault types the code. If it doesn't, the sign-in is done: vault close tab=${t.id}` };
       return x;
@@ -417,7 +424,7 @@ async function loginIn(where, url, account, caller) {
   const no = refusal(u.origin); if (no) return { result: 'vault_only', origin: u.origin, why: no + ' Use vault open, then vault login on that tab, and do the job there' };
   if (where === 'chrome') return loginInChrome(u, account, caller);
   const { port } = outside.find(where);
-  let b; try { b = await otherBrowser(port); } catch { return { result: 'no_browser', why: `no browser answers on port ${port} of this Mac: start it, then try again` }; }
+  let b; try { b = await otherBrowser(port); } catch { return stopped(port) || { result: 'no_browser', why: `no browser answers on port ${port} of this Mac: start it, then try again` }; }
   let t; try { t = await Tab.create(b, nextTab++, ALLOW_HTTP_LOCAL); } catch (e) { release(b); return halfway(port, e); }
   t.outside = port; t.held = true; t.asked = u.origin; away.set(t.id, t);
   try { t.busy = true; await t.goto(u.href); } catch (e) { await closeAway(t); return halfway(port, e); } finally { t.busy = false; }
@@ -437,7 +444,7 @@ async function loginInChrome(u, account, caller) {
     const resume = step && step.origin === u.origin && Date.now() - step.at < CODE_STEP_MS && (!account || account === step.account) ? step : null;
     const r = counted(attempt, await chromeLogin(chrome, store, { url: u.href, account, resume, check: checkFor('chrome', caller), allowHttpLocal: ALLOW_HTTP_LOCAL }));
     if (r.result === 'needs_code' && r.authenticator) chromeStep = { tab: r.tab, made: r.made, origin: r.origin, account: r.account, at: Date.now() };
-    return plain('chrome', r);
+    return plain('chrome', u.origin, r);
   } catch (e) { return halfway('chrome', e); } finally { chromeBusy = false; }
 }
 
@@ -469,7 +476,8 @@ const server = net.createServer(conn => {
     if (i < 0) return;
     handled = true;                                  // one request per connection, run once
     let req; try { req = JSON.parse(buf.slice(0, i)); } catch {}
-    if (!req || typeof req !== 'object' || Array.isArray(req)) return conn.end(JSON.stringify({ error: 'bad request' }) + '\n');
+    // Plain words and numbers only: anything else has no meaning here, and could throw where it is made into text.
+    if (!req || typeof req !== 'object' || Array.isArray(req) || Object.values(req).some(v => v !== null && typeof v === 'object')) return conn.end(JSON.stringify({ error: 'bad request' }) + '\n');
     const { cmd, caller = 'unknown', ...args } = req;
     if (cmd === 'docs' && args.action === 'add') {
       if (uploading) return conn.end(JSON.stringify({ error: 'busy: another document is being saved; try again in a moment' }) + '\n');
@@ -557,7 +565,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
   let head = null, buf = '', body = '', added = 0, skipped = 0; const sites = new Set(); let chain = Promise.resolve();
   // While logins are being saved nothing is typed outside: a password may be about to belong to an account that stays home.
   let saving = false; conn.on('close', () => { if (saving) chain.finally(() => { outside.changed(); outside.saving--; }); });
-  const entry = line => { if (!saving) { saving = true; outside.saving++; } return chain = chain.then(async () => {
+  const entry = line => { if (!saving) { saving = true; outside.saving++; stopTyping(); } return chain = chain.then(async () => {
     let e; try { e = JSON.parse(line); } catch { skipped++; return; }
     let o; try { o = new URL(e.origin).origin; } catch { skipped++; return; }
     if (o !== e.origin || !(o.startsWith('https://') || ALLOW_HTTP_LOCAL) || !e.username || !e.secret) { skipped++; return; }
@@ -629,5 +637,5 @@ admin.listen(ADMIN_SOCK, () => chmodSync(ADMIN_SOCK, 0o600));
 // Installed, the owner's group may connect to the socket; in tests only the owner.
 server.listen(SOCK, () => { chmodSync(SOCK, process.env.VAULT_SOCK_GROUP === '1' ? 0o660 : 0o600); log({ event: 'started' }); console.log('gateway ready'); });
 
-const stop = async () => { server.close(); admin.close(); codes.close(); chrome.close(); await browser.stop(); process.exit(0); };
+const stop = async () => { server.close(); admin.close(); codes.close(); cutAway(); chrome.close(); await browser.stop(); process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

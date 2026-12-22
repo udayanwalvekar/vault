@@ -12,12 +12,12 @@ import { browserPath, refusal } from './share.mjs';
 import { accept, frame, reader } from './ws.mjs';
 
 const NO_STEP = 'that browser did not take a step of the sign-in';
-const LIMITS = { max: 16 << 20, flood: 96 << 20 };   // the busiest real page stays far below
+const LIMITS = { max: 16 << 20, flood: 96 << 20, often: 100000 }, UNREAD = 4 << 20, UNANSWERED = 2000;   // the busiest real page stays far below
 
 // Whatever answers on that port is not trusted. Its events reach only the listeners made for it, and can't throw past
 // them; none of its words are passed on; too much at once, and the vault lets go.
 export class OutsideBrowser extends Browser {
-  constructor(port) { super({}); this.port = port; }
+  constructor(port) { super({}); this.port = port; this.asked = new Set(); this.mine = new Set(); }   // the tabs it opened there, from the moment it asks for one
 
   async start() {
     const path = await browserPath(this.port), key = randomBytes(16).toString('base64');   // only an answer that names this Mac and this port
@@ -39,22 +39,43 @@ export class OutsideBrowser extends Browser {
   onMessage(raw) {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
+    if (this.asked.delete(m.id) && typeof m.result?.targetId === 'string') this.exited ? this.shut(m.result.targetId) : this.mine.add(m.result.targetId);
+    if (this.exited) return;
     if (m.id !== undefined) {
       const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id);
       m.error || !m.result || typeof m.result !== 'object' ? p.reject(new Error(NO_STEP)) : p.resolve(m.result);
     } else if (typeof m.method === 'string' && m.params && typeof m.params === 'object') for (const l of [...this.listeners]) l(m);
   }
   on(fn) { return super.on(m => { try { Promise.resolve(fn(m)).catch(() => {}); } catch {} }); }
-  write(text) { if (this.exited) throw new Error('that browser closed'); this.sock.write(frame(text, true)); }
+  write(text) {
+    if (this.exited) throw new Error('that browser closed');
+    if (this.sock.writableLength > UNREAD || this.pending.size > UNANSWERED) { this.letGo(); this.sock.destroy(); throw new Error('that browser closed'); }   // it stopped listening
+    this.sock.write(frame(text, true));
+  }
+  send(method, params, sessionId) {
+    const answer = super.send(method, params, sessionId);
+    if (method === 'Target.createTarget') this.asked.add(this.id);
+    if (method === 'Target.closeTarget') this.mine.delete(params.targetId);
+    return answer;
+  }
+  shut(targetId) { try { this.sock.write(frame(JSON.stringify({ id: ++this.id, method: 'Target.closeTarget', params: { targetId } }), true)); } catch {} }
 
-  // Lets go at once: from here on nothing more is typed there. The vault's own tabs in it (their target ids) are closed on
-  // the way out; the browser itself stays open.
-  letGo(targets = []) {
+  // Lets go at once: from here on nothing more is typed there. The vault's own tabs in it are closed on the way out, also
+  // one just asked for and not there yet; the browser itself stays open.
+  letGo() {
     if (this.exited) return;
-    if (this.sock) for (const targetId of targets) try { this.write(JSON.stringify({ id: ++this.id, method: 'Target.closeTarget', params: { targetId } })); } catch {}
-    this.exited = true; this.sock?.end(); setTimeout(() => this.sock?.destroy(), 1000).unref();
+    this.exited = true;
+    if (this.sock) { for (const t of this.mine) this.shut(t); if (!this.asked.size) this.sock.end(); setTimeout(() => this.sock.destroy(), 1000).unref(); }
     for (const [, p] of this.pending) p.reject(new Error('that browser closed')); this.pending.clear();
-    this.onGone?.();
+    for (const fn of this.leaving || []) fn(); this.onGone?.();
+  }
+  // Does something there for at most ms, and stops waiting the moment the vault lets go.
+  within(ms, work) {
+    return new Promise((yes, no) => {
+      const gone = () => no(new Error('that browser closed')); (this.leaving ||= new Set()).add(gone);
+      const late = setTimeout(() => this.letGo(), ms);
+      work.then(yes, no).finally(() => { clearTimeout(late); this.leaving.delete(gone); }); if (this.exited) gone();
+    });
   }
   async stop() { this.letGo(); }
 }
