@@ -113,7 +113,7 @@ async function waitFor(tab, test, ms) {
   while (Date.now() < end) {
     await sleep(300);
     let f; try { f = await findFields(tab); } catch { continue; }   // mid-navigation
-    const r = test(f); if (r) return r;
+    const r = await test(f); if (r) return r;
   }
   return null;
 }
@@ -125,13 +125,21 @@ async function settled(tab, pw, mainFrame, origin) {
   for (let i = 0; i < 20 && calm < 3; i++) {
     await sleep(300);
     let now, s = ''; try {
-      now = (await findFields(tab)).find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin);
+      now = await visiblePw(tab, await findFields(tab), mainFrame, origin);
       if (now) s = JSON.stringify((await tab.send('DOM.getBoxModel', { backendNodeId: now.id })).model.content);
     } catch { now = null; }   // mid-navigation
     if (now && last && now.id === last.id && s === shape) calm++; else calm = 0;
     last = now; shape = s;
   }
   return last;
+}
+
+// Can a person see this box? X keeps a hidden password box (inert, see-through) on the page that asks only for the name.
+const VISIBLE = `function () { if (!this.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  for (let e = this; e; e = e.parentElement || e.getRootNode().host || null) if (e.inert) return false; return true; }`;
+async function visiblePw(tab, fields, mainFrame, origin) {
+  for (const f of fields) if (isPwBox(f) && f.frameId === mainFrame && (!origin || originOf(f.docUrl) === origin) && await inPage(tab, f, VISIBLE).catch(() => false)) return f;
+  return null;
 }
 
 // Still on the page? A removed box can linger in memory, detached, so ask the page itself.
@@ -155,7 +163,9 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   const pageOrigin = originOf(await tab.url());
   // Only boxes in the page itself, never in a frame: a page could frame the real sign-in page and steal the cursor.
   let fields = (await findFields(tab)).filter(f => f.frameId === mainFrame);
-  let pw = fields.find(isPwBox);
+  let pw = await visiblePw(tab, fields, mainFrame);
+  // Only a hidden one: it may be fading in with the page. If it stays hidden, this page asks for the name first.
+  if (!pw && fields.some(isPwBox)) { pw = await waitFor(tab, f => visiblePw(tab, f, mainFrame), 1500); fields = (await findFields(tab)).filter(f => f.frameId === mainFrame); }
   const anchor = pw || fields.find(isUserBox);
   if (!anchor) return { result: 'not_found', why: 'no sign-in boxes on this page' };
   const origin = originOf(anchor.docUrl);
@@ -175,8 +185,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
     if (r !== 'ok') return { result: 'refused', why: 'the cursor jumped to another box', origin };
     if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
     await pressEnter(tab);
-    pw = await waitFor(tab, f => f.find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin), 10000);
-    if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name', origin };
+    pw = await waitFor(tab, f => visiblePw(tab, f, mainFrame, origin), 10000);
+    if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name: the site may be asking for something else first, or holding this browser back (vault see shows the page)', origin };
     pw = await settled(tab, pw, mainFrame, origin);
     if (!pw) return { result: 'not_signed_in', why: 'the password box went away again after the name', origin };
     if (originOf(await tab.url()) !== origin) return { result: 'refused', why: 'the page moved to a different site', origin };
@@ -267,6 +277,11 @@ export async function pageText(tab) {
     return String(result.value || '');
   } catch { return ''; }
 }
+// After the password, some sites wait for a tap on the owner's phone ("Check your LinkedIn app", Google's "Tap Yes"). Only on
+// an address that is still part of signing in, so a home page with such words is not taken for one.
+const PHONE_TAP = /check your .{0,30}(app|phone|device|tablet)\b|tap (yes|approve|allow)|sent (a|you a) (push )?notification|approve (the|this|your) (sign.?in|log.?in|request)|open the .{0,30} app/i;
+const SIGNING_IN = /challenge|checkpoint|verif|sign.?in|log.?in|auth|2fa|mfa/i;
+export async function wantsTap(tab) { let u; try { u = new URL(await tab.url()); } catch { return false; } return SIGNING_IN.test(u.pathname) && PHONE_TAP.test(await pageText(tab)); }
 // What kind of second-step page this is: 'app' (wants an authenticator code), 'sent' (a code sent by text or email),
 // 'ask' (asks how to check it's you, or about a code, without saying which), or null.
 export function codePageKind(text) {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
-import { login, originOf, codeBoxes, enterCode, pageText, codePageKind } from './fill.mjs';
+import { login, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
 import { Share } from './share.mjs';
@@ -144,7 +144,7 @@ browser.on(async m => {
   }
   if (m.method === 'Target.targetDestroyed') {
     popups.delete(m.params.targetId); arriving.delete(m.params.targetId);
-    for (const t of tabs.values()) if (t.targetId === m.params.targetId) tabs.delete(t.id);   // a sign-in window closes itself when it is done
+    for (const t of tabs.values()) if (t.targetId === m.params.targetId) { tabs.delete(t.id); t.closed?.(); }   // a sign-in window closes itself when it is done
   }
   if (m.method === 'Browser.downloadWillBegin') {
     const { guid, frameId, url, suggestedFilename } = m.params;
@@ -221,7 +221,13 @@ const COMMANDS = {
   },
   async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; return { url: await t.goto(url) }; },
   async see({ tab }) { const t = tabOf(tab); return withWindows(t, await t.see()); },
-  async click({ tab, ref }) { const t = tabOf(tab); lastClick = { tab: t, at: Date.now() }; return withWindows(t, { url: await t.click(Number(ref)) }); },
+  async click({ tab, ref }) { const t = tabOf(tab); lastClick = { tab: t, at: Date.now() };
+    // A sign-in window closes itself on the last click: say so at once, or the click waits for an answer that never comes.
+    const closed = new Promise(r => { t.closed = () => r(null); }), clicked = t.click(Number(ref)); clicked.catch(() => {});
+    const url = await Promise.race([clicked, closed]);
+    if (url === null) return { result: 'closed', why: 'this window closed itself, as sign-in windows do when they are done' + (t.openedBy ? `: go on in tab ${t.openedBy}` : '') };
+    return withWindows(t, { url });
+  },
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
   async press({ tab, key }) { await tabOf(tab).press(key); return { ok: true }; },
   async tick({ tab }) { return tabOf(tab).tick(); },
@@ -297,6 +303,8 @@ const COMMANDS = {
           else if (box) r = { result: 'needs_code', origin: r.origin, ref: box, why: 'the page asks for a one-time code, and the password may not have been taken: ' + ASK_OWNER };
           else if ((await t.challengeFrames().catch(() => [])).length && !(await t.tokenPresent().catch(() => false)))
             r = { ...r, result: 'bot_check', why: 'the site wants "verify you are human": run tick, then login again' };
+          else if (r.result === 'signed_in' && await wantsTap(t))
+            r = { result: 'needs_tap', origin: r.origin, account: r.account, why: 'the password was accepted, and the site waits for a tap on the owner\'s phone. Ask the owner to approve it there, keep this tab open, then vault see to check' };
           else if (r.result === 'signed_in' && store.hasCode(r.origin, r.account) && codePageKind(await pageText(t))) {
             // No code box yet, but the page talks about checking it's you: perhaps "how should we send your code?".
             t.codeStep = { origin: r.origin, username: r.account, at: Date.now(), url: await t.url() };

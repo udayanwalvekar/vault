@@ -12,6 +12,8 @@ export class Tab {
     const t = new Tab(browser, targetId, sessionId, id, allowHttpLocal);
     await t.send('Page.enable');
     await t.send('DOM.enable');
+    // Every tab acts as the one in front. Behind another tab, Google's sign-in stops at "Loading" and never shows the password box.
+    await t.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     return t;
   }
 
@@ -23,6 +25,8 @@ export class Tab {
     t.openedBy = openedBy;
     await t.send('Page.enable');
     await t.send('DOM.enable');
+    // Every tab acts as the one in front. Behind another tab, Google's sign-in stops at "Loading" and never shows the password box.
+    await t.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     return t;
   }
 
