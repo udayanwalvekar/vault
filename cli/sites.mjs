@@ -33,7 +33,7 @@ const list = (...hosts) => new RegExp('(^|\\.)(' + hosts.map(h => h.replace(/\./
 
 // Order matters: the first matching group wins (so ads.tiktok.com is an ad account before tiktok.com is social). Every group here stays out unless the owner adds a site by hand.
 export const GROUPS = [
-  ['google', 'Google', "Another browser using a Google sign-in makes Google sign you out everywhere.",
+  ['google', 'Google', "Your Google account opens your email, files and every site you use Google to sign in to.",
     h => /(^|\.)google\.[a-z.]+$|(^|\.)(youtube|gmail)\.com$/.test(h)],
   ['money', 'Banks, payments, investing, crypto', 'Money can move.',
     h => /\.bank$|(^|\.)[a-z0-9-]*bank[a-z0-9-]*\.[a-z.]+$|(^|\.)(hsbc|binance|icicidirect|hdfcsec|paypal)\.[a-z.]+$/.test(h) || list('chase.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com', 'discover.com',

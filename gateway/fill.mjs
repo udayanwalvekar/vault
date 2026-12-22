@@ -40,20 +40,27 @@ export async function findFields(tab) {
 const isUserBox = f => ['text', 'email', 'tel'].includes(f.type) || /username|email/.test(f.attrs.autocomplete || '');
 const isPwBox = f => f.type === 'password';
 
-async function inPage(tab, field, fn, arg) {
+async function inPage(tab, field, fn, ...args) {
   const { executionContextId } = await tab.send('Page.createIsolatedWorld', { frameId: field.frameId, worldName: 'agent-vault' });
   const { object } = await tab.send('DOM.resolveNode', { backendNodeId: field.id, executionContextId });
-  const r = await tab.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: arg === undefined ? [] : [{ value: arg }], returnByValue: true });
+  const r = await tab.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: args.map(value => ({ value })), returnByValue: true });
   return r.result.value;
 }
 
 const FOCUS = `function (wantPw) { this.focus(); if (this.select) this.select();
-  return document.activeElement === this && (!wantPw || this.type === 'password'); }`;
-const LEN = `function () { return document.activeElement === this ? this.value.length : -1; }`;
+  return this.getRootNode().activeElement === this && (!wantPw || this.type === 'password'); }`;
+// Checks the box and types into it in one go, inside the very document the box belongs to. Nothing can run in between,
+// and if the page has moved on, that document is gone and nothing is typed. (Checking first and typing with a second
+// message left a gap of a few ms: a window the tab had opened earlier could send the tab to another site in it, and the
+// password was typed there. Review, 22 Dec.) getRootNode: a box inside a web component has its own active element.
+const TYPE = `function (s, wantPw, origin) { if (location.origin !== origin) return false; this.focus(); if (this.select) this.select();
+  if (this.getRootNode().activeElement !== this || (wantPw && this.type !== 'password')) return false;
+  return document.execCommand('insertText', false, s); }`;
+const LEN = `function () { return this.getRootNode().activeElement === this ? this.value.length : -1; }`;
 const CLEAR = `function () { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   set.call(this, ''); this.dispatchEvent(new Event('input', { bubbles: true })); return true; }`;
 // After a failed check: remove the secret from any box in this frame it may have landed in.
-const SCRUB = `function (s) { let n = 0; for (const el of this.ownerDocument.querySelectorAll('input, textarea')) {
+const SCRUB = `function (s) { let n = 0; for (const el of new Set([this, ...this.ownerDocument.querySelectorAll('input, textarea')])) {
   if (el.value && el.value.includes(s)) { const p = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, el.value.split(s).join('')); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } return n; }`;
 
@@ -64,8 +71,9 @@ const FORM_TARGETS = `function () { const f = this.form; if (!f) return [];
   return [f.action].concat(bs.map(b => b.formAction)); }`;
 // After a sign-in, every password box in every frame is emptied, whatever it holds: a page that takes the form away
 // and draws it again keeps the values. (It never looks at what is in them, so it can't be used to test a guess.)
-const EMPTY_PW = `function () { let n = 0; for (const el of this.querySelectorAll('input[type=password i]')) {
-  if (el.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } return n; }`;
+const EMPTY_PW = `function () { let n = 0; const empty = root => { for (const el of root.querySelectorAll('*')) {
+  if (el.shadowRoot) empty(el.shadowRoot);
+  if (el instanceof HTMLInputElement && el.type === 'password' && el.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); n++; } } }; empty(this); return n; }`;
 async function emptyPasswordBoxes(tab) {
   let tree; try { ({ frameTree: tree } = await tab.send('Page.getFrameTree')); } catch { return; }
   const ids = []; const walk = t => { ids.push(t.frame.id); (t.childFrames || []).forEach(walk); }; walk(tree);
@@ -79,10 +87,9 @@ async function emptyPasswordBoxes(tab) {
 }
 
 async function typeSecretInto(tab, field, secret, isPassword) {
-  if (!(await inPage(tab, field, FOCUS, isPassword))) return 'focus_moved';
-  await tab.send('Input.insertText', { text: secret });
-  const len = await inPage(tab, field, LEN);
-  if (len !== secret.length) { await inPage(tab, field, SCRUB, secret); return 'focus_moved'; }
+  if (!(await inPage(tab, field, TYPE, secret, isPassword, originOf(field.docUrl)).catch(() => false))) return 'focus_moved';
+  const len = await inPage(tab, field, LEN).catch(() => -1);
+  if (len !== secret.length) { await inPage(tab, field, SCRUB, secret).catch(() => {}); return 'focus_moved'; }
   return 'ok';
 }
 
@@ -109,6 +116,22 @@ async function waitFor(tab, test, ms) {
     const r = test(f); if (r) return r;
   }
   return null;
+}
+
+// A password box that has just appeared is often drawn again, or the cursor moved, while the page slides in (X does this).
+// Wait until the same box has stood still for 0.9 s, at most 6 s. Nothing secret is typed meanwhile.
+async function settled(tab, pw, mainFrame, origin) {
+  let calm = 0, last = pw, shape = '';
+  for (let i = 0; i < 20 && calm < 3; i++) {
+    await sleep(300);
+    let now, s = ''; try {
+      now = (await findFields(tab)).find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin);
+      if (now) s = JSON.stringify((await tab.send('DOM.getBoxModel', { backendNodeId: now.id })).model.content);
+    } catch { now = null; }   // mid-navigation
+    if (now && last && now.id === last.id && s === shape) calm++; else calm = 0;
+    last = now; shape = s;
+  }
+  return last;
 }
 
 // Still on the page? A removed box can linger in memory, detached, so ask the page itself.
@@ -154,6 +177,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
     await pressEnter(tab);
     pw = await waitFor(tab, f => f.find(x => isPwBox(x) && x.frameId === mainFrame && originOf(x.docUrl) === origin), 10000);
     if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name', origin };
+    pw = await settled(tab, pw, mainFrame, origin);
+    if (!pw) return { result: 'not_signed_in', why: 'the password box went away again after the name', origin };
     if (originOf(await tab.url()) !== origin) return { result: 'refused', why: 'the page moved to a different site', origin };
   } else {
     if (originOf(pw.docUrl) !== origin) return { result: 'refused', why: 'password box is on a different site', origin };
@@ -291,13 +316,11 @@ async function typeCode(tab, origin, boxes, code) {
   if (boxes.length > 1) {   // one digit per box; the page may move the cursor along by itself
     if (boxes.length < code.length) typed = false;
     for (let i = 0; typed && i < code.length; i++) {
-      if (!(await inPage(tab, boxes[i], FOCUS, false).catch(() => false))) { typed = false; break; }
-      await tab.send('Input.insertText', { text: code[i] });
+      if (!(await inPage(tab, boxes[i], TYPE, code[i], false, origin).catch(() => false))) { typed = false; break; }
       if ((await inPage(tab, boxes[i], VALUE_LEN).catch(() => 1)) !== 1) typed = false;
     }
-  } else if (!(await inPage(tab, boxes[0], FOCUS, false).catch(() => false))) typed = false;
+  } else if (!(await inPage(tab, boxes[0], TYPE, code, false, origin).catch(() => false))) typed = false;
   else {
-    await tab.send('Input.insertText', { text: code });
     const n = await inPage(tab, boxes[0], VALUE_LEN).catch(() => code.length);   // a page that sends the form at the last digit has moved on
     if (n !== code.length) typed = false;
   }
