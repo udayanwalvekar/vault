@@ -32,6 +32,9 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': ['sid=ok; path=/', `session=${session}; path=/; HttpOnly; Max-Age=86400`] }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
         if (req.url === '/wait.js') return setTimeout(() => { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(''); }, 1500);
+        // A home page so heavy that every look at it takes seconds (as LinkedIn's on a busy Mac).
+        if (req.url === '/heavy') return req.method === 'POST' ? (res.writeHead(302, { location: '/heavy-home' }), res.end()) : html(page('Sign in', form('/heavy', EMAIL + PASS)));
+        if (req.url === '/heavy-home') return html(page('Welcome', '<p>Signed in.</p><script>setInterval(() => { for (const end = Date.now() + 2500; Date.now() < end;); }, 30)</script>'));
         if (req.url === '/to-show') { res.writeHead(302, { location: `http://127.0.0.1:${ports.show}/` }); return res.end(); }
         // Pages of the right site that want the password, or a code, for something else than signing in.
         if (req.url === '/close') return html(page('Close your account', '<p>Type your password to close your account.</p>' + form('/close-account', EMAIL + PASS)));

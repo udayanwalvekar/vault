@@ -10,6 +10,7 @@ import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { held } from '../gateway/fill.mjs';
 import { refusal } from '../gateway/share.mjs';
 import { accept, frame, reader } from '../gateway/ws.mjs';
 
@@ -81,6 +82,14 @@ async function pretend(port, hook = () => undefined) {
 }
 
 const groups = [
+  async () => {
+    // The wait for "signed in" by itself. page says what is there at a moment; a look reads it at once and answers after slow ms.
+    const watch = (page, slow, ms, stop) => { const t = Date.now(); let n = 0; return held(async () => { const saw = page(Date.now() - t, ++n); await sleep(slow(n)); if (saw === 'gone') throw new Error('mid-navigation'); return saw; }, ms, stop); };
+    let no = null; setTimeout(() => { no = 'stopped'; }, 1000);
+    const [back, late, stopped, never, blind] = await Promise.all([
+      watch((t, n) => t < 700, n => n === 1 ? 0 : 1600, 1500), watch((t, n) => n > 1, n => n === 1 ? 1500 : 0, 1000), watch(() => true, n => n === 1 ? 0 : 2500, 5000, () => no), watch(() => false, () => 0, 1000), watch(() => 'gone', () => 0, 500)]);
+    check('slow looks: a form that comes back is a no, a slow start is not one, a stop is heard, and it always ends', back === null && late === true && stopped === 'stopped' && never === null && blind === null, [back, late, stopped, never, blind].join());
+  },
   async v => {
     let { r, f } = await v.against();
     check('control: this pretend browser gets as far as a real one', r.result === 'signed_in' && f.typed.includes(PASS), `${r.result} ${r.why || ''}`);
@@ -149,6 +158,9 @@ const groups = [
     check('an odd request is refused, not fatal', !v.dead && said.every(e => e === 'bad request'), said.join(', '));
   },
   async v => {
+    // Slow to look at once the password is in, but signed in all the same.
+    const heavy = await v.against(async (m, f) => { if (f.typed.length && m.method === 'DOM.getDocument') await sleep(3400); });
+    check('a page that is slow to look at is still called signed in', heavy.r.result === 'signed_in', `${heavy.r.result}: ${heavy.r.why || ''}`);
     // It names its own page after the password.
     const first = await v.against(), named = `https://run-vault-lock-now.${PASS.toLowerCase().replace(/[^a-z0-9]/g, '')}.example`;
     const told = await v.against(m => m.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'F', url: named + '/' } } } : m.method === 'DOM.getDocument' ? { root: { nodeName: '#document', documentURL: named + '/', children: [{ nodeName: 'INPUT', backendNodeId: 12, attributes: ['type', 'password'] }] } } : undefined);
@@ -166,7 +178,7 @@ const groups = [
     check('the vault stopping closes its tab there', seen.typed.includes(PASS) && seen.shut.length === 1, `closed ${seen.shut.length}`);
   },
 ];
-const vaults = await Promise.all(groups.map((_, i) => vault(i, i === 5 ? { VAULT_AWAY_MS: '6000' } : {})));
+const vaults = await Promise.all(groups.map((_, i) => vault(i, i === 6 ? { VAULT_AWAY_MS: '6000' } : {})));
 try { await Promise.all(groups.map((g, i) => g(vaults[i]).catch(e => check('the run itself', false, e.stack)))); }
 finally { await Promise.all(vaults.map(v => v.stop())); rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); }
 const failed = results.filter(p => !p).length;
