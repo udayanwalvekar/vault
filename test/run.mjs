@@ -377,6 +377,11 @@ try {
     const own = (await call('open', { url: `http://127.0.0.1:${ports.slide}/` })).tab;
     const ownR = await call('login', { tab: own });
     await call('close', { tab: own });
+    const comp = (await call('open', { url: `http://127.0.0.1:${ports.slide}/component` })).tab;
+    const compR = await call('login', { tab: comp }), compPage = await call('see', { tab: comp });
+    await call('close', { tab: comp });
+    check('sign-in boxes inside a web component', compR.result === 'signed_in' && /Signed in\./.test(compPage.page || ''), `${compR.result} ${compR.why || ''}`);
+    check('secrets are checked and typed in one step, never with a separate typing message', !/Input\.insertText/.test(readFileSync(join(ROOT, 'gateway/fill.mjs'), 'utf8')));
     if (w) await call('goto', { tab: w, url: `http://127.0.0.1:${ports.slide}/home` });
     const back = w ? await call('see', { tab: w }) : {};
     check('a window a page opens is a tab the agent can use; the vault types no password in it', !!w && /textbox "Email"/.test(inWindow.page || '') && no.result === 'own_tab_first' && typedThere === 0 && listed?.opened_by === tt,

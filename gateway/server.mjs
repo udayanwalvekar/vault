@@ -116,15 +116,19 @@ async function whoseFrame(frameId) {
   return popups.get(frameId) || null;
 }
 // Windows a page opens become tabs an agent can use, up to WINDOWS_AT_ONCE; any more are closed.
-const WINDOWS_AT_ONCE = 10; let lastClick = null; const gone = new Set();
+const WINDOWS_AT_ONCE = 10; let lastClick = null; const arriving = new Set();   // windows being taken on; one that closes meanwhile leaves this set
 async function adoptWindow(targetId, opener) {
   if ([...tabs.values()].filter(t => t.openedBy !== undefined).length >= WINDOWS_AT_ONCE) { await browser.send('Target.closeTarget', { targetId }).catch(() => {}); return; }
+  arriving.add(targetId);
   try {
     const t = await Tab.adopt(browser, targetId, nextTab++, opener ? opener.id : null, ALLOW_HTTP_LOCAL);
-    if (!gone.has(targetId)) tabs.set(t.id, t);
+    if (arriving.has(targetId)) tabs.set(t.id, t);
   } catch {}   // it closed again before the vault got to it (a download in a new tab does that)
+  arriving.delete(targetId);
 }
 const windowsOf = t => [...tabs.values()].filter(w => w.openedBy === t.id);
+// Windows a tab opened (and those they opened) that no agent looked at close with it, so none is left holding off updates.
+async function closeUnused(t) { for (const w of windowsOf(t)) { await closeUnused(w); if (!w.used) { await w.close(); tabs.delete(w.id); } } }
 const cancel = guid => browser.send('Browser.cancelDownload', { guid }).catch(() => {});
 // A small file can finish before the gateway has decided whose it is: its progress waits here, then is replayed (or,
 // for a refused one, the finished file is deleted).
@@ -139,7 +143,7 @@ browser.on(async m => {
     await adoptWindow(targetId, opener);
   }
   if (m.method === 'Target.targetDestroyed') {
-    popups.delete(m.params.targetId); gone.add(m.params.targetId);
+    popups.delete(m.params.targetId); arriving.delete(m.params.targetId);
     for (const t of tabs.values()) if (t.targetId === m.params.targetId) tabs.delete(t.id);   // a sign-in window closes itself when it is done
   }
   if (m.method === 'Browser.downloadWillBegin') {
@@ -221,10 +225,9 @@ const COMMANDS = {
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
   async press({ tab, key }) { await tabOf(tab).press(key); return { ok: true }; },
   async tick({ tab }) { return tabOf(tab).tick(); },
-  // Windows this tab opened that no agent looked at close with it, so none is left holding off updates.
   async close({ tab }) {
     const t = tabOf(tab);
-    for (const w of windowsOf(t)) if (!w.used) { await w.close(); tabs.delete(w.id); }
+    await closeUnused(t);
     await t.close(); tabs.delete(t.id); return { ok: true };
   },
   async tabs() { return { tabs: await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?'), opened_by: t.openedBy ?? undefined }))) }; },

@@ -44,6 +44,9 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (req.url === '/many') return html(page('Many', '<button onclick="window.n = (window.n || 0) + 1; window.open(\'/home\', \'m\' + window.n)">Open one more</button>'));
         if (kind === 'slide') {   // the name, then a password box that is drawn three times while the page slides in (as X does)
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
+          // The same boxes inside a web component, as some big sites draw them.
+          if (req.url === '/component') return html(page('Sign in', `<sign-in></sign-in><script>customElements.define('sign-in', class extends HTMLElement { constructor() { super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<form method="post" action="/">${EMAIL}${PASS}<button type="submit">Sign in</button></form>'; } });</script>`));
           return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>
             n.onsubmit = e => { e.preventDefault(); const who = n.email.value;
               const draw = () => { box.innerHTML = '<form method="post" action="/"><input type="hidden" name="email"><label>Password <input name="password" type="password"></label><button type="submit">Sign in</button></form>'; box.querySelector('[name=email]').value = who; };
