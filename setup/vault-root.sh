@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | share | docs | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -144,6 +144,10 @@ case "$cmd" in
     [ "$2" = off ] || [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault share in your own Terminal"
     admin share "$1" "$2"
     ;;
+  browser)   # a browser of yours the vault may sign in to directly; the Touch ID prompt decides, as for share
+    { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = off ]; }; } || fail "usage: vault browser <debugging port> [off]"
+    admin browser "$@"
+    ;;
   remove) [ $# -eq 2 ] || fail "usage: vault remove https://site.example you@example.com"; admin remove "$1" "$2" ;;
   docs)
     # Your files are read as you, never as root, so a path can only reach what you can open yourself. An opened
@@ -209,5 +213,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, codes, share, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

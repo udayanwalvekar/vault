@@ -7,7 +7,7 @@ export class Tab {
   }
 
   static async create(browser, id, allowHttpLocal = false) {
-    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', ...(browser.port ? { background: true } : {}) });   // in the owner's other browser, their tab stays in front
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
     const t = new Tab(browser, targetId, sessionId, id, allowHttpLocal);
     await t.send('Page.enable');

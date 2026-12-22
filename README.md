@@ -1,6 +1,6 @@
 # Vault
 
-Your AI agents sign in to websites and download files there with your saved passwords and authenticator codes, without ever seeing them. A site you allow can be handed over, already signed in, to another browser of yours. Your important documents live in Vault too, sealed.
+Your AI agents sign in to websites and download files there with your saved passwords and authenticator codes, without ever seeing them. Allow another browser of yours, and Vault signs in there too. Your important documents live in Vault too, sealed.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
@@ -15,7 +15,7 @@ Needs a Mac with Apple silicon on macOS 26 or newer, and Google Chrome. It asks 
 Vault does four things:
 
 1. **Your agents sign in by themselves.** When Claude Code or Codex hits a login page, it asks Vault. Vault types the password and the agent carries on with the job. If the site then wants a code from an authenticator app, Vault types that too, once you've saved the site's key with `vault 2fa`. On a site you use "Continue with Google" for, the agent presses that button and picks your account; Vault signs in to Google first, in its own browser. The keys can also live on a second Mac of yours instead, which hands this one only the codes, over Tailscale (`vault codes`). No more stopping to ask you for a password, and no more pasting one into a chat.
-2. **They never see the password.** Vault runs in its own hidden account on your Mac, with its own browser. It types a password only on the exact site it was saved for, and the agent's tab is paused while it types. The agent can read the page, click and type, but it can't run code in the page or look inside the password box.
+2. **They never see the password.** Vault runs in its own hidden account on your Mac, with its own browser. It types a password only on the exact site it was saved for, and the agent's tab is paused while it types. The agent can read the page, click and type, but it can't run code in the page or look inside the password box. (If you let Vault sign in inside another browser too, that wall isn't there: see `vault browser` below.)
 3. **Your Chrome passwords come in with one question.** Vault sorts them first. Well-known banks, email, cloud, admin panels, social, shopping and government sites stay out, and you can add any of those by hand. The lists can't know every site, so `vault import --list` shows where each one goes before you say yes.
 4. **Your important documents live there too.** Scans of your ID card, passport, driving licence or tax card, and company papers, sealed like your passwords. `vault docs open "Passport"` opens one in Preview, and the copies delete themselves after 30 minutes. Agents see only which documents you have and when they expire, never a file or a number.
 
@@ -30,6 +30,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault import` | Brings in your saved Chrome passwords. `vault import --list` shows every site and whether it goes in. |
 | `vault import --all` | Brings in every saved Chrome password on a secure site, banks, email, Apple, Google and social included. Your choice, for when you want agents to handle everything. |
 | `vault list` | Every saved login: the site and the username, never the password. |
+| `vault browser 9222` | For jobs that run in another browser of yours on this Mac: lets Vault sign in directly inside it when an agent asks. The number is that browser's debugging port. Google, bank, payment, government, email and cloud accounts never go there, and neither does a password you also use for one of them. The price: a program that can drive that browser could read a password while it is typed. Add `off` to stop it. |
 | `vault share https://site.com 9222` | For a job that has to run in another browser of yours on this Mac: lets agents have this one site there, already signed in. The number is that browser's debugging port. Vault signs in on its own side and copies over only that site's sign-in, never the password. The Google, bank, payment, government, email and cloud sites on Vault's lists are refused. Put `off` instead of the number to stop it. |
 | `vault downloads` | Files your agents downloaded in Vault's browser (an export, a statement), and where each one is. Agents use `vault download` for them; a page can't start one by itself. |
 | `vault docs add "PAN card" front.jpg back.jpg` | Seals a new document: one or more PDFs or pictures. Add `--until 2030-03-11` for when it expires and `--for <company>` for a company's papers. No Touch ID, so your agents can file documents for you too. Add `--number` to save its number (typed, never shown) or `--replace` to swap one that's there: those two ask for Touch ID. |

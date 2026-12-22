@@ -70,22 +70,28 @@ export class Browser {
     let i;
     while ((i = this.buf.indexOf('\0')) >= 0) {
       const raw = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
-      let msg; try { msg = JSON.parse(raw); } catch { continue; }
-      if (msg.id && this.pending.has(msg.id)) {
-        const p = this.pending.get(msg.id); this.pending.delete(msg.id);
-        msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
-      } else if (msg.method) {
-        for (const l of this.listeners) l(msg);
-      }
+      this.onMessage(raw);
     }
   }
+
+  onMessage(raw) {
+    let msg; try { msg = JSON.parse(raw); } catch { return; }
+    if (msg?.id && this.pending.has(msg.id)) {
+      const p = this.pending.get(msg.id); this.pending.delete(msg.id);
+      msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
+    } else if (msg?.method) {
+      for (const l of this.listeners) l(msg);
+    }
+  }
+
+  write(text) { this.out.write(text + '\0'); }
 
   send(method, params = {}, sessionId) {
     const id = ++this.id;
     const msg = { id, method, params }; if (sessionId) msg.sessionId = sessionId;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.out.write(JSON.stringify(msg) + '\0');
+      this.write(JSON.stringify(msg));
       setTimeout(() => { if (this.pending.has(id)) { this.pending.delete(id); reject(new Error('timeout ' + method)); } }, 30000);
     });
   }

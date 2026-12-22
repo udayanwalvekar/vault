@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'download', 'downloads', 'share'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
@@ -21,6 +21,7 @@ For agents (the skill explains each step):
   vault see tab=N                               the page as roles and names, each with a [ref]
   vault click tab=N ref=R | type tab=N ref=R text="..." | press tab=N key=Enter|Tab|Escape
   vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
+  vault login in=9222 url=https://site.example/login [account=...]   the same, inside another browser the owner allowed
   vault tick tab=N                              tick a "verify you are human" box once
   vault share [tab=N]                           hand this tab's site, signed in, to the browser the owner named for it
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
@@ -35,6 +36,8 @@ For you (each asks for your Mac password or Touch ID):
   vault codes serve            keep the authenticator keys on this Mac, for another Mac of yours (over Tailscale)
   vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
   vault codes [stop]           show, or stop, codes between your Macs
+  vault browser 9222           let Vault sign in directly inside your browser on that debugging port, for your agents
+  vault browser 9222 off       stop that
   vault share https://site.example 9222   let agents have this site, signed in, in your browser on that debugging port
   vault share https://site.example off    stop that
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
@@ -92,6 +95,12 @@ if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 if (cmd === 'share' && rest.length && !rest[0].startsWith('tab=')) {
   if (rest.length !== 2) { console.error('usage: vault share https://site.example <debugging port>   (or: off)'); process.exit(1); }
   process.exit(asOwner(['share', ...rest]));
+}
+
+// vault browser <port> [off] is the owner's; plain vault browser lists what is allowed.
+if (cmd === 'browser' && rest.length) {
+  if (!/^\d+$/.test(rest[0]) || !(rest.length === 1 || (rest.length === 2 && rest[1] === 'off'))) { console.error('usage: vault browser <debugging port> [off]'); process.exit(1); }
+  process.exit(asOwner(['browser', ...rest]));
 }
 
 if (OWNER.includes(cmd)) {

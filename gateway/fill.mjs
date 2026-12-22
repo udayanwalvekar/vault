@@ -158,7 +158,8 @@ export async function login(tab, store, opts = {}) {
   }
 }
 
-async function signIn(tab, store, { account, allowHttpLocal = false } = {}, track) {
+// check, when given, says why this login may not be typed here (null: it may). It runs before anything is typed.
+async function signIn(tab, store, { account, allowHttpLocal = false, check } = {}, track) {
   const mainFrame = await tab.mainFrameId();
   const pageOrigin = originOf(await tab.url());
   // Only boxes in the page itself, never in a frame: a page could frame the real sign-in page and steal the cursor.
@@ -181,6 +182,8 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   if (!entries.length) return { result: 'no_login', origin, why: 'no saved login for this exact site' };
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
+  const no = check ? await check(entry) : null;
+  if (no) return { result: 'vault_only', origin, why: no };
 
   let userBox = null;   // the box the vault typed the username into, never taken for a code box
   // Two-step sign-in: the name first, then the password on the next screen.
