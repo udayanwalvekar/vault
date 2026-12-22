@@ -287,7 +287,7 @@ async function afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry })
     const pwShown = gone ? f.some(x => isPwBox(x) && x.frameId === mainFrame) : f.some(isPwBox);
     return (gone || now !== before) && !pwShown ? { result: 'signed_in', origin, account: entry.username, url: now } : null;
   }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the password in the page address, so the vault stopped it', origin, account: entry.username }, guard.waiting)
-    || { result: 'not_signed_in', why: guard.waiting() ? 'the site has not answered yet, so this may still work: look with vault see before trying again' : 'the password box is still there: wrong password, a code, or a bot check', origin, account: entry.username };
+    || { result: 'not_signed_in', why: guard.waiting() ? `the site had not answered when the vault stopped waiting: it may still work, or the password may be wrong. Look at the page before trying again (${tab.outside ? 'with your own tool in that browser' : 'vault see'})` : 'the password box is still there: wrong password, a code, or a bot check', origin, account: entry.username };
 }
 
 // The second step, after the vault's own password on this same site. The vault types an authenticator code only into a

@@ -248,6 +248,7 @@ export class Tab {
     const off = this.b.on(async m => {
       if (m.sessionId !== this.sessionId) return;
       if (['Network.responseReceived', 'Network.loadingFinished', 'Network.loadingFailed'].includes(m.method)) return void sent.delete(m.params.requestId);
+      if (m.method === 'Page.frameNavigated' && m.params?.frame && !m.params.frame.parentId) return void sent.clear();   // a page that is gone waits for nothing
       if (m.method !== 'Fetch.requestPaused') return;
       const { requestId, request, networkId, resourceType } = m.params;
       if (networkId && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && ['Document', 'XHR', 'Fetch'].includes(resourceType)) sent.add(networkId);
