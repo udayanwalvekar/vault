@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NODE=${NODE:-node}
-swiftc -O gateway/vaultkey.swift -o gateway/vaultkey
+swiftc -O gateway/vaultkey.swift -o gateway/vaultkey & swiftc -O cli/chrome-setup.swift -o cli/chrome-setup; wait $!
 T=$(mktemp -d /tmp/vt.XXXXXX)   # short: a Mac's socket paths stop at 103 characters
 names=(); pids=()
 AT_ONCE=${AT_ONCE:-$(( $(sysctl -n hw.ncpu) / 2 ))}   # more than this and a busy Mac makes the timed checks unsure
@@ -22,6 +22,8 @@ run totp "$NODE" test/totp.mjs
 run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
 run owner "$NODE" test/owner.mjs
+GC="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; [ -x "$GC" ] || GC=''   # in a profile of its own, out of sight
+run update env CHROME="$GC" TEST_DIR="$T/u" "$NODE" test/update.mjs
 fail=0
 for i in "${!pids[@]}"; do
   if wait "${pids[$i]}"; then ok=passed; else ok=FAILED; fail=1; fi

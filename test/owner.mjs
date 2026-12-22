@@ -1,7 +1,7 @@
 // Owner commands never put a Touch ID or password prompt on the owner's screen when no person is at a terminal.
 // Every run here is walled off from sudo (macOS sandbox), so even a broken version can't make this Mac ask.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -34,7 +34,10 @@ function run(args, person, cmd = [process.execPath, CLI, ...args]) {
 const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
 const OWNERS = [['list'], ['add', SITE, ME], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
   ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
-const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out);
+// Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
+const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
+const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out);
+const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out) || refusedChrome(r);
 try {
   const alone = await Promise.all(OWNERS.map(a => run(a)));
   const through = OWNERS.filter((_, i) => !refused(alone[i])).map(a => a.join(' '));
@@ -47,6 +50,14 @@ try {
     const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
   } else console.log('SKIP  the installer, run again: Vault is not installed on this Mac');
+  const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect), byHand = await run(['browser', 'chrome'], true);
+  helper(4); const two = await run(connect); helper(0); const goes = await run(connect), unasked = await run(['browser', 'chrome']);
+  const says = (r, words) => r.code === 1 && words.test(r.out) && /Nothing was asked/.test(r.out);
+  check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && says(two, /more than one Google Chrome/) && refusedChrome(unasked));
+  // Without Touch ID for sudo there is nothing macOS could show where there is no terminal, so it stops there too.
+  const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
+  check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
+  check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
   const help = await run(['help']), agent = await run(['status']);
   check('no terminal: help and agent commands still run', help.code === 0 && /not running/.test(agent.out) && !refused(agent), agent.out.slice(0, 50));
 } finally { rmSync(T, { recursive: true, force: true }); }
