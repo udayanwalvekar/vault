@@ -263,12 +263,14 @@ async function signIn(tab, store, { account, allowHttpLocal = false, check } = {
 // (LinkedIn's home page on a busy Mac: 4 to 13 s), and says nothing of when in that time it saw the page. So what counts is
 // the time from the end of the first good look to the start of another, and a no comes only from a look that began after ms
 // have passed (10 s more for a page that can't be looked at at all). stop() ends it at once, whatever the look said.
-export async function held(look, ms, stop = () => null) {
-  const end = Date.now() + ms; let since = 0;
+// While the site still owes an answer (waiting), it is too early for a no: that comes 5 s after the answer, or after 40 s.
+export async function held(look, ms, stop = () => null, waiting = () => false) {
+  const start = Date.now(); let end = start + ms, since = 0;
   for (;;) {
     await sleep(300);
     const at = Date.now(); let r = null, saw = true; try { r = await look(); } catch { saw = false; }   // mid-navigation
     const no = stop(); if (no) return no;
+    if (waiting()) end = Math.max(end, Math.min(Date.now() + 5000, start + 40e3));
     if (!r) { since = 0; if (at > end + (saw ? 0 : 10e3)) return null; }
     else if (!since) since = Date.now(); else if (at - since >= 1500) return r;
   }
@@ -284,7 +286,8 @@ async function afterSubmit(tab, guard, { pw, before, origin, mainFrame, entry })
     const gone = !(await onPage(tab, pw)), now = await tab.url(), f = await findFields(tab);
     const pwShown = gone ? f.some(x => isPwBox(x) && x.frameId === mainFrame) : f.some(isPwBox);
     return (gone || now !== before) && !pwShown ? { result: 'signed_in', origin, account: entry.username, url: now } : null;
-  }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the password in the page address, so the vault stopped it', origin, account: entry.username }) || { result: 'not_signed_in', why: 'the password box is still there: wrong password, a code, or a bot check', origin, account: entry.username };
+  }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the password in the page address, so the vault stopped it', origin, account: entry.username }, guard.waiting)
+    || { result: 'not_signed_in', why: guard.waiting() ? `the site had not answered when the vault stopped waiting: it may still work, or the password may be wrong. Look at the page before trying again (${tab.outside ? 'with your own tool in that browser' : 'vault see'})` : 'the password box is still there: wrong password, a code, or a bot check', origin, account: entry.username };
 }
 
 // The second step, after the vault's own password on this same site. The vault types an authenticator code only into a
@@ -392,6 +395,6 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
     return await held(async () => {
       const now = await tab.url(), still = await codeBoxes(tab, origin, { strictText: false }), pwShown = (await findFields(tab)).some(isPwBox);
       return !still && !pwShown && (now !== before || !(await onPage(tab, boxes[0]))) ? { result: 'signed_in', origin, account: username, url: now, two_step: 'authenticator code, typed by the vault' } : null;
-    }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the code in the page address, so the vault stopped it', origin }) || { result: 'not_signed_in', why: 'the site did not take the authenticator code: the saved key may be wrong (the owner can save it again with vault 2fa)', origin, account: username };
+    }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the code in the page address, so the vault stopped it', origin }, guard.waiting) || { result: 'not_signed_in', why: 'the site did not take the authenticator code: the saved key may be wrong (the owner can save it again with vault 2fa)', origin, account: username };
   } finally { code = null; await guard.stop(); await emptyBoxes(tab, boxes); }
 }

@@ -410,6 +410,9 @@ try {
       check(name, lr.result === 'signed_in' && /Signed in\./.test(pg.page || ''), `${lr.result} ${lr.why || ''}`);
       await call('close', { tab: a }); await call('close', { tab: b });
     }
+    const late = async path => { const a = (await call('open', { url: `http://127.0.0.1:${ports.slide}${path}` })).tab, r = await call('login', { tab: a }); await call('close', { tab: a }); return r; };
+    const lateYes = await late('/late'), lateNo = await late('/late-no');
+    check('a site that takes 14 s to answer: signed in is called that, and a wrong password still is not', lateYes.result === 'signed_in' && lateNo.result === 'not_signed_in' && /still there/.test(lateNo.why || ''), `${lateYes.result} ${lateYes.why || ''}, ${lateNo.result}`);
     const tp = (await call('open', { url: `http://127.0.0.1:${ports.slide}/tap` })).tab, tapR = await call('login', { tab: tp }); await call('close', { tab: tp });
     check('a site waiting for a tap on the phone is not called signed in', tapR.result === 'needs_tap', `${tapR.result} ${tapR.why || ''}`);
     const n1 = posts.length, ta = (await call('open', { url: `http://127.0.0.1:${ports.choose}/tapfirst` })).tab, first = await call('login', { tab: ta });
