@@ -8,6 +8,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startSite } from './site.mjs';
 import { totp } from '../gateway/totp.mjs';
+import { cookieParam } from '../gateway/share.mjs';
+import { findChrome } from '../gateway/browser.mjs';
 import { homedir } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,6 +20,7 @@ const ports = { plain: 8701, two: 8702, spa: 8703, trap: 8704, show: 8705, frame
   totp: 8711, choose: 8712, digits: 8713, codeaway: 8714, totpwrong: 8715, samepage: 8716, otherform: 8717 };
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), WRONG_KEY = B32(32);   // the site's authenticator key, and one that isn't
+const SESSION = randomBytes(24).toString('hex');   // the sign-in cookie the site hands out: no agent may see it
 const posts = []; const replies = []; const results = [];
 const SOCK = join(homedir(), `.avt-${process.pid}.sock`);
 const ENCODED = [PASS, encodeURIComponent(PASS), new URLSearchParams({ x: PASS }).toString().slice(2)];   // the password as typed and as an address carries it
@@ -38,7 +41,7 @@ function call(cmd, args = {}) {
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const FILE_BYTES = Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(300000)]);   // a statement a site hands out
-const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY, fileBytes: FILE_BYTES });
+const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY, fileBytes: FILE_BYTES, session: SESSION });
 const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 60 && !gwOut.includes('gateway ready'); i++) await sleep(250);
@@ -443,8 +446,52 @@ try {
   const peek = await call('see', { tab: t }); await during;
   check('agent paused on the tab during sign-in', !!peek.error && /busy/.test(peek.error), peek.error || 'not blocked');
 
-  // 9. Lock: after "lock", sign-in is refused.
+  // 9c. vault share: a site the owner allowed goes, signed in, to the other browser they named, and nothing else does.
+  const SHARE_PORT = 8791, plain = `http://127.0.0.1:${ports.plain}`;
+  t = (await call('open', { url: plain + '/home' })).tab;
+  r = await call('share', { tab: t });
+  check('a site the owner did not allow is not shared', r.result === 'not_allowed', r.result);
+  const refusedSites = ['https://accounts.google.com', 'https://www.icicibank.com', 'https://www.paypal.com', 'https://github.com', 'https://www.incometax.gov.in']
+    .filter(o => { try { admin(['share', o, String(SHARE_PORT)]); return false; } catch { return true; } });
+  let odd = 0; for (const a of [['https://www.linkedin.com/feed', '9224'], ['http://example.com:80/', '9224'], [plain, '80'], [plain, 'x']]) { try { admin(['share', ...a]); } catch { odd++; } }
+  check('Google, banks, government and accounts that reset others can never be shared; nor an address or port that is not one', refusedSites.length === 5 && odd === 4, `${refusedSites.length} of 5, ${odd} of 4 refused`);
+  admin(['share', plain, String(SHARE_PORT)]);
+  r = await call('share', { tab: t });
+  check('no browser on that port: a plain answer', r.result === 'no_browser', r.result);
+  const otherDir = join(DIR, 'other'); mkdirSync(otherDir);
+  const other = spawn(findChrome(), [`--user-data-dir=${otherDir}`, `--remote-debugging-port=${SHARE_PORT}`, '--headless', '--use-mock-keychain', '--password-store=basic', '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+  try {
+    const local = p => fetch(`http://127.0.0.1:${SHARE_PORT}${p}`, { method: p.startsWith('/json/new') ? 'PUT' : 'GET' });
+    for (let i = 0; i < 60; i++) { try { await local('/json/version'); break; } catch { await sleep(250); } }
+    const seen = async url => {   // what that browser's page says, and its cookies
+      const { webSocketDebuggerUrl, id } = await (await local('/json/new?' + encodeURIComponent(url))).json();
+      await sleep(1200);
+      const ws = new WebSocket(webSocketDebuggerUrl); await new Promise(y => { ws.onopen = y; });
+      const ask = (n, method, params = {}) => new Promise(y => { ws.addEventListener('message', m => { const d = JSON.parse(m.data); if (d.id === n) y(d.result); }); ws.send(JSON.stringify({ id: n, method, params })); });
+      const text = (await ask(1, 'Runtime.evaluate', { expression: 'document.body.innerText' })).result.value;
+      const { cookies } = await ask(2, 'Storage.getCookies'); ws.close(); await local('/json/close/' + id); return { text, cookies };
+    };
+    const before = await seen(plain + '/home');
+    await call('open', { url: `http://localhost:${ports.plain}/start` });   // another site's cookie, in the vault's browser only
+    r = await call('share', { tab: t });
+    const after = await seen(plain + '/home');
+    const s1 = after.cookies.find(c => c.name === 'session');
+    check('an allowed site arrives signed in', /Not signed in/.test(before.text) && r.result === 'shared' && /Signed in\./.test(after.text), `before: ${before.text.split('\n').pop()} after: ${after.text.split('\n').pop()}`);
+    check('its cookies arrive as they were: value, hidden from pages, expiry', s1?.value === SESSION && s1.httpOnly && s1.expires > Date.now() / 1000 + 80000 && s1.domain === '127.0.0.1', s1 ? `httpOnly ${s1.httpOnly}, host ${s1.domain}` : 'missing');
+    check("no other site's cookies go with it", after.cookies.every(c => c.domain === '127.0.0.1'), [...new Set(after.cookies.map(c => c.domain))].join(', '));
+    const listed = await call('share');
+    admin(['share', plain, 'off']); r = await call('share', { tab: t });
+    check('the owner can stop it', listed.sites.length === 1 && r.result === 'not_allowed', r.result);
+    admin(['share', plain, String(SHARE_PORT)]);
+  } finally { other.kill('SIGTERM'); await sleep(500); }
+  const wide = cookieParam({ name: 'a', value: 'b', domain: '.linkedin.com', path: '/', secure: true, httpOnly: true, sameSite: 'None', session: false, expires: 2e9 });
+  const host = cookieParam({ name: 'a', value: 'b', domain: 'www.linkedin.com', path: '/', secure: true, httpOnly: false, session: true, expires: -1 });
+  check('a one-host cookie is never widened to sub-sites', wide.domain === '.linkedin.com' && !wide.url && host.url === 'https://www.linkedin.com/' && !('domain' in host) && !('expires' in host));
+
+  // 9. Lock: after "lock", sign-in is refused, and so is sharing.
   await call('lock');
+  r = await call('share', { tab: t });
+  check('lock stops sharing', r.result === 'locked', r.result);
   t = (await call('open', { url: `http://127.0.0.1:${ports.spa}/` })).tab;
   r = await call('login', { tab: t });
   check('lock stops sign-ins', r.result === 'locked', r.result);
@@ -452,6 +499,8 @@ try {
   // 10. The password is nowhere it shouldn't be: replies, the log, the gateway's output, or Chrome's own saved passwords.
   const logText = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   const secrets = ENCODED;
+  const sessionHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => s.includes(SESSION)).map(([n]) => n);
+  check('the sign-in cookie never in replies, log or output', sessionHits.length === 0, `found in: ${sessionHits.join(', ') || 'none'}`);
   const hits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut]].filter(([, s]) => secrets.some(x => x && s.includes(x))).map(([n]) => n);
   // Authenticator codes and keys: the codes the sites received, and both keys, appear in no reply, log or output.
   const codeSecrets = [...new Set(posts.filter(p => p.otp && p.path === '/otp').map(p => p.otp))].concat([TOTP_KEY, WRONG_KEY]);

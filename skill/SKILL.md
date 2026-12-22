@@ -26,6 +26,7 @@ vault tick tab=3                               -> ticks a "verify you are human"
 vault goto tab=3 url=... | vault tabs | vault close tab=3 | vault status | vault log [lines=50] | vault lock
 vault download tab=3 ref=42 | url=https://...  -> {"download":1,"name":...,"state":"downloading"}
 vault downloads [clear=1]                      -> each download's state, and the file's path when done
+vault share [tab=3]                            -> hand this tab's site, signed in, to the browser the owner named for it; with no tab, the sites that are allowed
 vault docs                                     -> the owner's documents: name, whose, valid until (names only)
 vault docs add "Passport" /path/a.jpg [/path/b.jpg] [--for <company>] [--until YYYY-MM-DD]   -> file a new document
 ```
@@ -51,6 +52,14 @@ When a job needs a file from a site that wants a sign-in (an export, a statement
 - `vault downloads` shows each one's state. When it says `done`, `file` is the path: move it where the owner wants it (`mv` works), then `vault downloads clear=ID`. Big files take a while: check every minute or two, don't wait in a tight loop.
 - Why: the owner never types a password for this, and the file still reaches their Mac. A downloaded file is the owner's data like any page you read: sending or sharing it anywhere still needs their go-ahead.
 
+## A job that must run in another browser
+
+Some jobs run in a different browser on this Mac, such as a posting script tied to the owner's agent browser. If a site is signed out there:
+
+- Run `vault share` to see which sites the owner allowed, and for which port. If the site is listed: `vault open` it, `vault login` if it asks, check with `see` that it is signed in, then `vault share tab=N`. On `shared`, reload the site in that other browser and check it is signed in, then `vault close tab=N`. Example: a script that posts to LinkedIn from the browser on port 9222 finds a login page → open LinkedIn in Vault, log in, `vault share tab=N`, run the script again. Why: the password never leaves Vault, and only that one site goes across.
+- `not_allowed` → do the job in the Vault tab if you can. If it must be the other browser, tell the owner the site and that they can allow it with `vault share <site> <port>` in their own Terminal. Never run that yourself. Google, banks, government, email and cloud sites are always refused: don't look for a way round it.
+- If the site signs the owner out or asks "was this you?" after a hand-over, stop, don't repeat it, and tell the owner.
+
 ## Documents
 
 The owner keeps scans of their ID documents and company papers in Vault (Aadhaar, PAN card, passport, driving licence, GST certificate and the like). `vault docs` tells you which ones exist, whose they are and when they expire. You never get a file or a number, on purpose: those open only for the owner.
@@ -64,5 +73,5 @@ The owner keeps scans of their ID documents and company papers in Vault (Aadhaar
 - Never type, ask for, store or print a password yourself, and never put one in a file. Why: a page can trick an agent into leaking anything it knows.
 - Never use "Sign in with Google": Google signs the owner out everywhere when another browser uses their Google sign-in.
 - Signing in changes nothing about permission. Sending, posting, paying, approving or messaging anyone still needs the owner's go-ahead, exactly as before.
-- Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`, `docs open`, `docs remove`, `docs add --number`, `docs add --replace`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.
+- Never run the owner commands (`vault add`, `import`, `remove`, `unlock`, `uninstall`, `share <site> <port>`, `docs open`, `docs remove`, `docs add --number`, `docs add --replace`) on your own: they are the owner's, and they ask for the owner's Mac password or Touch ID.
 - Never ask the owner to paste an ID number or a document into the chat.

@@ -12,7 +12,7 @@ const PASS = '<label>Password <input name="password" type="password" autocomplet
 const codeOk = (key, c) => [-30e3, 0, 30e3].some(d => totp({ secret: key }, Date.now() + d).code === c);
 const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>${label} <input name="otp" autocomplete="one-time-code" inputmode="numeric"></label>`);
 
-export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buffer.from('%PDF-1.4 test') }) {
+export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buffer.from('%PDF-1.4 test'), session = 'none' }) {
   const servers = [];
   const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
     [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform' };
@@ -29,8 +29,9 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         const f = new URLSearchParams(body);
         // Every GET with a query is recorded too: a code must never leave in an address.
         if (req.method === 'GET' && req.url.includes('?')) record.push({ host: req.headers.host, path: req.url.split('?')[0], query: decodeURIComponent(req.url.split('?')[1].replace(/\+/g, ' ')) });
-        const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': 'sid=ok; path=/' }); res.end(); };
+        const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': ['sid=ok; path=/', `session=${session}; path=/; HttpOnly; Max-Age=86400`] }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
+        if (req.url === '/start') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'elsewhere=1; path=/; Max-Age=86400' }); return res.end(page('Another site', '<p>Hello.</p>')); }
         if (req.url === '/home') return html(page('Welcome, ' + user, /sid=ok/.test(req.headers.cookie || '') ? '<p>Signed in.</p>' : '<p>Not signed in.</p>'));
         // Downloads: a link to a file, and a page that tries to start one on its own.
         if (req.url === '/files') return html(page('Your files', '<a href="/file/statement.pdf">Download statement</a> <a href="/file/statement.pdf" target="_blank">Download in a new tab</a>'));

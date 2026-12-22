@@ -6,6 +6,7 @@
 //   add <origin> <username> [label]     the secret on stdin, never as an argument
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
 //   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
+//   share <origin> <port> | share <origin> off   a site the vault may hand, signed in, to your browser on that port
 //   docs add <name> <whose> <until>     the number (one line), then the files as JSON from docs-files.mjs, on stdin
 //   docs open|remove <name> <whose>     open: the document as JSON on stdout, for docs-files.mjs (never a terminal)
 //   remove <origin> <username> | list | unlock | status
@@ -16,7 +17,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', '2fa', 'codes', 'share', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
@@ -46,6 +47,8 @@ c.on('end', () => {
   else if (cmd === '2fa') console.log((r.shared ? `Saved here, for your other Macs: when ${clean(origin)} asks ${clean(username)} for a code there, Vault gets it from this Mac.\n`
     : `Saved. When ${clean(origin)} asks ${clean(username)} for a code, Vault types it.\n`)
     + `If the site asks for a code to finish turning it on, type ${r.code.replace(/^(\d{3})(\d+)$/, '$1 $2')} (good for ${r.left} more seconds).`);
+  else if (cmd === 'share' && username === 'off') console.log(r.stopped ? `Vault no longer hands ${clean(origin)} to another browser. What it handed over before stays signed in there: sign out in that browser to end it.` : `${clean(origin)} was not shared.`);
+  else if (cmd === 'share') console.log(`Vault can now hand ${clean(r.allowed)}, signed in, to your browser on port ${r.port}. Anything that can drive that browser is then signed in there as you. Stop it with: vault share ${clean(r.allowed)} off`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
@@ -56,6 +59,7 @@ c.on('end', () => {
 });
 c.on('connect', async () => {
   c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
+    : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
