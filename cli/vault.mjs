@@ -3,7 +3,7 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -30,7 +30,7 @@ For agents (the skill explains each step):
   vault docs                                    the owner's documents, by name only (never a file or a number)
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
-For you (each asks for your Mac password or Touch ID):
+For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
   vault 2fa https://site.example you@example.com [off]     save its authenticator key: Vault types the codes itself
   vault codes serve            keep the authenticator keys on this Mac, for another Mac of yours (over Tailscale)
@@ -81,9 +81,20 @@ function keepUp() {
   } catch {}
 }
 
+// Owner commands put a Touch ID or password prompt on the owner's screen, so they run only where a person is: in a
+// terminal. An agent's usual shell has none, and used to make the Mac ask out of nowhere. A program can fake a terminal,
+// so this only stops accidents: the prompt is still what decides.
+function inTerminal() { try { closeSync(openSync('/dev/tty', 'r+')); return true; } catch { return false; } }
+
 function asOwner(args) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
+  if (!inTerminal()) {
+    console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
+      + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : ''));
+    return 1;
+  }
   const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], { stdio: 'inherit' });
+  if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
   return r.status ?? 1;
 }
 
