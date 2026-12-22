@@ -303,8 +303,14 @@ const COMMANDS = {
           else if (box) r = { result: 'needs_code', origin: r.origin, ref: box, why: 'the page asks for a one-time code, and the password may not have been taken: ' + ASK_OWNER };
           else if ((await t.challengeFrames().catch(() => [])).length && !(await t.tokenPresent().catch(() => false)))
             r = { ...r, result: 'bot_check', why: 'the site wants "verify you are human": run tick, then login again' };
-          else if (r.result === 'signed_in' && await wantsTap(t))
-            r = { result: 'needs_tap', origin: r.origin, account: r.account, why: 'the password was accepted, and the site waits for a tap on the owner\'s phone. Ask the owner to approve it there, keep this tab open, then vault see to check' };
+          else if (r.result === 'signed_in' && await wantsTap(t)) {
+            const { origin, account } = r;
+            r = { result: 'needs_tap', origin, account, why: 'the password was accepted, and the site waits for a tap on the owner\'s phone. Ask the owner to approve it there, keep this tab open, then vault see to check' };
+            if (store.hasCode(origin, account)) {   // with a saved key the tap can often be skipped
+              t.codeStep = { origin, username: account, at: Date.now(), url: await t.url() };
+              r.code_step = 'an authenticator key is saved for this login: if this page offers an authenticator app instead, pick it, then run vault login again within 3 minutes, and no tap is needed';
+            }
+          }
           else if (r.result === 'signed_in' && store.hasCode(r.origin, r.account) && codePageKind(await pageText(t))) {
             // No code box yet, but the page talks about checking it's you: perhaps "how should we send your code?".
             t.codeStep = { origin: r.origin, username: r.account, at: Date.now(), url: await t.url() };

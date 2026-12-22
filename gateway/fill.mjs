@@ -135,10 +135,10 @@ async function settled(tab, pw, mainFrame, origin) {
 }
 
 // Can a person see this box? X keeps a hidden password box (inert, see-through) on the page that asks only for the name.
-const VISIBLE = `function () { if (!this.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+const VISIBLE = `function (faint) { if (!this.checkVisibility({ opacityProperty: !faint, visibilityProperty: true })) return false;
   for (let e = this; e; e = e.parentElement || e.getRootNode().host || null) if (e.inert) return false; return true; }`;
-async function visiblePw(tab, fields, mainFrame, origin) {
-  for (const f of fields) if (isPwBox(f) && f.frameId === mainFrame && (!origin || originOf(f.docUrl) === origin) && await inPage(tab, f, VISIBLE).catch(() => false)) return f;
+async function visiblePw(tab, fields, mainFrame, origin, faint = false) {   // faint: a see-through box counts too
+  for (const f of fields) if (isPwBox(f) && f.frameId === mainFrame && (!origin || originOf(f.docUrl) === origin) && await inPage(tab, f, VISIBLE, faint).catch(() => false)) return f;
   return null;
 }
 
@@ -164,8 +164,13 @@ async function signIn(tab, store, { account, allowHttpLocal = false } = {}, trac
   // Only boxes in the page itself, never in a frame: a page could frame the real sign-in page and steal the cursor.
   let fields = (await findFields(tab)).filter(f => f.frameId === mainFrame);
   let pw = await visiblePw(tab, fields, mainFrame);
-  // Only a hidden one: it may be fading in with the page. If it stays hidden, this page asks for the name first.
-  if (!pw && fields.some(isPwBox)) { pw = await waitFor(tab, f => visiblePw(tab, f, mainFrame), 1500); fields = (await findFields(tab)).filter(f => f.frameId === mainFrame); }
+  // Only a hidden one: it may be fading in with the page. One that stays see-through but can be typed in is how some sites
+  // draw theirs, or a slow fade. One switched off (inert, as X's) is left alone: that page asks for the name first.
+  if (!pw && fields.some(isPwBox)) {
+    pw = await waitFor(tab, f => visiblePw(tab, f, mainFrame), 1500);
+    fields = (await findFields(tab)).filter(f => f.frameId === mainFrame);
+    pw = pw || await visiblePw(tab, fields, mainFrame, undefined, true);
+  }
   const anchor = pw || fields.find(isUserBox);
   if (!anchor) return { result: 'not_found', why: 'no sign-in boxes on this page' };
   const origin = originOf(anchor.docUrl);
@@ -280,7 +285,7 @@ export async function pageText(tab) {
 // After the password, some sites wait for a tap on the owner's phone ("Check your LinkedIn app", Google's "Tap Yes"). Only on
 // an address that is still part of signing in, so a home page with such words is not taken for one.
 const PHONE_TAP = /check your .{0,30}(app|phone|device|tablet)\b|tap (yes|approve|allow)|sent (a|you a) (push )?notification|approve (the|this|your) (sign.?in|log.?in|request)|open the .{0,30} app/i;
-const SIGNING_IN = /challenge|checkpoint|verif|sign.?in|log.?in|auth|2fa|mfa/i;
+const SIGNING_IN = /(^|[/_.-])(challenges?(v\d)?|checkpoint|verify|verification|sign[_-]?in|log[_-]?(in|on)|auth|authenticate|oauth2?|2fa|mfa|two[_-]?(factor|step)|sso)(?=$|[/_.-])/i;   // whole words, so /blog/insights is not one
 export async function wantsTap(tab) { let u; try { u = new URL(await tab.url()); } catch { return false; } return SIGNING_IN.test(u.pathname) && PHONE_TAP.test(await pageText(tab)); }
 // What kind of second-step page this is: 'app' (wants an authenticator code), 'sent' (a code sent by text or email),
 // 'ask' (asks how to check it's you, or about a code, without saying which), or null.

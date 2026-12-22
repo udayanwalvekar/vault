@@ -52,6 +52,8 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           if (req.url === '/front') return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>
             n.onsubmit = e => { e.preventDefault(); const who = n.email.value; box.innerHTML = 'Loading'; const go = () => { if (document.visibilityState !== 'visible' || !document.hasFocus()) return setTimeout(go, 200);
               box.innerHTML = '<form method="post" action="/"><input type="hidden" name="email"><label>Password <input name="password" type="password"></label><button>Sign in</button></form>'; box.querySelector('[name=email]').value = who; }; go(); };</script>`));
+          // Boxes drawn see-through over the page's own art, as a few sites do.
+          if (req.url === '/faint') return html(page('Sign in', '<style>input{opacity:0}</style>' + form('/', EMAIL + PASS)));
           // As LinkedIn does: the password is right, then it waits for a tap on the phone.
           if (req.url === '/tap') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
           if (req.url === '/checkpoint') return html(page('Check your Test app', '<p>We sent a notification to your signed in devices. Open the Test app and tap Yes.</p>'));
@@ -114,6 +116,8 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
           return html(page('Sign in', form('/', EMAIL + PASS)));
         }
+        if (kind === 'choose' && req.url === '/tapfirst') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
+        if (kind === 'choose' && req.url === '/checkpoint') return html(page('Check your phone', '<p>Tap Yes on your phone to sign in.</p><p><a href="/app">Use your authenticator app</a></p>'));
         if (kind === 'choose') {   // asks how to send the code first; no code box until the person picks
           if (passwordOk()) return html(page('How should we check it is you?', '<p><a href="/app">Authenticator app</a></p><p><a href="/sms">Text message</a></p>'));
           if (req.url === '/app') return html(page('Enter the code from your app', CODEFORM('/otp', 'Code')));
