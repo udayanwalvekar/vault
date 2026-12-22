@@ -2,23 +2,25 @@
 # Every check that needs no administrator: build vaultkey, then encryption, release signatures, authenticator codes, codes between
 # two Macs, the Chrome sorter,
 # and the gateway against a fake website. Uses Node from NODE (default: node on PATH; the release pins Node 26).
-# Each runs with its own folder and ports, all at the same time (about two minutes); what each said is printed at the end.
+# Each runs with its own folder and ports, as many at the same time as half this Mac's cores (AT_ONCE); what each said is
+# printed at the end.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NODE=${NODE:-node}
 swiftc -O gateway/vaultkey.swift -o gateway/vaultkey
 T=$(mktemp -d /tmp/vt.XXXXXX)   # short: a Mac's socket paths stop at 103 characters
 names=(); pids=()
-run() { local n=$1; shift; names+=("$n"); ( "$@" ) > "$T/$n.log" 2>&1 & pids+=($!); }
+AT_ONCE=${AT_ONCE:-$(( $(sysctl -n hw.ncpu) / 2 ))}   # more than this and a busy Mac makes the timed checks unsure
+run() { while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do sleep 0.3; done; local n=$1; shift; names+=("$n"); ( "$@" ) > "$T/$n.log" 2>&1 & pids+=($!); }
+for p in 1 2 3 4 5; do run "gateway-$p" env PART=$p TEST_DIR="$T/g$p" "$NODE" test/run.mjs "$@"; done
+run hostile env TEST_DIR="$T/h" "$NODE" test/hostile.mjs
+for p in 1 2 3 4; do run "chrome-$p" env PART=$p TEST_DIR="$T/a$p" "$NODE" test/chrome.mjs; done
+run outside env TEST_DIR="$T/o" "$NODE" test/outside.mjs
 run vaultkey env TEST_DIR="$T/k" "$NODE" test/vaultkey.mjs
 run release env TEST_DIR="$T/r" "$NODE" test/release.mjs
 run totp "$NODE" test/totp.mjs
 run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
-run outside env TEST_DIR="$T/o" "$NODE" test/outside.mjs
-run hostile env TEST_DIR="$T/h" "$NODE" test/hostile.mjs
-for p in 1 2 3 4; do run "chrome-$p" env PART=$p TEST_DIR="$T/a$p" "$NODE" test/chrome.mjs; done
-for p in 1 2 3 4 5; do run "gateway-$p" env PART=$p TEST_DIR="$T/g$p" "$NODE" test/run.mjs "$@"; done
 fail=0
 for i in "${!pids[@]}"; do
   if wait "${pids[$i]}"; then ok=passed; else ok=FAILED; fail=1; fi
