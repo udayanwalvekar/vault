@@ -36,6 +36,8 @@ say "Vault: your agents sign in to websites with your saved passwords and"
 say "authenticator codes, without ever seeing them."
 echo
 if [ -f "/Library/AgentVault${INST:+-$INST}/config" ]; then
+  # An agent running this again must not make the Mac ask out of nowhere (an agent's own shell has no terminal).
+  [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || stop "Vault is already installed here, and updates itself. Updating or repairing it now asks for the owner's Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed."
   say "Vault is already installed here: this updates it, or repairs it if it is the newest."
 else
   say "As administrator (your Mac password or Touch ID, once), this will:"
@@ -47,6 +49,9 @@ else
   say ""
   say "  macOS may then ask to let your terminal app \"administer your computer\": that is for making the hidden"
   say "  account, so allow it. A \"Verifying Google Chrome\" window may also show for a moment, for Vault's own copy."
+  say ""
+  say "  Then one question: bring in your Chrome passwords? If you say yes, macOS asks for your Mac password once more."
+  say "  After that your agents sign in, and Vault updates itself, without asking you."
 fi
 echo
 

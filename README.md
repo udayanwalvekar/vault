@@ -6,7 +6,13 @@ Your AI agents sign in to websites and download files there with your saved pass
 curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
 ```
 
-Needs a Mac with Apple silicon on macOS 26 or newer, and Google Chrome. It asks for your Mac password (or Touch ID) once.
+Needs a Mac with Apple silicon on macOS 26 or newer, and Google Chrome.
+
+What your Mac will ask you:
+
+- **To install:** your Mac password or Touch ID, once. macOS may also ask to let your terminal app "administer your computer". Allow it: that's for making Vault's hidden account.
+- **To bring in your Chrome passwords, if you say yes:** your Mac password once more, then Allow. (Doing this later with `vault import` asks twice: for Vault, then for Chrome.)
+- **After that, nothing.** Your agents sign in and Vault updates itself without asking you. Only your own commands (the table below) ask, and only when you run them in your Terminal.
 
 <img src="docs/welcome.png" width="760" alt="Vault's first run in Terminal: installed, updates itself, and one question about bringing in your Chrome passwords">
 
@@ -45,7 +51,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault updates off` | Stops the self-updates. `vault updates on` starts them again. |
 | `vault uninstall` | Removes Vault and every password in it. |
 
-The commands above are yours, and each asks for your Mac password or Touch ID, except the `vault docs` list and adding a new document. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
+The commands above are yours. Each asks for your Mac password or Touch ID, and needs a terminal, which an agent's usual shell doesn't have, so an agent doesn't make your Mac ask by accident. A few ask for nothing, and agents can run them too: `vault docs`, adding a new document, `vault downloads`, `vault lock` and `vault import --list`. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
 
 ## Why I built it
 

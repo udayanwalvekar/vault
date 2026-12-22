@@ -60,6 +60,8 @@ function groupRows(groups) {
 
 // `vault import`: show the groups, ask once, then the root helper brings the everyday ones in.
 export async function importFlow({ list = false, all = process.argv.includes('--all'), yes = process.argv.includes('--yes'), app, run, ask = null }) {
+  // Straight after an install the approval for Vault still holds, so only Chrome's own prompt is left. Alone, it's both.
+  const asks = ask ? 'macOS asks once: your Mac password, then Allow' : 'macOS asks twice: for Vault, then Chrome';
   let groups; try { groups = summary(); } catch (e) { console.error('Could not read Chrome\'s saved passwords: ' + e.message); return 1; }
   if (!Object.keys(groups).length) { line([['  No saved passwords found in Google Chrome on this Mac.', '']]); return 0; }
   if (list) {
@@ -77,8 +79,8 @@ export async function importFlow({ list = false, all = process.argv.includes('--
     if (!go) {
       let q = ask; const own = !q && watching();
       if (!q && own) q = new Ask();
-      if (!q) { line([['  Run vault import --all in Terminal to choose, or vault import --all --yes to go ahead.', '']]); return 0; }
-      try { go = (await q.choose('Bring in everything?', [['Yes, bring in everything', 'macOS asks once: your Mac password, then Allow'], ['Not now', 'vault import --all any time']])) === 0; }
+      if (!q) { line([['  Run vault import --all in Terminal to choose, or vault import --all --yes there to go ahead.', '']]); return 0; }
+      try { go = (await q.choose('Bring in everything?', [['Yes, bring in everything', asks], ['Not now', 'vault import --all any time']])) === 0; }
       finally { if (own) q.close(); }
     }
     if (!go) return 0;
@@ -94,13 +96,13 @@ export async function importFlow({ list = false, all = process.argv.includes('--
     if (!q && own) q = new Ask();
     if (!q) {
       for (const r of rows) line(r);
-      line([['  Run vault import in Terminal to choose, or vault import --yes to bring them in now.', '']]);
+      line([['  Run vault import in Terminal to choose, or vault import --yes there to bring them in now.', '']]);
       return 0;
     }
     try {
       q.say(rows);
       const pick = await q.choose(`Bring in ${plural(everyday.logins, 'login')} from ${plural(everyday.sites, 'everyday site')}?`, [
-        ['Yes, bring them in', 'macOS asks once: your Mac password, then Allow'],
+        ['Yes, bring them in', asks],
         ['Not now', 'vault import any time']]);
       go = pick === 0;
     } finally { if (own) q.close(); }

@@ -21,6 +21,7 @@ run release env TEST_DIR="$T/r" "$NODE" test/release.mjs
 run totp "$NODE" test/totp.mjs
 run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
+run owner "$NODE" test/owner.mjs
 fail=0
 for i in "${!pids[@]}"; do
   if wait "${pids[$i]}"; then ok=passed; else ok=FAILED; fail=1; fi

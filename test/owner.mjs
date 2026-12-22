@@ -1,0 +1,53 @@
+// Owner commands never put a Touch ID or password prompt on the owner's screen when no person is at a terminal.
+// Every run here is walled off from sudo (macOS sandbox), so even a broken version can't make this Mac ask.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), CLI = join(ROOT, 'cli/vault.mjs');
+const T = mkdtempSync(join(tmpdir(), 'vault-owner-')), HOME = join(T, 'home'), APP = join(T, 'app');
+mkdirSync(HOME); mkdirSync(APP); writeFileSync(join(APP, 'VERSION'), '0.0.1\n'); writeFileSync(join(T, 'scan.pdf'), '%PDF-1.4\n');
+// A made-up Chrome password list, so `vault import --yes` gets as far as asking.
+const chrome = join(HOME, 'Library/Application Support/Google/Chrome/Default'); mkdirSync(chrome, { recursive: true });
+const db = new DatabaseSync(join(chrome, 'Login Data'));
+db.exec("CREATE TABLE logins (origin_url TEXT, action_url TEXT, username_value TEXT, password_value BLOB, signon_realm TEXT, blacklisted_by_user INTEGER, scheme INTEGER, date_created INTEGER, date_last_used INTEGER, date_password_modified INTEGER, times_used INTEGER, federation_url TEXT)");
+db.prepare('INSERT INTO logins VALUES (?,?,?,?,?,0,0,1,1,1,1,?)').run('https://site.example/login', 'https://site.example/login', 'you@example.com', Buffer.from('v10xxxx'), 'https://site.example/', '');
+db.close();
+const NO_SUDO = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/sudo"))';
+let bad = 0;
+const check = (name, ok, more = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${more ? '  [' + more + ']' : ''}`); if (!ok) bad++; };
+
+// detached: a session of its own, with no terminal, like an agent's shell. person: the same command inside a real one.
+function run(args, person, cmd = [process.execPath, CLI, ...args]) {
+  const [bin, ...rest] = person ? ['/usr/bin/script', '-q', '/dev/null', ...cmd] : cmd;
+  return new Promise(done => {
+    const c = spawn('/usr/bin/sandbox-exec', ['-p', NO_SUDO, bin, ...rest], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, VAULT_APP: APP, VAULT_SOCK: join(T, 'none.sock') } });
+    let out = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => out += d);
+    const slow = setTimeout(() => c.kill('SIGKILL'), 20000);
+    c.on('close', code => { clearTimeout(slow); done({ code, out: out.trim() }); });
+  });
+}
+
+const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
+const OWNERS = [['list'], ['add', SITE, ME], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
+  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
+const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out);
+try {
+  const alone = await Promise.all(OWNERS.map(a => run(a)));
+  const through = OWNERS.filter((_, i) => !refused(alone[i])).map(a => a.join(' '));
+  check(`no terminal: all ${OWNERS.length} owner commands refuse before macOS can ask`, through.length === 0, through.join(', '));
+  check('no terminal: vault list says what to run instead', /run vault login/.test(alone[0].out));
+  // sudo is walled off here, so getting as far as sudo shows as "could not run sudo (EPERM)".
+  const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((_, i) => !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));
+  check(`a person in a terminal: all ${OWNERS.length} go on to sudo`, stuck.length === 0, stuck.join(', '));
+  if (existsSync('/Library/AgentVault/config')) {
+    const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
+    check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
+  } else console.log('SKIP  the installer, run again: Vault is not installed on this Mac');
+  const help = await run(['help']), agent = await run(['status']);
+  check('no terminal: help and agent commands still run', help.code === 0 && /not running/.test(agent.out) && !refused(agent), agent.out.slice(0, 50));
+} finally { rmSync(T, { recursive: true, force: true }); }
+process.exit(bad ? 1 : 0);
