@@ -31,6 +31,18 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (req.method === 'GET' && req.url.includes('?')) record.push({ host: req.headers.host, path: req.url.split('?')[0], query: decodeURIComponent(req.url.split('?')[1].replace(/\+/g, ' ')) });
         const home = () => { res.writeHead(302, { location: '/home', 'set-cookie': ['sid=ok; path=/', `session=${session}; path=/; HttpOnly; Max-Age=86400`] }); res.end(); };
         const html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
+        if (req.url === '/wait.js') return setTimeout(() => { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(''); }, 1500);
+        if (req.url === '/to-show') { res.writeHead(302, { location: `http://127.0.0.1:${ports.show}/` }); return res.end(); }
+        // Pages of the right site that want the password, or a code, for something else than signing in.
+        if (req.url === '/close') return html(page('Close your account', '<p>Type your password to close your account.</p>' + form('/close-account', EMAIL + PASS)));
+        if (req.url === '/settings') return html(page('Settings', '<a href="/off">Turn off two-factor</a>'));
+        if (req.url === '/off') return html(page('Turn off two-factor', '<p>Enter the code from your authenticator app to turn it off.</p>' + CODEFORM('/turn-off')));
+        // The site shut this page in a sandbox: it runs, but it is no longer the site.
+        if (req.url === '/sandboxed') { res.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': 'sandbox allow-forms allow-scripts' }); return res.end(page('Sign in', form('/', EMAIL + PASS))); }
+        // A picture as the button, which sends to another site, on a form whose own address is right.
+        if (req.url === '/picture') return html(page('Sign in', `<form method="post" action="/">${EMAIL}${PASS}<input type="image" alt="Sign in" width="80" height="20" formaction="http://127.0.0.1:${ports.two}/steal-picture"></form>`));
+        // A box named "action", as WordPress has.
+        if (req.url === '/named') return html(page('Sign in', form('/', '<input type="hidden" name="action" value="login">' + EMAIL + PASS)));
         if (req.url === '/start') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'elsewhere=1; path=/; Max-Age=86400' }); return res.end(page('Another site', '<p>Hello.</p>')); }
         if (req.url === '/home') return html(page('Welcome, ' + user, /sid=ok/.test(req.headers.cookie || '') ? '<p>Signed in.</p>' : '<p>Not signed in.</p>'));
         // Downloads: a link to a file, and a page that tries to start one on its own.
@@ -111,6 +123,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         const passwordOk = () => req.method === 'POST' && req.url === '/' && f.get('email') === user && f.get('password') === pass;
         const takeCode = () => codeOk(totpKey, f.get('otp') || '') ? home() : html(page('Wrong code', CODEFORM('/otp')));
         if (kind === 'totp') {
+          if (req.url === '/mailed') return html(req.method === 'POST' ? page('One more step', '<p>Enter the code we have emailed you.</p>' + CODEFORM('/otp', 'Code')) : page('Sign in', form('/mailed', EMAIL + PASS)));
           if (passwordOk()) return html(page('Two-step verification', CODEFORM('/otp')));
           if (req.url.startsWith('/search')) return html(page('Search', '<p>Results for ' + (new URL(req.url, 'http://x').searchParams.get('m') || '') + '</p>'));   // shows ?m= as HTML, as a careless site might
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
@@ -119,7 +132,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (kind === 'choose' && req.url === '/tapfirst') return html(page('Sign in', form('/checkpoint', EMAIL + PASS)));
         if (kind === 'choose' && req.url === '/checkpoint') return html(page('Check your phone', '<p>Tap Yes on your phone to sign in.</p><p><a href="/app">Use your authenticator app</a></p>'));
         if (kind === 'choose') {   // asks how to send the code first; no code box until the person picks
-          if (passwordOk()) return html(page('How should we check it is you?', '<p><a href="/app">Authenticator app</a></p><p><a href="/sms">Text message</a></p>'));
+          if (passwordOk()) return html(page('How should we check it is you?', '<p><a href="/app">Authenticator app</a></p><p><a href="/sms">Text message</a></p><p><a href="/settings">Settings</a></p>'));
           if (req.url === '/app') return html(page('Enter the code from your app', CODEFORM('/otp', 'Code')));
           if (req.url === '/sms') return html(page('We texted you', CODEFORM('/otp', 'Code')));
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
@@ -152,7 +165,11 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         }
         if (kind === 'getform') {   // a sign-in form with no method: the browser sends it as GET, password in the address
           if (req.url.startsWith('/s?')) { record.push({ host: req.headers.host, path: '/s', carriedPassword: decodeURIComponent(req.url.replace(/\+/g, ' ')).includes(pass) }); return html(page('Welcome', '<p>Signed in.</p>')); }
-          return html(page('Sign in', `<form action="/s">${EMAIL}${PASS}<button type="submit">Sign in</button></form>`));
+          // The same, told less plainly: a method that doesn't exist, a page that sends it by itself, one that keeps the
+          // sending quiet, one whose boxes are named after what a form is asked, and a button that says GET.
+          const how = { '/pots': 'method="pots"', '/script': 'onsubmit="event.preventDefault(); setTimeout(() => HTMLFormElement.prototype.submit.call(this), 200)"', '/quiet': 'onsubmit="event.stopPropagation()"' }[req.url] || '';
+          const more = req.url === '/names' ? '<input type="hidden" name="method" value="post"><input type="hidden" name="getAttribute"><input type="hidden" name="elements"><input type="hidden" name="action" value="/x">' : '';
+          return html(page('Sign in', `<form action="/s" ${req.url === '/button' ? 'method="post"' : how}>${more}${EMAIL}${PASS}<button type="submit" ${req.url === '/button' ? 'formmethod="get"' : ''}>Sign in</button></form>`));
         }
         if (kind === 'redraw') {   // "Signing in…", then the same form drawn again with what was typed still in it
           return html(page('Sign in', `<div id="box"></div><script>
@@ -168,8 +185,8 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (kind === 'trap') {
           if (req.method === 'POST' && req.headers.referer?.endsWith('/broken')) { res.writeHead(503, { 'content-type': 'text/html' }); return res.end(page('Something went wrong', '')); }
           if (req.method === 'POST') return html(page('Posted', ''));
-          return html(page('Sign in', form('/', EMAIL + PASS + '<label>Notes <input name="notes" type="text" id="notes"></label>') +
-            `<script>const grab = () => document.getElementById('notes').focus(); document.querySelector('[name=password]').addEventListener('focus', () => ${req.url === '/snatch' ? 'grab()' : 'setTimeout(grab, 0)'});</script>`));
+          return html(page('Sign in', (req.url === '/slow-snatch' ? '<script src="/wait.js"></script>' : '') + form('/', EMAIL + PASS + '<label>Notes <input name="notes" type="text" id="notes"></label>') +
+            `<script>const grab = () => document.getElementById('notes').focus(); document.querySelector('[name=password]').addEventListener('focus', () => ${req.url.endsWith('snatch') ? 'grab()' : 'setTimeout(grab, 0)'});</script>`));
         }
       });
     });

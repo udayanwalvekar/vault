@@ -68,9 +68,9 @@ function capped(origin, isOutside = false) {
   while (fills.length && fills[0].at < hourAgo) fills.shift();
   if (fills.length >= CAPS.perHour) return 'at most ' + CAPS.perHour + ' sign-ins an hour';
   if (isOutside && fills.filter(f => f.outside).length >= CAPS.outsidePerHour) return 'at most ' + CAPS.outsidePerHour + ' sign-ins an hour outside the vault\'s own browser';
-  if (fills.filter(f => f.origin === origin && f.failed).length >= CAPS.perSitePerHour) return 'at most ' + CAPS.perSitePerHour + ' failed tries per site an hour, so the account does not lock';
-  return null;
+  return tooManyFailed(origin);
 }
+const tooManyFailed = origin => fills.filter(f => f.origin === origin && f.failed && f.at > Date.now() - 3600e3).length >= CAPS.perSitePerHour ? 'at most ' + CAPS.perSitePerHour + ' failed tries per site an hour, so the account does not lock' : null;
 
 // The code step. With a saved authenticator key the vault types the code itself, on a page that asks for one; otherwise
 // (or on a page saying a code was sent by text or email) the agent is told where the code goes and what to do.
@@ -441,9 +441,12 @@ async function loginInChrome(u, account, caller) {
     const cap = capped(u.origin, true); if (cap) return { result: 'capped', why: cap };
     const attempt = { at: Date.now(), origin: u.origin, outside: 'chrome' }; fills.push(attempt); saveFills();
     const step = chromeStep; chromeStep = null;   // one use only, as at home
-    const resume = step && step.origin === u.origin && Date.now() - step.at < CODE_STEP_MS && (!account || account === step.account) ? step : null;
-    const r = counted(attempt, await chromeLogin(chrome, store, { url: u.href, account, resume, check: checkFor('chrome', caller), allowHttpLocal: ALLOW_HTTP_LOCAL }));
-    if (r.result === 'needs_code' && r.authenticator) chromeStep = { tab: r.tab, made: r.made, origin: r.origin, account: r.account, at: Date.now() };
+    const resume = step && step.origin === u.origin && Date.now() - step.at < CODE_STEP_MS && (!account || store.find(step.origin, account).some(e => e.username === step.account)) ? step : null;
+    // The page asked for may lead to another site, whose own tries count then.
+    const check = async (entry, secret) => { if (attempt.origin !== entry.origin) { attempt.origin = entry.origin; saveFills(); } return tooManyFailed(entry.origin) || checkFor('chrome', caller)(entry, secret); };
+    const r = counted(attempt, await chromeLogin(chrome, store, { url: u.href, account, resume, check, allowHttpLocal: ALLOW_HTTP_LOCAL }));
+    if (r.result === 'vault_only' && r.why === tooManyFailed(r.origin)) r.result = 'capped';
+    if (r.result === 'needs_code' && r.authenticator) chromeStep = { tab: r.tab, origin: r.origin, account: r.account, at: Date.now() };
     return plain('chrome', u.origin, r);
   } catch (e) { return halfway('chrome', e); } finally { chromeBusy = false; }
 }

@@ -1,5 +1,5 @@
-// The add-on's own part: keeps the line to the vault open, and carries out its few requests. A request can find or open
-// a sign-in page, type into its boxes, send it and close a tab the add-on opened. Nothing here can read a page, run code
+// The add-on's own part: keeps the line to the vault open, and carries out its few requests. A request can open a sign-in
+// page in a new tab, type into its boxes, send it and close that tab. Nothing here can read a page, run code
 // the vault sends, or touch a tab in any other way, so whoever got hold of the line could do no more than that either.
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from './link.mjs';
 
@@ -9,9 +9,9 @@ let ws = null, starting = null;
 
 // The tabs the add-on opened, and the one a sign-in is under way in. Chrome may stop this worker at any moment and start it
 // again later, so both are also kept where that doesn't lose them, and a sign-in cut off that way is cleaned up first.
-const mine = new Set(); let working = null;
-const keep = () => chrome.storage.session.set({ mine: [...mine], working });
-const back = (async () => { const was = await chrome.storage.session.get(['mine', 'working']); for (const t of was.mine || []) mine.add(t); if (was.working != null) await REQUESTS.done({ tab: was.working, close: true }); })().catch(() => {});
+const mine = new Set(); let working = null, left = null;   // left: the page a sign-in was left on, with a step to do
+const keep = () => chrome.storage.session.set({ mine: [...mine], working, left });
+const back = (async () => { const was = await chrome.storage.session.get(['mine', 'working', 'left']); left = was.left ?? null; for (const t of was.mine || []) mine.add(t); if (was.working != null) await REQUESTS.done({ tab: was.working, close: true }); })().catch(() => {});
 // The owner went to look at one: it is theirs from then on, and the add-on never closes it.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => { await back; if (mine.delete(tabId)) await keep(); });
 const inPage = async (tabId, fn, ...args) => {
@@ -20,25 +20,28 @@ const inPage = async (tabId, fn, ...args) => {
   return r.result;
 };
 const loaded = async tabId => { for (let i = 0; i < 80; i++) { await sleep(250); if ((await chrome.tabs.get(tabId)).status === 'complete') return; } };
-const hasBoxes = async tabId => { try { const l = await inPage(tabId, 'look'); return l.pw || l.user ? l : null; } catch { return null; } };
+const hasBoxes = async tabId => { try { const l = await inPage(tabId, 'look'); return l.pw || l.user; } catch { return false; } };
 
 const REQUESTS = {
-  // A tab already waiting at this site's sign-in with nothing typed in it, most recently used first; otherwise a new one,
-  // behind the one in front.
-  async find({ url }) {
-    const { origin } = new URL(url); if (!(await chrome.windows.getAll({ windowTypes: ['normal'] })).length) return { none: true };
-    const there = (await chrome.tabs.query({ status: 'complete' })).filter(t => { try { return new URL(t.url).origin === origin; } catch { return false; } }).sort((a, b) => b.lastAccessed - a.lastAccessed);
-    for (const t of there.slice(0, 5)) { const l = await hasBoxes(t.id); if (l?.pw && !l.inUse) return { tab: t.id, made: false }; }
+  // Always a new tab, behind the one in front. A page of the site that is already open may want the password for something
+  // else ("type it to close your account").
+  async open({ url }) {
+    if (!(await chrome.windows.getAll({ windowTypes: ['normal'] })).length) return { none: true };
     const t = await chrome.tabs.create({ url, active: false }); mine.add(t.id); working = t.id; await keep(); await loaded(t.id);
     for (let i = 0; i < 16 && !(await hasBoxes(t.id)); i++) await sleep(500);
-    return { tab: t.id, made: true };
+    return { tab: t.id };
   },
   look: ({ tab }) => inPage(tab, 'look'),
-  type: ({ tab, what, value, origin }) => inPage(tab, 'type', what, value, origin),
+  type: ({ tab, what, value, origin, until }) => inPage(tab, 'type', what, value, origin, until),
   send: ({ tab, what }) => inPage(tab, 'send', what),
   state: ({ tab }) => inPage(tab, 'state'),
+  // Is the tab still on the page the sign-in was left on, or at most one click further?
+  async still({ tab }) { try { return left?.tab === tab && !!left.page && (await inPage(tab, 'place')).includes(left.page); } catch { return false; } },
   // Nothing the vault typed stays behind.
-  async done({ tab, close }) { await inPage(tab, 'empty').catch(() => {}); if (close && mine.delete(tab)) await chrome.tabs.remove(tab).catch(() => {}); working = null; await keep(); return true; },
+  async done({ tab, close }) {
+    await inPage(tab, 'empty').catch(() => {}); left = close ? null : { tab, page: (await inPage(tab, 'place').catch(() => []))[0] };
+    if (close && mine.delete(tab)) await chrome.tabs.remove(tab).catch(() => {}); working = null; await keep(); return true;
+  },
 };
 
 async function connect() {

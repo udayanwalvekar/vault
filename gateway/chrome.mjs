@@ -15,7 +15,7 @@ import { accept, frame, reader } from './ws.mjs';
 export const ADDON_ID = 'fgmbpjabgmjmabcfakenmoklimolbgeh';   // from the "key" in addon/manifest.json
 const ADDON_VERSION = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../addon/manifest.json'), 'utf8')).version;
 const SECRET = ['chrome line', 'secret'];   // a sealed name no saved site can have
-const PAIR_MS = 10 * 60e3, PAIR_TRIES = 5, STRANGERS = 5, LIMITS = { max: 32 << 10, flood: 1 << 20 }, SETTLE_MS = 10e3;
+const PAIR_MS = 10 * 60e3, PAIR_TRIES = 5, STRANGERS = 32, TYPE_MS = 1500, QUIET_MS = 70e3, LIMITS = { max: 32 << 10, flood: 1 << 20 }, SETTLE_MS = 10e3;
 const same = (a, b) => { const x = Buffer.from(String(a ?? '')), y = Buffer.from(String(b ?? '')); return x.length === y.length && timingSafeEqual(x, y); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -26,7 +26,7 @@ export class ChromeLine {
   }
   get paired() { try { return !!JSON.parse(readFileSync(this.file, 'utf8')).paired; } catch { return false; } }
   get up() { return !!this.live; }
-  start() { if (this.paired) this.listen().catch(() => {}); }
+  start() { if (this.paired) this.listen().catch(() => setTimeout(() => this.start(), 5000).unref()); }   // another program may hold the port for now
 
   // Owner only. The code goes from the owner's terminal into the add-on's page: once, for 10 minutes, five tries.
   async pair() {
@@ -35,7 +35,7 @@ export class ChromeLine {
     return { pairing: this.pending.code };
   }
   async stop() {
-    const was = this.paired; this.pending = null; rmSync(this.file, { force: true });
+    const was = this.paired; this.pending = this.key = null; rmSync(this.file, { force: true });
     try { await this.store.unsealDel(...SECRET); } catch {}
     this.live?.end(); for (const s of this.strangers) s.end(); this.server?.close(); this.server = null; return { stopped: was ? 1 : 0 };
   }
@@ -43,28 +43,32 @@ export class ChromeLine {
   close() { this.cut(); this.server?.close(); }
 
   listen() {
-    if (this.server) return Promise.resolve();
+    if (this.server) return Promise.resolve(); if (this.opening) return this.opening;
     const srv = http.createServer((q, a) => { a.statusCode = 404; a.end(); });
     srv.on('upgrade', (q, sock) => this.arrive(q, sock)); srv.headersTimeout = 5000;
-    return new Promise((y, n) => { srv.once('error', n); srv.listen(this.port, '127.0.0.1', () => { srv.off('error', n); srv.on('error', () => {}); this.server = srv; y(); }); });
+    return this.opening = new Promise((y, n) => { srv.once('error', n); srv.listen(this.port, '127.0.0.1', () => { srv.off('error', n); srv.on('error', () => {}); this.server = srv; y(); }); }).finally(() => { this.opening = null; });
   }
 
   arrive(q, sock) {
     sock.on('error', () => {});
     const key = q.headers['sec-websocket-key'];
-    if (q.headers.origin !== `chrome-extension://${ADDON_ID}` || !key || this.strangers.size >= STRANGERS) return sock.destroy();
+    if (q.headers.origin !== `chrome-extension://${ADDON_ID}` || !key) return sock.destroy();
+    if (this.strangers.size >= STRANGERS) [...this.strangers][0].end();   // the oldest makes room, so nobody can hold every place
     sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept(key) + '\r\n\r\n');
     let queue = Promise.resolve(), out = Promise.resolve();
-    const c = { line: null, step: null, say: text => { if (!sock.destroyed) sock.write(frame(text)); }, end: () => sock.destroy() };
+    const c = { line: null, step: null, over: false, say: text => { if (!sock.destroyed) sock.write(frame(text)); }, end: () => { c.over = true; sock.destroy(); }, last: text => { c.over = true; c.say(text); sock.end(); } };
     c.tell = obj => out = out.then(async () => c.say(await seal(c.line, obj))).catch(() => c.end());   // in order: messages are counted
     this.strangers.add(c); const late = setTimeout(() => { if (this.live !== c) c.end(); }, SETTLE_MS);
-    sock.on('close', () => { clearTimeout(late); this.strangers.delete(c); if (this.live === c) { this.live = null; for (const [, w] of this.waiting) w.no(new Error('Chrome went away')); this.waiting.clear(); } });
+    sock.on('end', c.end); sock.setTimeout(QUIET_MS, c.end);   // the add-on is heard every 20 s
+    sock.on('close', () => { c.over = true; clearTimeout(late); this.strangers.delete(c); if (this.live === c) { this.live = null; for (const [, w] of this.waiting) w.no(new Error('Chrome went away')); this.waiting.clear(); } });
     sock.on('data', reader({ ...LIMITS, masked: true, end: c.end, hear: text => { queue = queue.then(() => this.hear(c, text)).catch(c.end); } }));
   }
 
   async hear(c, text) {
+    if (c.over) return;
     if (c.line) {
       const m = await open(c.line, text);   // throws unless the add-on sealed it, in order
+      if (c.over) return;
       if (this.live !== c) {   // its first sealed words prove it is the paired add-on; an older line gives way
         this.live?.end(); this.live = c; this.strangers.delete(c);
       }
@@ -74,28 +78,30 @@ export class ChromeLine {
     const m = JSON.parse(text);
     if (typeof m.hello === 'string' && m.hello.length >= 20 && m.hello.length < 100) {
       if (!this.paired) return c.end();
-      const mine = random(18); c.line = await lineKeys(await this.store.unseal(...SECRET), m.hello, mine, 'vault');
+      this.key ??= this.store.unseal(...SECRET); this.key.catch(() => { this.key = null; });   // opened once: any program can say hello, often
+      const mine = random(18); c.line = await lineKeys(await this.key, m.hello, mine, 'vault');
       c.say(JSON.stringify({ hello: mine })); c.tell({ id: ++this.id, op: 'hi', version: ADDON_VERSION }); return;
     }
     const p = this.pending;
     if (m.pair && !c.step) {
-      if (!p || p.until < Date.now() || p.tries >= PAIR_TRIES) { c.say('{"closed":true}'); return; }
+      if (!p || p.until < Date.now() || p.tries >= PAIR_TRIES) return c.last('{"closed":true}');
       p.tries++; const side = await newSide(); c.step = { p, k: await pairKeys(side, m.pair, p.code, m.pair, side.pub) };
       c.say(JSON.stringify({ pub: side.pub, proof: c.step.k.vaultProof })); return;
     }
     if (c.step && m.proof) {
       const { p: asked, k } = c.step; c.step = {};
-      if (!k || this.pending !== asked || !same(m.proof, k.addonProof)) { this.log({ caller: 'chrome add-on', cmd: 'pair', result: 'refused: wrong code' }); c.say('{"wrong":true}'); return; }
-      this.pending = null; await this.store.seal(...SECRET, k.secret);
+      if (!k || this.pending !== asked || !same(m.proof, k.addonProof)) { this.log({ caller: 'chrome add-on', cmd: 'pair', result: 'refused: wrong code' }); return c.last('{"wrong":true}'); }
+      this.pending = null; await this.store.seal(...SECRET, k.secret); this.key = Promise.resolve(k.secret);
       writeFileSync(this.file + '.new', JSON.stringify({ paired: new Date().toISOString() }), { mode: 0o600 }); renameSync(this.file + '.new', this.file);
-      this.live?.end(); this.log({ caller: 'chrome add-on', cmd: 'pair', result: 'paired' }); c.say('{"paired":true}'); return;
+      this.live?.end(); this.log({ caller: 'chrome add-on', cmd: 'pair', result: 'paired' }); return c.last('{"paired":true}');
     }
     c.end();
   }
 
-  ask(op, args = {}, ms = 15000) {
+  // on: the line it began on. One that was cut (the owner's stop) and came back is another one, and nothing goes on there.
+  ask(op, args = {}, on = this.live, ms = 15000) {
     return new Promise((yes, no) => {
-      if (!this.live) return no(new Error('Chrome went away'));
+      if (!this.live || this.live !== on) return no(new Error('Chrome went away'));
       const id = ++this.id, t = setTimeout(() => { this.waiting.delete(id); no(new Error('Chrome did not answer in time')); }, ms);
       this.waiting.set(id, { yes: v => { clearTimeout(t); yes(v); }, no: e => { clearTimeout(t); no(e); } });
       this.live.tell({ id, op, args });
@@ -107,16 +113,22 @@ export class ChromeLine {
 // password went in moments ago and the site wanted to check it is them; then only the code is typed.
 const LEFT = 'in the tab that is open in the owner\'s Chrome', AGAIN = 'run the same vault login within 3 minutes, and the vault types the code';
 export async function chromeLogin(line, store, { url, account, resume, check, allowHttpLocal }) {
-  const { tab, made, none } = resume || await line.ask('find', { url }, 40000);
+  const on = line.live;
+  // The code goes in only on the page the sign-in was left on, or one click from it: further on, a code may be for something
+  // else ("type it to turn off two-factor"). Otherwise it starts over.
+  if (resume && !(await line.ask('still', { tab: resume.tab }, on))) { await line.ask('done', { tab: resume.tab, close: true }, on); resume = null; }
+  const { tab, none } = resume || await line.ask('open', { url }, on, 40000);
   if (none) return { result: 'no_browser', why: 'the owner\'s Chrome has no window open: ask them to open one' };
-  const act = (op, args = {}) => line.ask(op, { tab, ...args });
+  const ask = (op, args = {}) => line.ask(op, { tab, ...args }, on);
+  // Typing has a deadline, which the page checks: a busy one is asked again, and is never left to type after a stop.
+  const act = async (op, args) => { if (op !== 'type') return ask(op, args); for (let i = 0; i < 8; i++) { const r = await ask(op, { ...args, until: Date.now() + TYPE_MS }); if (r !== 'late') return r; } return false; };
   let r = null;
   try {
     const entry = resume && store.find(resume.origin, resume.account)[0];
     r = resume ? entry ? await after(act, store, entry, resume.origin) : { result: 'no_login', origin: resume.origin } : await steps(act, store, { account, check, allowHttpLocal });
-    return { ...r, tab, made };
+    return { ...r, tab };
   } finally {   // whatever happened, nothing the vault typed stays; its own tab goes too, unless a step in it is left
-    await act('done', { close: made && !['needs_code', 'needs_tap', 'bot_check'].includes(r?.result) }).catch(() => {});
+    await act('done', { close: !['needs_code', 'needs_tap', 'bot_check'].includes(r?.result) }).catch(() => {});
   }
 }
 // A step can miss while the tab goes from one page to the next; Chrome going away (or the owner's stop) ends it.
@@ -138,7 +150,7 @@ async function steps(act, store, { account, check, allowHttpLocal }) {
   if (at.user && !(await act('type', { what: 'user', value: entry.username, origin }))) return { result: 'refused', why: 'the name box did not take the name, or its form sends to another site', origin };
   if (!at.pw) {   // the name first, then the password on the next screen
     if (!(await passed())) return human;
-    if (!(await act('send', { what: 'user' }))) return { result: 'refused', why: IN_ADDRESS, origin };
+    await act('send', { what: 'user' });
     for (let i = 0; i < 25 && !at.pw; i++) { await sleep(400); at = await act('look').catch(between); }
     if (!at.pw) return { result: 'not_signed_in', why: 'no password box appeared after the name: the site may be asking for something else first, or waiting for the tab to be the one in front', origin };
     await sleep(900); at = await act('look');   // it may still be sliding in, or be drawn again
@@ -164,7 +176,7 @@ async function after(act, store, entry, origin, typed = false) {
     await sleep(400); try { now = await act('state'); } catch (e) { between(e); calm = 0; continue; }
     if (now.blocked) return { result: 'refused', why: IN_ADDRESS, ...who };
     if (now.codeBox && !typed && !now.pw) {
-      if (now.kind === 'sent' || !hasKey || now.origin !== origin) return { result: 'needs_code', ...who, authenticator: hasKey, why: `the password was accepted and the site wants a one-time code, ${LEFT}. Get the code (an email: from the inbox if you can read it; a text or an app: ask the owner) and type it there with your own browser tool` + (hasKey ? `. Or, if the page offers an authenticator app instead, pick it, then ${AGAIN}` : '') };
+      if (!['app', 'ask'].includes(now.kind) || !hasKey || now.origin !== origin) return { result: 'needs_code', ...who, authenticator: hasKey, why: `the password was accepted and the site wants a one-time code, ${LEFT}. Get the code (an email: from the inbox if you can read it; a text or an app: ask the owner) and type it there with your own browser tool` + (hasKey ? `. Or, if the page offers an authenticator app instead, pick it, then ${AGAIN}` : '') };
       if (!(await act('type', { what: 'code', value: await fresh(store, entry), origin }))) return { result: 'refused', why: 'the code box did not take the code', ...who };
       typed = true; await act('send', { what: 'code' }).catch(() => {}); calm = 0; left = Date.now() + 14000; continue;
     }
