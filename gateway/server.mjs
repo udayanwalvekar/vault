@@ -434,7 +434,7 @@ async function loginIn(where, url, account, caller) {
 let chromeBusy = false, chromeStep = null;   // chromeStep: a tab there where the vault typed the password and a code may still be asked
 async function loginInChrome(u, account, caller) {
   if (chromeBusy) throw new Error('busy: the vault is signing in in the owner\'s Chrome; try again in a moment');
-  chromeBusy = true;
+  chromeBusy = true; const late = setTimeout(() => chrome.cut(), AWAY_MS);   // the add-on then empties what was typed
   try {
     for (let i = 0; i < 70 && !chrome.up; i++) await new Promise(r => setTimeout(r, 500));   // Chrome wakes the add-on every 30 s
     if (!chrome.up) return stopped('chrome') || { result: 'no_browser', why: 'the owner\'s Chrome is closed, or the Vault add-on is switched off in it' };
@@ -448,7 +448,7 @@ async function loginInChrome(u, account, caller) {
     if (r.result === 'vault_only' && r.why === tooManyFailed(r.origin)) r.result = 'capped';
     if (r.result === 'needs_code' && r.authenticator) chromeStep = { tab: r.tab, origin: r.origin, account: r.account, at: Date.now() };
     return plain('chrome', u.origin, r);
-  } catch (e) { return halfway('chrome', e); } finally { chromeBusy = false; }
+  } catch (e) { return halfway('chrome', e); } finally { clearTimeout(late); chromeBusy = false; }
 }
 
 if (existsSync(SOCK)) rmSync(SOCK);

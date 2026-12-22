@@ -173,7 +173,7 @@ async function after(act, store, entry, origin, typed = false) {
   const who = { origin, account: entry.username }, hasKey = store.hasCode(origin, entry.username);
   let now = {}, calm = 0, left = Date.now() + 14000;   // calm: since when nothing is asked. As at home (held, in fill.mjs), only a look that saw otherwise is a no
   for (;;) {
-    await sleep(400); try { now = await act('state'); } catch (e) { between(e); calm = 0; if (Date.now() > left + 20e3) break; continue; }
+    await sleep(400); const at = Date.now(); try { now = await act('state'); } catch (e) { between(e); calm = 0; if (at > left + 10e3) break; continue; }
     if (now.blocked) return { result: 'refused', why: IN_ADDRESS, ...who };
     if (now.codeBox && !typed && !now.pw) {
       if (!['app', 'ask'].includes(now.kind) || !hasKey || now.origin !== origin) return { result: 'needs_code', ...who, authenticator: hasKey, why: `the password was accepted and the site wants a one-time code, ${LEFT}. Get the code (an email: from the inbox if you can read it; a text or an app: ask the owner) and type it there with your own browser tool` + (hasKey ? `. Or, if the page offers an authenticator app instead, pick it, then ${AGAIN}` : '') };
@@ -181,8 +181,8 @@ async function after(act, store, entry, origin, typed = false) {
       typed = true; await act('send', { what: 'code' }).catch(() => {}); calm = 0; left = Date.now() + 14000; continue;
     }
     if (now.check) return { result: 'bot_check', ...who, why: `the site wants "verify you are human": a person has to do it, ${LEFT}` };
-    if (now.pw || !now.pwGone || now.codeBox) { calm = 0; if (Date.now() > left) break; continue; }
-    calm ||= Date.now(); if (Date.now() - calm < 1200) continue;
+    if (now.pw || !now.pwGone || now.codeBox) { calm = 0; if (at > left) break; continue; }
+    calm ||= Date.now(); if (at - calm < 1200) continue;
     if (now.error) return { result: 'failed', ...who, why: 'after the password the site answered with an error page, so this may not have worked. Look at the site there, then try again' };
     if (now.tap) return { result: 'needs_tap', ...who, why: `the password was accepted, and the site waits for a tap on the owner's phone. Ask the owner to approve it there; the page is ${LEFT}` };
     if (now.kind && hasKey && !typed) return { result: 'needs_code', ...who, authenticator: true, why: `the password was accepted, but the page may still ask how to check it is you, ${LEFT}. Look at it. If it asks, pick the authenticator app, then ${AGAIN}. If it doesn't, the sign-in is done` };
