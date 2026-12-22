@@ -3,7 +3,9 @@
 // the owner allowed, and only to the one browser they named for it, the gateway copies that site's sign-in cookies
 // across by itself. Never a password, never to an agent: the agent hears only that it was done.
 // The other browser must be on this Mac (127.0.0.1), with its debugging port open.
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { join } from 'node:path';
 import { groupOf, GROUP_INFO } from '../cli/sites.mjs';
 
@@ -11,64 +13,122 @@ import { groupOf, GROUP_INFO } from '../cli/sites.mjs';
 // Google also signs you out everywhere when its sign-in turns up in a second browser.
 const NEVER = ['google', 'money', 'gov', 'reset'];
 
-// One cookie as the vault's browser lists it -> as the other browser takes it. A cookie with no dot in front of its
-// domain belongs to that one host only: it is given by address, or Chrome would widen it to every sub-site.
-export function cookieParam(c) {
-  const p = { name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly };
-  if (c.domain.startsWith('.')) p.domain = c.domain; else p.url = `${c.secure ? 'https' : 'http'}://${c.domain}${c.path}`;
-  if (c.sameSite) p.sameSite = c.sameSite;
-  if (c.priority) p.priority = c.priority;
-  if (!c.session && c.expires > 0) p.expires = c.expires;
-  return p;
+// The cookies a site's own page can use, out of everything the vault's browser holds: its host's own, and those of the
+// domain above it (sub-sites share those, so they go along). A cookie kept apart per site (partitioned) goes only when
+// it was kept for this site.
+// Then each as the other browser takes it. A cookie with no dot in front of its domain belongs to that one host only: it
+// is given by address, or Chrome would widen it to every sub-site.
+export function siteCookies(cookies, origin) {
+  const { hostname: host, protocol } = new URL(origin);
+  const covers = d => d.startsWith('.') ? host === d.slice(1) || host.endsWith(d) : host === d;
+  const keptHere = c => { if (c.partitionKeyOpaque) return false; if (!c.partitionKey) return true; try { return covers('.' + new URL(c.partitionKey.topLevelSite).hostname); } catch { return false; } };
+  return cookies.filter(c => covers(c.domain) && keptHere(c)).map(c => {
+    const p = { name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly };
+    if (c.domain.startsWith('.')) p.domain = c.domain; else p.url = `${protocol}//${c.domain}${c.path}`;
+    for (const k of ['sameSite', 'priority', 'sourceScheme', 'sourcePort', 'partitionKey']) if (c[k] !== undefined) p[k] = c[k];
+    if (!c.session && c.expires > 0) p.expires = c.expires;
+    return p;
+  });
 }
+
+// "https://www.site.example/" as people paste it -> the exact site, or null.
+function siteIn(text, allowLocal) {
+  try { const u = new URL(text); return (u.protocol === 'https:' || (allowLocal && u.protocol === 'http:' && u.hostname === '127.0.0.1')) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
+}
+const refusal = origin => { const g = groupOf(origin); return NEVER.includes(g) ? `${origin} stays in the vault's own browser. ${GROUP_INFO[g].name}: ${GROUP_INFO[g].why}` : null; };
 
 export class Share {
   constructor({ dir, allowLocal = false }) { this.file = join(dir, 'share.json'); this.allowLocal = allowLocal; }
 
-  list() { return existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : []; }
+  // A missing or damaged file means nothing is allowed; the owner's next change writes a good one.
+  list() { try { const l = JSON.parse(readFileSync(this.file, 'utf8')); return Array.isArray(l) ? l.filter(e => e && typeof e.origin === 'string' && Number.isInteger(e.port)) : []; } catch { return []; } }
   save(list) {
     const tmp = this.file + '.new';
     writeFileSync(tmp, JSON.stringify(list, null, 1), { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, this.file);
   }
-  find(origin) { return this.list().find(e => e.origin === origin); }
+  // Checked against the lists again each time: a site added to them later stops being shared.
+  find(origin) { return this.list().find(e => e.origin === origin && !refusal(e.origin)); }
 
   // Owner only.
-  allow(origin, port) {
-    let ok = false; try { ok = new URL(origin).origin === origin && (origin.startsWith('https://') || this.allowLocal); } catch {}
-    if (!ok) return { error: 'give the site exactly as https://host' };
+  allow(site, port) {
+    const origin = siteIn(site, this.allowLocal);
+    if (!origin) return { error: 'give the site as https://host' };
     const n = Number(port); if (!Number.isInteger(n) || n < 1024 || n > 65535) return { error: 'give the other browser\'s debugging port, a number like 9222' };
-    const group = groupOf(origin);
-    if (NEVER.includes(group)) return { error: `${origin} stays in the vault's own browser. ${GROUP_INFO[group].name}: ${GROUP_INFO[group].why}` };
+    const no = refusal(origin); if (no) return { error: no };
     this.save([...this.list().filter(e => e.origin !== origin), { origin, port: n, added: new Date().toISOString() }]);
     return { allowed: origin, port: n };
   }
-  stop(origin) { const l = this.list(), left = l.filter(e => e.origin !== origin); this.save(left); return { stopped: l.length - left.length }; }
+  stop(site) {
+    const origin = siteIn(site, this.allowLocal); if (!origin) return { error: 'give the site as https://host' };
+    const l = this.list(), left = l.filter(e => e.origin !== origin); this.save(left); return { stopped: l.length - left.length, origin };
+  }
 
-  // Copies the cookies the site's own page gets, no other site's, from the vault's tab to the browser named for it.
-  async give(tab, url, { origin, port }) {
-    const { cookies } = await tab.send('Network.getCookies', { urls: [origin + '/', url] });
-    const params = cookies.filter(c => !c.partitionKey).map(cookieParam);   // partitioned ones belong to other sites' embeds
+  async give(tab, { origin, port }) {
+    const params = siteCookies((await tab.send('Storage.getCookies')).cookies, origin);
     if (!params.length) return { result: 'nothing_to_share', origin, why: 'the vault\'s browser holds nothing for this site: sign in first (vault login)' };
-    let other; try { other = await connect(port); } catch { return { result: 'no_browser', origin, port, why: `no browser answers on port ${port} of this Mac: start it, then try again` }; }
-    // Chrome's own error text is not passed on, so nothing about a cookie can leave with it.
-    try { await other.send('Storage.setCookies', { cookies: params }); } catch { return { result: 'not_shared', origin, port, why: 'the other browser did not take the sign-in' }; } finally { other.close(); }
+    // The other side's own words are not passed on, so nothing about a cookie can come back with an error.
+    let path; try { path = await browserPath(port); } catch { return { result: 'no_browser', origin, port, why: `no browser answers on port ${port} of this Mac: start it, then try again` }; }
+    try { await tell(port, path, 'Storage.setCookies', { cookies: params }); } catch { return { result: 'not_confirmed', origin, port, why: 'the other browser did not confirm it took the sign-in: check the site there before trying again' }; }
     return { result: 'shared', origin, port, note: 'open the site in that browser to check it is signed in' };
   }
 }
 
-async function connect(port) {
-  const r = await fetch(`http://127.0.0.1:${port}/json/version`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
-  const u = new URL((await r.json()).webSocketDebuggerUrl);
-  if (u.protocol !== 'ws:' || u.hostname !== '127.0.0.1' || u.port !== String(port)) throw new Error('not a browser on this Mac');
-  const ws = new WebSocket(u);
-  const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms).unref())]);
-  await within(new Promise((yes, no) => { ws.onopen = yes; ws.onerror = () => no(new Error('no connection')); }), 10000).catch(e => { ws.close(); throw e; });
-  return {
-    send: (method, params) => within(new Promise((yes, no) => {
-      ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id === 1) d.error ? no(new Error('refused')) : yes(d.result); };
-      ws.onclose = () => no(new Error('closed'));
-      ws.send(JSON.stringify({ id: 1, method, params }));
-    }), 15000),
-    close: () => ws.close(),
-  };
+// Talking to the other browser. Whatever answers on that port is not trusted: a small answer, in time, or the
+// connection is cut. No answer may throw outside these promises, since that would stop the whole gateway.
+const ANSWER_MAX = 64 << 10;
+
+function browserPath(port) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    const end = (err, v) => { clearTimeout(timer); req.destroy(); err ? reject(err) : resolve(v); };
+    const req = http.get({ host: '127.0.0.1', port, path: '/json/version', agent: false }, res => {
+      res.on('error', end);
+      res.on('data', d => { body += d; if (body.length > ANSWER_MAX) end(new Error('too much')); });
+      res.on('end', () => {
+        try {
+          const u = new URL(JSON.parse(body).webSocketDebuggerUrl);
+          if (u.protocol !== 'ws:' || u.hostname !== '127.0.0.1' || u.port !== String(port)) throw new Error('not a browser on this Mac');
+          end(null, u.pathname);
+        } catch (e) { end(e); }
+      });
+    });
+    const timer = setTimeout(() => end(new Error('no answer')), 5000);
+    req.on('error', end);
+  });
+}
+
+// One command, one answer, over a WebSocket that is cut as soon as either is done.
+function tell(port, path, method, params) {
+  return new Promise((resolve, reject) => {
+    let sock = null, buf = Buffer.alloc(0);
+    const end = err => { clearTimeout(timer); req.destroy(); sock?.destroy(); err ? reject(err) : resolve(); };
+    const req = http.request({ host: '127.0.0.1', port, path, agent: false, headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64') } });
+    const timer = setTimeout(() => end(new Error('no answer')), 15000);
+    const read = d => {
+      buf = Buffer.concat([buf, d]); if (buf.length > ANSWER_MAX) return end(new Error('too much'));
+      while (buf.length >= 2) {
+        const kind = buf[0] & 15, whole = buf[0] & 128, masked = buf[1] & 128; let n = buf[1] & 127, at = 2;
+        if (masked || n === 127 || kind === 8) return end(new Error('not an answer'));
+        if (n === 126) { if (buf.length < 4) return; n = buf.readUInt16BE(2); at = 4; }
+        if (buf.length < at + n) return;
+        const text = buf.toString('utf8', at, at + n); buf = buf.subarray(at + n);
+        if (kind !== 1 || !whole) continue;
+        let m; try { m = JSON.parse(text); } catch { return end(new Error('not an answer')); }
+        if (m?.id === 1) return end(m.error || !m.result ? new Error('refused') : null);
+      }
+    };
+    req.on('error', end); req.on('response', res => { res.on('error', end); end(new Error('not a browser')); });
+    req.on('upgrade', (_, s, head) => {
+      sock = s; s.on('error', end); s.on('close', () => end(new Error('closed'))); s.on('data', read);
+      s.write(frame(JSON.stringify({ id: 1, method, params }))); if (head.length) read(head);
+    });
+    req.end();
+  });
+}
+function frame(text) {   // one whole text message, masked as a client must
+  const body = Buffer.from(text), mask = randomBytes(4), long = body.length > 65535;
+  const head = Buffer.alloc(long ? 10 : body.length > 125 ? 4 : 2); head[0] = 0x81;
+  if (long) { head[1] = 255; head.writeBigUInt64BE(BigInt(body.length), 2); } else if (body.length > 125) { head[1] = 254; head.writeUInt16BE(body.length, 2); } else head[1] = 128 | body.length;
+  for (let i = 0; i < body.length; i++) body[i] ^= mask[i & 3];
+  return Buffer.concat([head, mask, body]);
 }

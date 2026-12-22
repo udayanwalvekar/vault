@@ -107,20 +107,39 @@ export class Tab {
 
   // "Verify you are human" boxes (Cloudflare Turnstile, hCaptcha, reCAPTCHA): tick the box once, the way a person
   // would, and report whether the site accepted it. Never solves a puzzle: if one appears, a person must do it.
-  async challengeFrames() {
+  async challengeFrames() { const { boxes, puzzles } = await this.humanChecks(); return [...boxes, ...puzzles]; }
+  async humanChecks() {
     const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
-    const found = [];
+    const boxes = [], frames = [], puzzles = [];
     const walk = n => {
       if (n.nodeName === 'IFRAME') {
         const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
-        if (/challenges\.cloudflare\.com|hcaptcha\.com|google\.com\/recaptcha|recaptcha\.net/.test(a.src || '')) found.push(n.backendNodeId);
+        const src = a.src || '';
+        // reCAPTCHA's invisible kind has no box to tick: it scores the visit when the form is sent, and its puzzle frame
+        // (bframe) sits hidden on the page until the site wants one. Neither is a check in the way unless it shows.
+        const google = /(google\.com|recaptcha\.net)\/recaptcha\//.test(src);
+        if (google && /\/bframe(\?|$)/.test(src)) frames.push(n.backendNodeId);
+        else if (google && /[?&]size=invisible(&|$)/.test(src)) {}
+        else if (/challenges\.cloudflare\.com|hcaptcha\.com|google\.com\/recaptcha|recaptcha\.net/.test(src)) boxes.push(n.backendNodeId);
       }
       for (const c of n.children || []) walk(c);
       for (const c of n.shadowRoots || []) walk(c);
       if (n.contentDocument) walk(n.contentDocument);
     };
     walk(root);
-    return found;
+    for (const id of frames) if (await this.shows(id)) puzzles.push(id);
+    return { boxes, puzzles };
+  }
+
+  // Asked in a world of its own, so the page's scripts can't answer for it. Scrolled out of view still counts as showing.
+  async shows(backendNodeId) {
+    try {
+      const { executionContextId } = await this.send('Page.createIsolatedWorld', { frameId: await this.mainFrameId(), worldName: 'agent-vault' });
+      const { object } = await this.send('DOM.resolveNode', { backendNodeId, executionContextId });
+      const r = await this.send('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
+        functionDeclaration: 'function () { const b = this.getBoundingClientRect(); return this.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && b.width > 1 && b.height > 1 && b.bottom + scrollY > 0 && b.right + scrollX > 0; }' });
+      return r.result.value === true;
+    } catch { return true; }   // can't tell: treat it as a check, and leave it to a person
   }
 
   async tokenPresent() {
@@ -163,7 +182,8 @@ export class Tab {
   }
 
   async tick() {
-    const frames = await this.challengeFrames();
+    const { boxes: frames, puzzles } = await this.humanChecks();
+    if (puzzles.length) return { result: 'needs_human', why: 'the site shows a puzzle; a person has to do it' };
     if (!frames.length) return { result: 'no_check', why: 'no "verify you are human" box on this page' };
     if (await this.tokenPresent()) return { result: 'passed', why: 'already passed' };
     for (const backendNodeId of frames) {

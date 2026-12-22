@@ -235,10 +235,11 @@ const COMMANDS = {
   async share({ tab }) {
     if (tab === undefined) return { sites: share.list().map(e => ({ site: e.origin, port: e.port })) };
     if (store.locked) return LOCKED;
-    const t = tabOf(tab); const url = await t.url(); const origin = originOf(url);
+    const t = tabOf(tab); const origin = originOf(await t.url());
     const site = share.find(origin);
     if (!site) return { result: 'not_allowed', origin, why: 'the owner has not allowed this site to leave the vault\'s browser. Do the job in this tab, or tell the owner the site: they allow it with vault share <site> <port>' };
-    return share.give(t, url, site);
+    log({ cmd: 'share', result: 'handing over', origin, port: site.port });   // written first, whatever answers on that port
+    return share.give(t, site);
   },
   async lock() { await store.lock(); return { locked: true }; },
   // The log, for "what did agents sign in to?" It never holds a password.
@@ -453,7 +454,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else res = { error: 'admin commands: import, remove, 2fa, codes, share, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? String(head.origin ?? '').slice(0, 200) : undefined });
+    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? originOf(head.origin) ?? '?' : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

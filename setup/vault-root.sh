@@ -139,7 +139,8 @@ case "$cmd" in
     ;;
   share)
     [ $# -eq 2 ] || fail "usage: vault share https://site.example <debugging port | off>"
-    # Allowing a site needs you at a Terminal: an agent's shell has none, so a Touch ID prompt it set off allows nothing.
+    # Allowing a site needs a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
+    # stops accidents: the Touch ID prompt is what decides.
     [ "$2" = off ] || [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault share in your own Terminal"
     admin share "$1" "$2"
     ;;
@@ -151,7 +152,8 @@ case "$cmd" in
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
     # --disable-sigusr1: anything running as you could otherwise send it a signal that opens a debugger into its memory.
     yours() { sudo -u "$OWNER" env HOME="$OWNER_HOME" ${INST:+VAULT_DOCS_TEST=1 VAULT_DOCS_MINUTES=0.05} "$APP/node" --disable-sigusr1 "$APP/cli/docs-files.mjs" "$@"; }   # test copies: nothing pops up
-    # Opening and removing need you at a Terminal: an agent's shell has none, so a Touch ID prompt it set off does nothing.
+    # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
+    # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     case "${1:-}" in
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...

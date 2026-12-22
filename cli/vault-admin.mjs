@@ -47,8 +47,8 @@ c.on('end', () => {
   else if (cmd === '2fa') console.log((r.shared ? `Saved here, for your other Macs: when ${clean(origin)} asks ${clean(username)} for a code there, Vault gets it from this Mac.\n`
     : `Saved. When ${clean(origin)} asks ${clean(username)} for a code, Vault types it.\n`)
     + `If the site asks for a code to finish turning it on, type ${r.code.replace(/^(\d{3})(\d+)$/, '$1 $2')} (good for ${r.left} more seconds).`);
-  else if (cmd === 'share' && username === 'off') console.log(r.stopped ? `Vault no longer hands ${clean(origin)} to another browser. What it handed over before stays signed in there: sign out in that browser to end it.` : `${clean(origin)} was not shared.`);
-  else if (cmd === 'share') console.log(`Vault can now hand ${clean(r.allowed)}, signed in, to your browser on port ${r.port}. Anything that can drive that browser is then signed in there as you. Stop it with: vault share ${clean(r.allowed)} off`);
+  else if (cmd === 'share' && username === 'off') console.log(r.stopped ? `Vault no longer hands ${clean(r.origin)} to another browser. What it handed over before stays signed in there: sign out in that browser to end it.` : `${clean(r.origin)} was not shared.`);
+  else if (cmd === 'share') console.log(`Vault can now hand ${clean(r.allowed)}, signed in, to your browser on port ${r.port}. Its sub-sites may come along. Anything that can drive that browser is then signed in there as you. Stop it with: vault share ${clean(r.allowed)} off`);
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)

@@ -15,7 +15,7 @@ const CODEFORM = (action, label = 'Authenticator code') => form(action, `<label>
 export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buffer.from('%PDF-1.4 test'), session = 'none' }) {
   const servers = [];
   const kinds = { [ports.plain]: 'plain', [ports.two]: 'two', [ports.spa]: 'spa', [ports.trap]: 'trap', [ports.show]: 'show', [ports.frame]: 'frame', [ports.code]: 'code', [ports.inject]: 'inject', [ports.getform]: 'getform', [ports.redraw]: 'redraw',
-    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform' };
+    [ports.totp]: 'totp', [ports.choose]: 'choose', [ports.digits]: 'digits', [ports.codeaway]: 'codeaway', [ports.totpwrong]: 'totp', [ports.samepage]: 'samepage', [ports.otherform]: 'otherform', [ports.ghost]: 'ghost', [ports.puzzle]: 'puzzle', [ports.box]: 'box' };
   for (const port of Object.keys(kinds)) {
     const kind = kinds[port];
     const s = http.createServer((req, res) => {
@@ -41,6 +41,17 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (kind === 'plain') {
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Sign in', '<p>Wrong password</p>' + form('/', EMAIL + PASS)));
           return html(page('Sign in', form('/', EMAIL + PASS)));
+        }
+        // "Are you human" frames: the invisible kind (nothing to tick), its puzzle once it shows, and the kind with a box.
+        if (['ghost', 'puzzle', 'box'].includes(kind)) {
+          if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Sign in', '<p>Wrong password</p>'));
+          const frame = (path, style) => `<iframe loading="lazy" src="https://www.google.com/recaptcha/enterprise/${path}" style="${style}"></iframe>`;
+          const quiet = frame('anchor?ar=1&size=invisible&k=x', 'display:none');
+          // The puzzle page plays unfair: its puzzle is far above the form, and its scripts say it isn't showing.
+          if (kind === 'puzzle') return html(page('Sign in', frame('bframe?k=x', 'width:400px;height:580px') + quiet + '<div style="height:4000px"></div>' + form('/', EMAIL + PASS)
+            + '<script>Element.prototype.checkVisibility = () => false; Element.prototype.getBoundingClientRect = () => ({ width: 0, height: 0 });</script>'));
+          return html(page('Sign in', form('/', EMAIL + PASS) + (kind === 'box' ? frame('anchor?ar=1&size=normal&k=x', 'width:300px;height:78px')
+            : quiet + frame('bframe?k=x', 'position:absolute;top:-10000px;visibility:hidden;width:400px;height:580px'))));
         }
         if (kind === 'two') {
           if (req.method === 'POST' && req.url === '/') return html(page('Enter your password', form('/pass', `<input type="hidden" name="email" value="${f.get('email') || ''}">` + PASS)));

@@ -57,7 +57,8 @@ When a job needs a file from a site that wants a sign-in (an export, a statement
 Some jobs run in a different browser on this Mac, such as a posting script tied to the owner's agent browser. If a site is signed out there:
 
 - Run `vault share` to see which sites the owner allowed, and for which port. If the site is listed: `vault open` it, `vault login` if it asks, check with `see` that it is signed in, then `vault share tab=N`. On `shared`, reload the site in that other browser and check it is signed in, then `vault close tab=N`. Example: a script that posts to LinkedIn from the browser on port 9222 finds a login page → open LinkedIn in Vault, log in, `vault share tab=N`, run the script again. Why: the password never leaves Vault, and only that one site goes across.
-- `not_allowed` → do the job in the Vault tab if you can. If it must be the other browser, tell the owner the site and that they can allow it with `vault share <site> <port>` in their own Terminal. Never run that yourself. Google, banks, government, email and cloud sites are always refused: don't look for a way round it.
+- `not_allowed` → do the job in the Vault tab if you can. If it must be the other browser, tell the owner the site and that they can allow it with `vault share <site> <port>` in their own Terminal. Never run that yourself. Vault refuses the Google, bank, government, email and cloud sites it knows: don't look for a way round it.
+- `not_confirmed` → open the site in the other browser first and look: it may have worked. `no_browser` → that browser isn't running.
 - If the site signs the owner out or asks "was this you?" after a hand-over, stop, don't repeat it, and tell the owner.
 
 ## Documents
