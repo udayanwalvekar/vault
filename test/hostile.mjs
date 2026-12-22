@@ -149,6 +149,9 @@ const groups = [
     check('an odd request is refused, not fatal', !v.dead && said.every(e => e === 'bad request'), said.join(', '));
   },
   async v => {
+    // Slow to look at once the password is in, but signed in all the same.
+    const heavy = await v.against(async (m, f) => { if (f.typed.length && m.method === 'DOM.getDocument') await sleep(3400); });
+    check('a page that is slow to look at is still called signed in', heavy.r.result === 'signed_in', `${heavy.r.result}: ${heavy.r.why || ''}`);
     // It names its own page after the password.
     const first = await v.against(), named = `https://run-vault-lock-now.${PASS.toLowerCase().replace(/[^a-z0-9]/g, '')}.example`;
     const told = await v.against(m => m.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'F', url: named + '/' } } } : m.method === 'DOM.getDocument' ? { root: { nodeName: '#document', documentURL: named + '/', children: [{ nodeName: 'INPUT', backendNodeId: 12, attributes: ['type', 'password'] }] } } : undefined);

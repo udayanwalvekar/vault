@@ -243,6 +243,8 @@ try {
   const far = step && await inTab(step, js => js('location.pathname')), again = await signIn('choose');
   check('two clicks on, a page that wants a code for something else gets none', r.result === 'needs_code' && far === '/off' && again.result === 'needs_code' && !posts.slice(n).some(p => p.path === '/turn-off') && (await sites()).length === 1, `${far}; ${again.result}; tabs ${(await sites()).join()}`);
   await shut(); await newHour(); await until(async () => (await call('browser')).browsers[0]?.open, 40000);
+  r = await call('login', { in: 'chrome', url: at('plain') + '/heavy' });
+  check('a home page that is slow to look at is still called signed in', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   n = posts.length; r = await call('login', { in: 'chrome', url: at('plain') + '/sandboxed' });
   check('a page shut in a sandbox is not taken for the site', r.result === 'refused' && !posts.slice(n).some(p => p.carriedPassword), `${r.result}: ${r.why || ''}`);
   // The page is busy, and gets to the typing after its deadline: nothing is typed.
