@@ -41,7 +41,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         // Pages that open windows of their own, as "Continue with Google" does.
         if (req.url === '/opener') return html(page('Join', `<button onclick="window.w = window.open('/', 'signin', 'width=500,height=600')">Continue with Test</button> <button onclick="window.open('/closes', 'c')">Quick window</button>`));
         if (req.url === '/closes') return html(page('Done', '<script>setTimeout(() => window.close(), 700)</script>'));
-        if (req.url === '/many') return html(page('Many', '<button onclick="for (let i = 0; i < 14; i++) window.open(\'/home\', \'m\' + i)">Open many</button>'));
+        if (req.url === '/many') return html(page('Many', '<button onclick="window.n = (window.n || 0) + 1; window.open(\'/home\', \'m\' + window.n)">Open one more</button>'));
         if (kind === 'slide') {   // the name, then a password box that is drawn three times while the page slides in (as X does)
           if (req.method === 'POST') return f.get('email') === user && f.get('password') === pass ? home() : html(page('Wrong', '<p>Wrong password</p>'));
           return html(page('Sign in', `<div id="box"><form id="n">${EMAIL}<button type="submit">Next</button></form></div><script>

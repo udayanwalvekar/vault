@@ -388,11 +388,13 @@ try {
     if (w) await call('close', { tab: w });
     await call('close', { tab: tt });
     const many = (await call('open', { url: `http://127.0.0.1:${ports.plain}/many` })).tab;
-    await call('click', { tab: many, ref: await btn(many, 'Open many') }); await sleep(1500);
+    const more = await btn(many, 'Open one more');   // Chrome lets a page open one window per click
+    for (let i = 0; i < 13; i++) await call('click', { tab: many, ref: more });
+    await sleep(800);
     const opened = (await call('tabs')).tabs.filter(x => x.opened_by === many).length;
     await call('close', { tab: many }); await sleep(300);
     const left = (await call('tabs')).tabs.filter(x => x.opened_by !== undefined).length;
-    check('a window that closes itself leaves the list; at most 10 at once; unused ones close with their page', afterQuick === 1 && opened <= 10 && left === 0, `after a quick window: ${afterQuick}; of 14: ${opened}; left: ${left}`);
+    check('a window that closes itself leaves the list; at most 10 at once; unused ones close with their page', afterQuick === 1 && opened === 10 && left === 0, `after a quick window: ${afterQuick}; of 13 clicks: ${opened}; left: ${left}`);
   }
 
   // 7n. Downloads: an agent downloads a file in the vault's browser; a page can't start one by itself.
