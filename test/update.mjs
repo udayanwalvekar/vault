@@ -34,7 +34,7 @@ const startChrome = async load => {
   const addon = join(APP, 'addon');
   br = spawn(real || findChrome(), [`--user-data-dir=${join(DIR, 'chrome')}`, `--remote-debugging-port=${DEBUG}`, '--headless', '--use-mock-keychain', '--password-store=basic', '--no-first-run', ...(real ? ['--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] : [`--disable-extensions-except=${addon}`, `--load-extension=${addon}`]), 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   if (real && load) br.stdio[3].write(JSON.stringify({ id: 1, method: 'Extensions.loadUnpacked', params: { path: addon } }) + '\0');
-  await until(() => local('/json/version'));
+  if (!(await until(() => local('/json/version'), 60000))) throw new Error('Chrome did not start in a minute' + (br.exitCode === null ? '' : ` (it stopped, ${br.exitCode})`));   // slow when many start at once
 };
 const inTab = async (t, expression) => { const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((y, n) => { ws.onopen = y; ws.onerror = n; }); try { return await new Promise(y => { ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id === 1) y(d.result?.result?.value); }; ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); setTimeout(y, 5000); }); } finally { ws.close(); } };
 const find = async (type, end) => (await list()).find(t => t.type === type && t.url.includes(ADDON_ID) && t.url.endsWith(end));
