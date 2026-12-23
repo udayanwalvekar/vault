@@ -15,20 +15,13 @@ let args = CommandLine.arguments, ADDON = "chrome-extension://fgmbpjabgmjmabcfak
 func stop(_ why: String, _ code: Int32 = 1) -> Never { FileHandle.standardError.write(Data((why + "\n").utf8)); exit(code) }
 guard args.count > 1, ["check", "which", "start", "add"].contains(args[1]) else { stop("usage: chrome-setup check | which | start | add", 2) }
 
-// The words a program was started with.
-func words(_ pid: pid_t) -> [String] {
-  var ask = [CTL_KERN, KERN_PROCARGS2, pid], n = 0; guard sysctl(&ask, 3, nil, &n, nil, 0) == 0, n > 4 else { return [] }
-  var b = [UInt8](repeating: 0, count: n); guard sysctl(&ask, 3, &b, &n, nil, 0) == 0, n > 4 else { return [] }
-  let count = Int(b.withUnsafeBytes { $0.load(as: Int32.self) })   // then the program's own path, and its words
-  return b[4..<n].split(separator: 0).dropFirst().prefix(count).map { String(decoding: $0, as: UTF8.self) }
-}
-// The owner's own Google Chrome. Programs, agents most of all, start more of them, often out of sight: those have a
-// profile folder of their own, or no window at all. Of the owner's there is only ever one, Chrome sees to that.
-let PROFILE = "--user-data-dir=", HOME = NSHomeDirectory() + "/Library/Application Support/Google/Chrome"
+// The owner's own Google Chrome. Programs, agents most of all, start more of them, often out of sight, each with a profile
+// folder of its own. The owner's is the one that holds the everyday profile: Chrome keeps a lock there, a link that names
+// the computer and the process.
 func owners() -> pid_t? {
-  NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated }.map { $0.processIdentifier }.first {
-    let w = words($0); return !w.isEmpty && !w.contains { $0.hasPrefix("--headless") || ($0.hasPrefix(PROFILE) && $0 != PROFILE + HOME) }
-  }
+  let lock = NSHomeDirectory() + "/Library/Application Support/Google/Chrome/SingletonLock"
+  guard let pid = (try? FileManager.default.destinationOfSymbolicLink(atPath: lock))?.split(separator: "-").last.flatMap({ pid_t($0) }) else { return nil }
+  return NSWorkspace.shared.runningApplications.contains { $0.processIdentifier == pid && $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated } ? pid : nil   // a crash leaves the lock behind
 }
 // -n: with any other Google Chrome running, macOS would take that one for it and start nothing.
 func start() { if owners() == nil { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-n", "-g", "-b", "com.google.Chrome"]; try? p.run(); p.waitUntilExit() } }
@@ -56,7 +49,9 @@ func first(_ e: AXUIElement, _ depth: Int = 45, _ f: (AXUIElement) -> Bool) -> A
 func windows() -> [AXUIElement] { get(app, "AXWindows") as? [AXUIElement] ?? [] }
 @discardableResult func press(_ e: AXUIElement) -> Bool { AXUIElementPerformAction(e, "AXPress" as CFString) == .success }
 // The page in front in one of Chrome's windows, by its address, and a part of it by its name in the page's own code.
-func page(_ address: String) -> (window: AXUIElement, web: AXUIElement)? { for w in windows() { if let web = first(w, 45, { text($0, "AXRole") == "AXWebArea" && text($0, "AXURL").hasPrefix(address) }) { return (w, web) } }; return nil }
+// Never by way of what is in other pages: a big one takes far too long to read.
+func pages(_ e: AXUIElement, _ depth: Int = 45) -> [AXUIElement] { text(e, "AXRole") == "AXWebArea" ? [e] : depth == 0 ? [] : kids(e).flatMap { pages($0, depth - 1) } }
+func page(_ address: String) -> (window: AXUIElement, web: AXUIElement)? { for w in windows() { if let web = pages(w).first(where: { text($0, "AXURL").hasPrefix(address) }) { return (w, web) } }; return nil }
 func part(_ address: String, _ id: String) -> AXUIElement? { page(address).flatMap { first($0.web) { text($0, "AXDOMIdentifier") == id } } }
 func panel() -> AXUIElement? { for w in windows() { if text(w, "AXIdentifier") == "open-panel" { return w }; if let s = kids(w).first(where: { text($0, "AXIdentifier") == "open-panel" }) { return s } }; return nil }
 // Its own tabs go at the end, but never a window's last one: that would close the window, and the add-on with it.
@@ -69,23 +64,29 @@ AXUIElementSetAttributeValue(app, LISTEN, kCFBooleanTrue)
 func done(_ why: String?) -> Never { if !was { AXUIElementSetAttributeValue(app, LISTEN, kCFBooleanFalse) }; if let why { stop(why) }; exit(0) }
 giveUp = { done("it took too long") }
 // An extensions page or a file picker the owner has open is theirs: the page is left open at the end, the picker is not touched.
+AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue); usleep(500_000)   // so the owner sees what happens, and no window is missed
 _ = wait(2) { page("") }
-let theirs = page(PAGE) != nil, before = windows().flatMap { tabs($0) }.count; var settingsToo = false
+let theirs = page(PAGE) != nil, before = windows().flatMap { tabs($0) }, fronts = before.filter(on), onSettings = page(SETTINGS) != nil; var settingsToo = false, replaced = false
 if panel() != nil { done("a file picker is already open in Chrome") }
-AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue)   // so the owner sees what happens
 // To the extensions page by way of Chrome's own menu and its settings page. macOS could open the address too, but it
 // picks the Chrome itself, and with two running that can be the other one.
+func menu(_ f: (AXUIElement) -> Bool) -> AXUIElement? { (get(app, "AXMenuBar") as! AXUIElement?).flatMap { first($0, 4, f) } }
 if !theirs {
-  func menu() -> AXUIElement? { (get(app, "AXMenuBar") as! AXUIElement?).flatMap { first($0, 4) { text($0, "AXIdentifier") == "showPreferences:" } } }
-  guard let settings = wait(15, { menu() }) else { done("Chrome's menu could not be read") }
+  guard let settings = wait(15, { menu { text($0, "AXIdentifier") == "showPreferences:" } }) else { done("Chrome's menu could not be read") }
   for _ in 0..<3 where page(SETTINGS) == nil { press(settings); _ = wait(5) { page(SETTINGS) } }
-  guard page(SETTINGS) != nil else { done("Chrome's settings page did not open") }
-  settingsToo = windows().flatMap { tabs($0) }.count > before
+  guard let opened = page(SETTINGS) else { done("Chrome's settings page did not open") }
+  // A tab of its own, or, when the owner had a new tab in front, in place of that one.
+  settingsToo = windows().flatMap { tabs($0) }.count > before.count
+  if !settingsToo, !onSettings, let now = tabs(opened.window).first(where: on) { replaced = fronts.contains { CFEqual($0, now) } }
   // In a narrow window the list on the left is behind a button.
   if wait(4, { part(SETTINGS, "extensionsLink") }) == nil, let more = part(SETTINGS, "menuButton") { press(more) }
   for _ in 0..<3 where page(PAGE) == nil { if let link = wait(4, { part(SETTINGS, "extensionsLink") }) { press(link) }; _ = wait(4) { page(PAGE) } }
 }
-func tidy() { closeTab(ADDON); if !theirs { closeTab(PAGE) }; if settingsToo { closeTab(SETTINGS) } }
+func tidy() {
+  closeTab(ADDON); if !theirs { closeTab(PAGE) }
+  if settingsToo { closeTab(SETTINGS) }
+  if replaced, wait(1.5, { page(SETTINGS) }) != nil, let back = menu({ text($0, "AXIdentifier") == "commandDispatch:" && text($0, "AXMenuItemCmdChar") == "[" }) { press(back) }   // the owner's new tab again
+}
 
 // 1. Developer mode.
 guard let toggle = wait(15, { part(PAGE, "devMode") }) else { done("Chrome's extensions page did not open") }
@@ -114,7 +115,7 @@ func row(_ name: String, sidebar: Bool) -> AXUIElement? {
 }
 func enter(_ name: String, sidebar: Bool = false) {
   guard let r = wait(3, { row(name, sidebar: sidebar) }) else { return }
-  for e in [r, get(r, "AXParent") as! AXUIElement] { AXUIElementPerformAction(e, "AXOpen" as CFString); if wait(1.5, { at() == name ? true : nil }) != nil { return } }   // it can say it failed and still open
+  for e in [r, get(r, "AXParent") as! AXUIElement?].compactMap({ $0 }) { AXUIElementPerformAction(e, "AXOpen" as CFString); if wait(1.5, { at() == name ? true : nil }) != nil { return } }   // it can say it failed and still open
 }
 let disk = FileManager.default.displayName(atPath: "/")
 enter(disk, sidebar: true)
@@ -126,7 +127,7 @@ guard at() == last, let ok = named("OKButton"), get(ok, "AXEnabled") as? Bool ==
 press(ok)
 
 // 3. The code, on the add-on's own page. It opens by itself when the add-on is put in and has no line to Vault.
-guard wait(14, { page(ADDON) }) != nil else { done("the add-on's page did not open") }
+guard wait(14, { page(ADDON) }) != nil else { tidy(); done("the add-on's page did not open") }   // nor does it when the add-on finds Vault again by itself
 guard let box = wait(4, { part(ADDON, "code") }) else { tidy(); done(nil) }   // no box: it was connected before, and is again
 AXUIElementSetAttributeValue(box, "AXValue" as CFString, code as CFString); usleep(200_000)
 guard text(box, "AXValue").uppercased() == code, let go = part(ADDON, "go") else { done("the code could not be typed") }

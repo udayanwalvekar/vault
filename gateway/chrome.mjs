@@ -77,7 +77,7 @@ export class ChromeLine {
     }
     const m = JSON.parse(text);
     if (typeof m.hello === 'string' && m.hello.length >= 20 && m.hello.length < 100) {
-      if (!this.paired) return c.end();
+      if (!this.paired) return c.last('{"unpaired":true}');   // so the add-on asks for a new code
       this.key ??= this.store.unseal(...SECRET); this.key.catch(() => { this.key = null; });   // opened once: any program can say hello, often
       const mine = random(18); c.line = await lineKeys(await this.key, m.hello, mine, 'vault');
       c.say(JSON.stringify({ hello: mine })); c.tell({ id: ++this.id, op: 'hi', version: ADDON_VERSION }); return;

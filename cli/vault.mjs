@@ -116,7 +116,7 @@ async function connectChrome(asked) {
   const line = async () => (await ask('browser'))?.browsers?.find(b => b.in === 'chrome'), isOpen = async () => !!(await line())?.open;
   const soon = async tries => { for (let i = 0; i < tries; i++) { if (await isOpen()) return true; await new Promise(y => setTimeout(y, 500)); } return false; };
   if (await isOpen()) { console.log('Your Chrome is already connected to Vault.'); return 0; }
-  const helper = join(APP, 'cli/chrome-setup'), can = !!APP && existsSync(helper) && spawnSync(helper, ['check']).status === 0;
+  const helper = join(APP, 'cli/chrome-setup'), can = !!APP && existsSync(helper) && spawnSync(helper, ['check'], { env: {} }).status === 0;
   const allow = 'System Settings > Privacy & Security > Accessibility';
   if (!inTerminal()) {
     if (!asked) { console.error('vault: connecting Chrome is for the owner to ask for. If they did, tell them their Mac will ask for their Touch ID or password once, then run: vault browser chrome --owner-asked\nNothing was asked and nothing changed.'); return 1; }
@@ -125,13 +125,13 @@ async function connectChrome(asked) {
     if (!touchIdForSudo()) return no(`this Mac asks for the owner's password for this, which only works in a terminal. Tell the owner: ${own}. It asks once, then does the rest.`);
   }
   // Connected before, and Chrome is only closed: opening it is enough, with nothing to approve.
-  if (await line() && APP && existsSync(helper)) { spawnSync(helper, ['start']); if (await soon(16)) { console.log('Your Chrome is connected to Vault again.'); return 0; } }
+  if (await line() && APP && existsSync(helper)) { spawnSync(helper, ['start'], { env: {} }); if (await soon(16)) { console.log('Your Chrome is connected to Vault again.'); return 0; } }
   const r = asOwner(['browser', 'chrome'], { asked, quiet: true });
   const code = r.out?.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/)?.[0];
   if (r.status || !code) { if (r.out) process.stdout.write(r.out); return r.status || 1; }
   if (!can) { process.stdout.write(r.out); console.log(`\nOr have Vault do these steps: switch your terminal app on in ${allow}, then run this again. It lets any program in that app see and control your other apps: switch it off afterwards.`); return 0; }
   console.log('Adding Vault to your Chrome. Leave the mouse and keyboard alone for about ten seconds.');
-  const h = spawnSync(helper, ['add'], { input: code + '\n', encoding: 'utf8', timeout: 90000 });
+  const h = spawnSync(helper, ['add'], { env: {}, input: code + '\n', encoding: 'utf8', timeout: 90000 });
   if (await soon(20)) {
     console.log(['Your Chrome is connected to Vault. The add-on updates with Vault: nothing more to do, as long as developer mode stays on at chrome://extensions.',
       `If you switched your terminal app on under Accessibility just for this, switch it off again now: ${allow}.`, '', r.out.trim().split('\n').pop()].join('\n')); return 0;

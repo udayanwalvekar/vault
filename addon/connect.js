@@ -7,9 +7,9 @@ const SAID = {
   none: 'Vault isn’t answering on this Mac. Run `vault browser chrome` in Terminal, then try again.',
 };
 async function show() {
-  const { secret } = await chrome.storage.local.get('secret'), { up } = await chrome.storage.session.get('up');
+  const { secret } = await chrome.storage.local.get('secret'), { up, no } = await chrome.storage.session.get(['up', 'no']);
   $('form').hidden = !!(secret && up);
-  if (!secret) return;
+  if (!secret || (no && !up)) return;   // new here, or the owner disconnected it: a code is all it needs
   $('title').textContent = up ? 'Chrome is connected to Vault' : 'Waiting for Vault';
   say($('lead'), up ? 'You can close this page. To disconnect, run `vault browser chrome off` in Terminal.' : 'Chrome was connected before, but Vault isn’t answering. If you disconnected it, type a new code.');
 }

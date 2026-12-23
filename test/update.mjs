@@ -2,7 +2,7 @@
 // when the new version asks Chrome for more. Its own copy of Vault, browser and ports. Exits non-zero if a check fails.
 //   TEST_DIR=<empty scratch folder> node test/update.mjs       CHROME=<path of a Google Chrome> uses that one, out of sight
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -46,10 +46,13 @@ const follows = async (version, more) => { const v = await until(async () => { c
 
 try {
   mkdirSync(APP, { recursive: true }); for (const d of ['gateway', 'cli']) cpSync(join(ROOT, d), join(APP, d), { recursive: true });
-  const which = () => real ? execFileSync(join(ROOT, 'cli/chrome-setup'), ['which']).toString().trim() : '', mine = which();
   await update('0.9.1'); await startChrome(true);
   await developerMode(true); const w = await until(() => find('service_worker', 'background.js')); await until(async () => (await inTab(w, `chrome.storage?.local.set({ port: ${LINE} }).then(() => 1)`)) === 1);
-  if (real) check('a Google Chrome started by a program is not taken for the owner\'s', which() === mine && mine !== String(br.pid), mine ? 'the owner\'s is running too' : 'the owner\'s is closed');
+  if (real) {   // to an owner whose Chrome is closed, this one is a stranger; to one whose everyday profile it has, it is theirs
+    const which = home => execFileSync(join(ROOT, 'cli/chrome-setup'), ['which'], { env: { CFFIXED_USER_HOME: home } }).toString().trim(), at = join(DIR, 'home/Library/Application Support/Google');
+    mkdirSync(at, { recursive: true }); const stranger = which(join(DIR, 'home')); symlinkSync(join(DIR, 'chrome'), join(at, 'Chrome'));
+    check('only the Google Chrome with the owner\'s everyday profile is taken for theirs', stranger === '' && which(join(DIR, 'home')) === String(br.pid));
+  }
   const admin = (...a) => execFileSync('node', [join(APP, 'cli/vault-admin.mjs'), 'browser', 'chrome', ...a], { env }).toString();
   const connect = async page => { const code = admin().match(/[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)[0]; await until(async () => (await inTab(page, `document.readyState === 'complete' && (document.getElementById('code').value = '${code}', document.getElementById('form').requestSubmit(), 1)`)) === 1); };
   const page = await until(() => find('page', '/connect.html')); await connect(page);

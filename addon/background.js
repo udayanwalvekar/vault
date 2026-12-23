@@ -51,14 +51,14 @@ async function connect() {
   const s = ws = new WebSocket(`ws://127.0.0.1:${await port()}/`), nonce = random(18); let line = null, beat = 0, queue = Promise.resolve(), out = Promise.resolve();
   const say = obj => out = out.then(async () => s.send(await seal(line, obj))).catch(() => {});   // one at a time: the messages are counted
   const end = () => { clearInterval(beat); s.close(); };
-  let answers = false;
-  s.onopen = () => { answers = true; s.send(JSON.stringify({ v: 1, hello: nonce })); };
-  s.onclose = () => { if (answers) met ??= 'turned away'; clearInterval(beat); if (ws === s) ws = null; chrome.storage.session.set({ up: false }); if (working !== null) REQUESTS.done({ tab: working, close: true }); setTimeout(start, 5000); };
+  const no = () => { met = 'turned away'; chrome.storage.session.set({ no: true }); end(); };
+  s.onopen = () => s.send(JSON.stringify({ v: 1, hello: nonce }));
+  s.onclose = () => { clearInterval(beat); if (ws === s) ws = null; chrome.storage.session.set({ up: false }); if (working !== null) REQUESTS.done({ tab: working, close: true }); setTimeout(start, 5000); };
   s.onmessage = m => { queue = queue.then(async () => {
-    if (!line) { const { hello } = JSON.parse(m.data); if (typeof hello !== 'string' || hello.length < 20) return end(); line = await lineKeys(secret, nonce, hello, 'addon'); return; }
-    const q = await open(line, m.data);   // anything the vault did not seal ends the line here
+    if (!line) { const { hello, unpaired } = JSON.parse(m.data); if (unpaired) return no(); if (typeof hello !== 'string' || hello.length < 20) return end(); line = await lineKeys(secret, nonce, hello, 'addon'); return; }
+    let q; try { q = await open(line, m.data); } catch { return met === 'taken' ? end() : no(); }   // anything the vault did not seal for this add-on ends the line here
     if (q.op === 'hi') {
-      met = 'taken';
+      met = 'taken'; chrome.storage.session.set({ no: false });
       say({ id: q.id, ok: { version: chrome.runtime.getManifest().version } }); chrome.storage.session.set({ up: true });
       beat = setInterval(() => say({ beat: 1 }), 20000);   // keeps this worker awake
       // The vault was updated, and the files of the add-on with it: start again from them. Once for each version, so a
