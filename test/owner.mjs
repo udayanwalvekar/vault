@@ -51,9 +51,9 @@ try {
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
   } else console.log('SKIP  the installer, run again: Vault is not installed on this Mac');
   const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect), byHand = await run(['browser', 'chrome'], true);
-  helper(4); const two = await run(connect); helper(0); const goes = await run(connect), unasked = await run(['browser', 'chrome']);
+  helper(0); const goes = await run(connect), unasked = await run(['browser', 'chrome']);
   const says = (r, words) => r.code === 1 && words.test(r.out) && /Nothing was asked/.test(r.out);
-  check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && says(two, /more than one Google Chrome/) && refusedChrome(unasked));
+  check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && refusedChrome(unasked));
   // Without Touch ID for sudo there is nothing macOS could show where there is no terminal, so it stops there too.
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));

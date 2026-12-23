@@ -5,7 +5,7 @@ import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from './link.mj
 
 const port = async () => (await chrome.storage.local.get('port')).port || PORT;   // tests use another
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let ws = null, starting = null;
+let ws = null, starting = null, met;   // met: 'taken' or 'turned away', once Vault has answered this add-on's secret
 
 // The tabs the add-on opened, and the one a sign-in is under way in. Chrome may stop this worker at any moment and start it
 // again later, so both are also kept where that doesn't lose them, and a sign-in cut off that way is cleaned up first.
@@ -51,12 +51,14 @@ async function connect() {
   const s = ws = new WebSocket(`ws://127.0.0.1:${await port()}/`), nonce = random(18); let line = null, beat = 0, queue = Promise.resolve(), out = Promise.resolve();
   const say = obj => out = out.then(async () => s.send(await seal(line, obj))).catch(() => {});   // one at a time: the messages are counted
   const end = () => { clearInterval(beat); s.close(); };
+  const no = () => { met = 'turned away'; chrome.storage.session.set({ no: true }); end(); };
   s.onopen = () => s.send(JSON.stringify({ v: 1, hello: nonce }));
   s.onclose = () => { clearInterval(beat); if (ws === s) ws = null; chrome.storage.session.set({ up: false }); if (working !== null) REQUESTS.done({ tab: working, close: true }); setTimeout(start, 5000); };
   s.onmessage = m => { queue = queue.then(async () => {
-    if (!line) { const { hello } = JSON.parse(m.data); if (typeof hello !== 'string' || hello.length < 20) return end(); line = await lineKeys(secret, nonce, hello, 'addon'); return; }
-    const q = await open(line, m.data);   // anything the vault did not seal ends the line here
+    if (!line) { const { hello, unpaired } = JSON.parse(m.data); if (unpaired) return no(); if (typeof hello !== 'string' || hello.length < 20) return end(); line = await lineKeys(secret, nonce, hello, 'addon'); return; }
+    let q; try { q = await open(line, m.data); } catch { return met === 'taken' ? end() : no(); }   // anything the vault did not seal for this add-on ends the line here
     if (q.op === 'hi') {
+      met = 'taken'; chrome.storage.session.set({ no: false });
       say({ id: q.id, ok: { version: chrome.runtime.getManifest().version } }); chrome.storage.session.set({ up: true });
       beat = setInterval(() => say({ beat: 1 }), 20000);   // keeps this worker awake
       // The vault was updated, and the files of the add-on with it: start again from them. Once for each version, so a
@@ -88,7 +90,15 @@ async function pair(code) {
   } catch (e) { return e.message === 'no vault' ? 'none' : 'closed'; } finally { s.close(); }
 }
 chrome.runtime.onMessage.addListener((m, from, answer) => { if (from.id !== chrome.runtime.id || !from.url?.startsWith(chrome.runtime.getURL(''))) return; if (m.pair) { pair(String(m.pair)).then(answer); return true; } });
-chrome.runtime.onInstalled.addListener(async ({ reason }) => { if (reason === 'install' && !(await chrome.storage.local.get('secret')).secret) chrome.runtime.openOptionsPage(); });
+// Put into Chrome, or loaded again, with nothing to connect it: its page asks for the code. A secret Vault turns away (the
+// owner disconnected this Chrome) counts as nothing; one Vault hasn't answered yet doesn't, it may just be starting.
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (!['install', 'update'].includes(reason)) return;
+  for (let i = 0; i < 24 && met !== 'taken'; i++) {
+    if (met === 'turned away' || !(await chrome.storage.local.get('secret')).secret) return chrome.runtime.openOptionsPage();
+    await new Promise(y => setTimeout(y, 250));
+  }
+});
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });   // never to a page the add-on works on
 chrome.alarms.create('line', { periodInMinutes: 0.5 }); chrome.alarms.onAlarm.addListener(start); chrome.runtime.onStartup.addListener(start);

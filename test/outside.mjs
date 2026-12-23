@@ -16,7 +16,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
 const USER = 'test-user@example.com', PASS = randomBytes(15).toString('base64url') + '!Aa1', SHARED = randomBytes(15).toString('base64url') + '!Bb2';
 const names = ['plain', 'two', 'spa', 'trap', 'show', 'frame', 'code', 'inject', 'getform', 'redraw', 'totp', 'choose', 'digits', 'codeaway', 'totpwrong', 'samepage', 'otherform', 'ghost', 'puzzle', 'box', 'slide'];
-const ports = Object.fromEntries(names.map((n, i) => [n, 8741 + i])), OUT = 8792;
+const ports = Object.fromEntries(names.map((n, i) => [n, 8741 + i]));
+// The other browser's port: one nobody has, on any address. Another program's server on a fixed one would answer for it.
+const OUT = await new Promise(y => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => y(port)); }); });
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), SESSION = randomBytes(24).toString('hex'), SOCK = join(homedir(), `.avto-${process.pid}.sock`);
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: '8793' };

@@ -2,7 +2,7 @@
 // when the new version asks Chrome for more. Its own copy of Vault, browser and ports. Exits non-zero if a check fails.
 //   TEST_DIR=<empty scratch folder> node test/update.mjs       CHROME=<path of a Google Chrome> uses that one, out of sight
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -48,9 +48,14 @@ try {
   mkdirSync(APP, { recursive: true }); for (const d of ['gateway', 'cli']) cpSync(join(ROOT, d), join(APP, d), { recursive: true });
   await update('0.9.1'); await startChrome(true);
   await developerMode(true); const w = await until(() => find('service_worker', 'background.js')); await until(async () => (await inTab(w, `chrome.storage?.local.set({ port: ${LINE} }).then(() => 1)`)) === 1);
-  const page = await until(() => find('page', '/connect.html'));
-  const code = execFileSync('node', [join(APP, 'cli/vault-admin.mjs'), 'browser', 'chrome'], { env }).toString().match(/[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)[0];
-  await inTab(page, `document.getElementById('code').value = '${code}'; document.getElementById('form').requestSubmit(); 0`);
+  if (real) {   // to an owner whose Chrome is closed, this one is a stranger; to one whose everyday profile it has, it is theirs
+    const which = home => execFileSync(join(ROOT, 'cli/chrome-setup'), ['which'], { env: { CFFIXED_USER_HOME: home } }).toString().trim(), at = join(DIR, 'home/Library/Application Support/Google');
+    mkdirSync(at, { recursive: true }); const stranger = which(join(DIR, 'home')); symlinkSync(join(DIR, 'chrome'), join(at, 'Chrome'));
+    check('only the Google Chrome with the owner\'s everyday profile is taken for theirs', stranger === '' && which(join(DIR, 'home')) === String(br.pid));
+  }
+  const admin = (...a) => execFileSync('node', [join(APP, 'cli/vault-admin.mjs'), 'browser', 'chrome', ...a], { env }).toString();
+  const connect = async page => { const code = admin().match(/[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)[0]; await until(async () => (await inTab(page, `document.readyState === 'complete' && (document.getElementById('code').value = '${code}', document.getElementById('form').requestSubmit(), 1)`)) === 1); };
+  const page = await until(() => find('page', '/connect.html')); await connect(page);
   let r = await follows('0.9.1', []); check('connected once, with a code', r.ok, r.says);
   const pages = async () => (await list()).filter(t => t.type === 'page' && t.url.includes(ADDON_ID)).length;
   await fetch(`http://127.0.0.1:${DEBUG}/json/new?about:blank`, { method: 'PUT' }); await local('/json/close/' + page.id); await sleep(500);   // a Chrome with no tab left would quit
@@ -67,6 +72,10 @@ try {
   else {   // the test Chrome gets the add-on another way, at every start, and keeps it without developer mode
   await developerMode(false); const off = !!(await until(async () => !(await up()), 8000)); await developerMode(true); r = await follows('0.9.4', []);
   check('developer mode off takes the add-on away; on again brings it back, still connected', off && r.ok, r.says);
+  admin('off'); const cut = !!(await until(async () => !(await up()), 8000)), quiet = !(await pages()); admin();   // a code is waiting, as when the owner connects it again
+  br.stdio[3].write(JSON.stringify({ id: 2, method: 'Extensions.loadUnpacked', params: { path: join(APP, 'addon') } }) + '\0');
+  const again = await until(() => find('page', '/connect.html'), 10000); if (again) await connect(again); r = await follows('0.9.4', []);
+  check('disconnected by the owner, then loaded again: it asks for a new code by itself, and connects', cut && quiet && !!again && r.ok, r.says);
   }
 } catch (e) { check('the run itself', false, e.stack); }
 finally { br?.kill('SIGKILL'); gw?.kill('SIGTERM'); await sleep(1000); rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true }); }
