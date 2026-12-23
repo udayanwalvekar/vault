@@ -116,17 +116,16 @@ async function connectChrome(asked) {
   const line = async () => (await ask('browser'))?.browsers?.find(b => b.in === 'chrome'), isOpen = async () => !!(await line())?.open;
   const soon = async tries => { for (let i = 0; i < tries; i++) { if (await isOpen()) return true; await new Promise(y => setTimeout(y, 500)); } return false; };
   if (await isOpen()) { console.log('Your Chrome is already connected to Vault.'); return 0; }
-  const helper = join(APP, 'cli/chrome-setup'), check = APP && existsSync(helper) ? spawnSync(helper, ['check']).status : 3, can = check === 0;
+  const helper = join(APP, 'cli/chrome-setup'), can = !!APP && existsSync(helper) && spawnSync(helper, ['check']).status === 0;
   const allow = 'System Settings > Privacy & Security > Accessibility';
   if (!inTerminal()) {
     if (!asked) { console.error('vault: connecting Chrome is for the owner to ask for. If they did, tell them their Mac will ask for their Touch ID or password once, then run: vault browser chrome --owner-asked\nNothing was asked and nothing changed.'); return 1; }
     const own = 'they run vault browser chrome in their own Terminal', no = why => { console.error(`vault: ${why} Nothing was asked and nothing changed.`); return 1; };
-    if (check === 4) return no(`more than one Google Chrome is running, so Vault can't tell which one is the owner's. They close the other one, or ${own}.`);
     if (!can) return no(`macOS does not let this app control Chrome yet. The owner can either\n  - switch this app on in ${allow}, then you run this again. It lets any program in this app see and control their other apps, so tell them to switch it off afterwards. Or\n  - ${own}, and follow the steps it shows.\n`);
     if (!touchIdForSudo()) return no(`this Mac asks for the owner's password for this, which only works in a terminal. Tell the owner: ${own}. It asks once, then does the rest.`);
   }
   // Connected before, and Chrome is only closed: opening it is enough, with nothing to approve.
-  if (await line()) { spawnSync('/usr/bin/open', ['-g', '-b', 'com.google.Chrome']); if (await soon(16)) { console.log('Your Chrome is connected to Vault again.'); return 0; } }
+  if (await line() && APP && existsSync(helper)) { spawnSync(helper, ['start']); if (await soon(16)) { console.log('Your Chrome is connected to Vault again.'); return 0; } }
   const r = asOwner(['browser', 'chrome'], { asked, quiet: true });
   const code = r.out?.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/)?.[0];
   if (r.status || !code) { if (r.out) process.stdout.write(r.out); return r.status || 1; }

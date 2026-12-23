@@ -3,31 +3,49 @@
 // be allowed there. It looks only at Chrome's own windows, finds things by their names in Chrome's code (any language),
 // checks each step before the next, and stops at the first one that isn't as expected. It presses and fills things in
 // directly, with no mouse or keyboard, so nothing can land in another app.
-//   chrome-setup check   exit 0 if it can go ahead; 3 if macOS doesn't let this app control others (it doesn't ask for it);
-//                        4 if more than one Google Chrome is running, so it can't tell which is the owner's
+//   chrome-setup check   exit 0 if it can go ahead; 3 if macOS doesn't let this app control others (it doesn't ask for it)
+//   chrome-setup which   the process number of the owner's Chrome, if it is running
+//   chrome-setup start   starts the owner's Chrome in the background, if it isn't running
 //   chrome-setup add     the pairing code comes on stdin; only ever the add-on this Vault came with, in ../addon.
-//                        [--pid N] a Chrome already at chrome://extensions
+//                        [--pid N] this Chrome, whichever it is (for a test)
 import AppKit
 import ApplicationServices
 
-let args = CommandLine.arguments, ADDON = "chrome-extension://fgmbpjabgmjmabcfakenmoklimolbgeh/", PAGE = "chrome://extensions"
+let args = CommandLine.arguments, ADDON = "chrome-extension://fgmbpjabgmjmabcfakenmoklimolbgeh/", PAGE = "chrome://extensions", SETTINGS = "chrome://settings"
 func stop(_ why: String, _ code: Int32 = 1) -> Never { FileHandle.standardError.write(Data((why + "\n").utf8)); exit(code) }
-guard args.count > 1, ["check", "add"].contains(args[1]) else { stop("usage: chrome-setup check | add", 2) }
+guard args.count > 1, ["check", "which", "start", "add"].contains(args[1]) else { stop("usage: chrome-setup check | which | start | add", 2) }
+
+// The words a program was started with.
+func words(_ pid: pid_t) -> [String] {
+  var ask = [CTL_KERN, KERN_PROCARGS2, pid], n = 0; guard sysctl(&ask, 3, nil, &n, nil, 0) == 0, n > 4 else { return [] }
+  var b = [UInt8](repeating: 0, count: n); guard sysctl(&ask, 3, &b, &n, nil, 0) == 0, n > 4 else { return [] }
+  let count = Int(b.withUnsafeBytes { $0.load(as: Int32.self) })   // then the program's own path, and its words
+  return b[4..<n].split(separator: 0).dropFirst().prefix(count).map { String(decoding: $0, as: UTF8.self) }
+}
+// The owner's own Google Chrome. Programs, agents most of all, start more of them, often out of sight: those have a
+// profile folder of their own, or no window at all. Of the owner's there is only ever one, Chrome sees to that.
+let PROFILE = "--user-data-dir=", HOME = NSHomeDirectory() + "/Library/Application Support/Google/Chrome"
+func owners() -> pid_t? {
+  NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated }.map { $0.processIdentifier }.first {
+    let w = words($0); return !w.isEmpty && !w.contains { $0.hasPrefix("--headless") || ($0.hasPrefix(PROFILE) && $0 != PROFILE + HOME) }
+  }
+}
+// -n: with any other Google Chrome running, macOS would take that one for it and start nothing.
+func start() { if owners() == nil { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-n", "-g", "-b", "com.google.Chrome"]; try? p.run(); p.waitUntilExit() } }
+if args[1] == "which" { if let p = owners() { print(p) }; exit(0) }
+if args[1] == "start" { start(); exit(0) }
 if !AXIsProcessTrusted() { exit(3) }
-let chromes = { NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == "com.google.Chrome" && !$0.isTerminated } }
-if args[1] == "check" { exit(chromes().count > 1 ? 4 : 0) }
+if args[1] == "check" { exit(0) }
 guard let me = Bundle.main.executableURL?.resolvingSymlinksInPath() else { stop("no add-on folder") }
 let folder = me.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("addon").path, code = (readLine() ?? "").trimmingCharacters(in: .whitespaces)
 guard code.range(of: "^[A-Z0-9]{4}(-[A-Z0-9]{4}){2}$", options: .regularExpression) != nil else { stop("no code to type") }
 let given = args.firstIndex(of: "--pid").flatMap { args.count > $0 + 1 ? pid_t(args[$0 + 1]) : nil }
 
-func open(_ url: String) { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-b", "com.google.Chrome", url]; try? p.run(); p.waitUntilExit() }
 // Everything together gets a minute; after that it gives up tidily.
 let END = Date().addingTimeInterval(60); var giveUp: () -> Never = { stop("it took too long") }
 func wait<T>(_ s: Double, _ f: () -> T?) -> T? { let end = Date().addingTimeInterval(s); while true { if let v = f() { return v }; if Date() > END { giveUp() }; if Date() > end { return nil }; usleep(150_000) } }
-let already = given == nil && !chromes().isEmpty   // was the owner's Chrome open before this?
-if given == nil { if chromes().count > 1 { stop("more than one Google Chrome is running") }; if !already { open(PAGE + "/") } }
-guard let pid = given ?? wait(15, { chromes().first?.processIdentifier }) else { stop("Google Chrome did not open") }
+if given == nil { start() }
+guard let pid = given ?? wait(15, { owners() }) else { stop("Google Chrome did not open") }
 let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 3)
 
 func get(_ e: AXUIElement, _ k: String) -> AnyObject? { var v: AnyObject?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
@@ -51,10 +69,23 @@ AXUIElementSetAttributeValue(app, LISTEN, kCFBooleanTrue)
 func done(_ why: String?) -> Never { if !was { AXUIElementSetAttributeValue(app, LISTEN, kCFBooleanFalse) }; if let why { stop(why) }; exit(0) }
 giveUp = { done("it took too long") }
 // An extensions page or a file picker the owner has open is theirs: the page is left open at the end, the picker is not touched.
-if already { _ = wait(2) { page("") } }
-let theirs = already && page(PAGE) != nil
+_ = wait(2) { page("") }
+let theirs = page(PAGE) != nil, before = windows().flatMap { tabs($0) }.count; var settingsToo = false
 if panel() != nil { done("a file picker is already open in Chrome") }
-if already { open(PAGE + "/"); if theirs { usleep(1_500_000) } }
+AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue)   // so the owner sees what happens
+// To the extensions page by way of Chrome's own menu and its settings page. macOS could open the address too, but it
+// picks the Chrome itself, and with two running that can be the other one.
+if !theirs {
+  func menu() -> AXUIElement? { (get(app, "AXMenuBar") as! AXUIElement?).flatMap { first($0, 4) { text($0, "AXIdentifier") == "showPreferences:" } } }
+  guard let settings = wait(15, { menu() }) else { done("Chrome's menu could not be read") }
+  for _ in 0..<3 where page(SETTINGS) == nil { press(settings); _ = wait(5) { page(SETTINGS) } }
+  guard page(SETTINGS) != nil else { done("Chrome's settings page did not open") }
+  settingsToo = windows().flatMap { tabs($0) }.count > before
+  // In a narrow window the list on the left is behind a button.
+  if wait(4, { part(SETTINGS, "extensionsLink") }) == nil, let more = part(SETTINGS, "menuButton") { press(more) }
+  for _ in 0..<3 where page(PAGE) == nil { if let link = wait(4, { part(SETTINGS, "extensionsLink") }) { press(link) }; _ = wait(4) { page(PAGE) } }
+}
+func tidy() { closeTab(ADDON); if !theirs { closeTab(PAGE) }; if settingsToo { closeTab(SETTINGS) } }
 
 // 1. Developer mode.
 guard let toggle = wait(15, { part(PAGE, "devMode") }) else { done("Chrome's extensions page did not open") }
@@ -94,14 +125,13 @@ if at() == disk { for n in names { enter(n) } }
 guard at() == last, let ok = named("OKButton"), get(ok, "AXEnabled") as? Bool == true else { cancel("the folder picker did not reach \(folder)") }
 press(ok)
 
-// 3. The code, on the add-on's own page. It opens by itself the first time.
-if wait(6, { page(ADDON) }) == nil, given == nil { open(ADDON + "connect.html") }
-guard wait(8, { page(ADDON) }) != nil else { done("the add-on's page did not open") }
-guard let box = wait(4, { part(ADDON, "code") }) else { closeTab(ADDON); if !theirs { closeTab(PAGE) }; done(nil) }   // no box: it was connected before, and is again
+// 3. The code, on the add-on's own page. It opens by itself when the add-on is put in and has no line to Vault.
+guard wait(14, { page(ADDON) }) != nil else { done("the add-on's page did not open") }
+guard let box = wait(4, { part(ADDON, "code") }) else { tidy(); done(nil) }   // no box: it was connected before, and is again
 AXUIElementSetAttributeValue(box, "AXValue" as CFString, code as CFString); usleep(200_000)
 guard text(box, "AXValue").uppercased() == code, let go = part(ADDON, "go") else { done("the code could not be typed") }
 press(go)
 // Connected: the page puts the box away.
 guard wait(15, { page(ADDON) != nil && part(ADDON, "code") == nil ? true : nil }) != nil else { done("the code was not taken") }
-closeTab(ADDON); if !theirs { closeTab(PAGE) }
+tidy()
 done(nil)

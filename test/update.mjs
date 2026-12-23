@@ -46,11 +46,13 @@ const follows = async (version, more) => { const v = await until(async () => { c
 
 try {
   mkdirSync(APP, { recursive: true }); for (const d of ['gateway', 'cli']) cpSync(join(ROOT, d), join(APP, d), { recursive: true });
+  const which = () => real ? execFileSync(join(ROOT, 'cli/chrome-setup'), ['which']).toString().trim() : '', mine = which();
   await update('0.9.1'); await startChrome(true);
   await developerMode(true); const w = await until(() => find('service_worker', 'background.js')); await until(async () => (await inTab(w, `chrome.storage?.local.set({ port: ${LINE} }).then(() => 1)`)) === 1);
-  const page = await until(() => find('page', '/connect.html'));
-  const code = execFileSync('node', [join(APP, 'cli/vault-admin.mjs'), 'browser', 'chrome'], { env }).toString().match(/[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)[0];
-  await inTab(page, `document.getElementById('code').value = '${code}'; document.getElementById('form').requestSubmit(); 0`);
+  if (real) check('a Google Chrome started by a program is not taken for the owner\'s', which() === mine && mine !== String(br.pid), mine ? 'the owner\'s is running too' : 'the owner\'s is closed');
+  const admin = (...a) => execFileSync('node', [join(APP, 'cli/vault-admin.mjs'), 'browser', 'chrome', ...a], { env }).toString();
+  const connect = async page => { const code = admin().match(/[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/)[0]; await until(async () => (await inTab(page, `document.readyState === 'complete' && (document.getElementById('code').value = '${code}', document.getElementById('form').requestSubmit(), 1)`)) === 1); };
+  const page = await until(() => find('page', '/connect.html')); await connect(page);
   let r = await follows('0.9.1', []); check('connected once, with a code', r.ok, r.says);
   const pages = async () => (await list()).filter(t => t.type === 'page' && t.url.includes(ADDON_ID)).length;
   await fetch(`http://127.0.0.1:${DEBUG}/json/new?about:blank`, { method: 'PUT' }); await local('/json/close/' + page.id); await sleep(500);   // a Chrome with no tab left would quit
@@ -67,6 +69,10 @@ try {
   else {   // the test Chrome gets the add-on another way, at every start, and keeps it without developer mode
   await developerMode(false); const off = !!(await until(async () => !(await up()), 8000)); await developerMode(true); r = await follows('0.9.4', []);
   check('developer mode off takes the add-on away; on again brings it back, still connected', off && r.ok, r.says);
+  admin('off'); const cut = !!(await until(async () => !(await up()), 8000)), quiet = !(await pages()); admin();   // a code is waiting, as when the owner connects it again
+  br.stdio[3].write(JSON.stringify({ id: 2, method: 'Extensions.loadUnpacked', params: { path: join(APP, 'addon') } }) + '\0');
+  const again = await until(() => find('page', '/connect.html'), 10000); if (again) await connect(again); r = await follows('0.9.4', []);
+  check('disconnected by the owner, then loaded again: it asks for a new code by itself, and connects', cut && quiet && !!again && r.ok, r.says);
   }
 } catch (e) { check('the run itself', false, e.stack); }
 finally { br?.kill('SIGKILL'); gw?.kill('SIGTERM'); await sleep(1000); rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true }); }
