@@ -37,6 +37,7 @@ if [ -z "$TEST" ]; then COMMIT=$(git rev-parse HEAD); git archive "$COMMIT" | ta
 else COMMIT=test; cp -R gateway cli setup skill addon tools LICENSE release-keys.pub "$SRC/"; fi
 mkdir -p "$B/pkg/gateway" "$B/pkg/cli" "$B/pkg/setup" "$B/pkg/skill"
 swiftc -O "$SRC/gateway/vaultkey.swift" -o "$B/pkg/gateway/vaultkey"
+swiftc -O "$SRC/cli/chrome-setup.swift" -o "$B/pkg/cli/chrome-setup"
 cp "$SRC"/gateway/*.mjs "$B/pkg/gateway/"; cp "$SRC"/cli/*.mjs "$B/pkg/cli/"
 cp "$SRC/setup/apply.sh" "$SRC/setup/vault-root.sh" "$B/pkg/setup/"; cp "$SRC/skill/SKILL.md" "$B/pkg/skill/"
 cp "$SRC/LICENSE" "$B/pkg/"; cp -R "$SRC/addon" "$B/pkg/addon"

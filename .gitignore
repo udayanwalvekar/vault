@@ -1,3 +1,4 @@
 gateway/vaultkey
 node_modules/
 .DS_Store
+cli/chrome-setup

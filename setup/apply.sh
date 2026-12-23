@@ -131,7 +131,7 @@ else
     || fail "this release is not signed by Vault's maker. Nothing changed."
 fi
 [ -z "$(find "$STAGE/src" -type l)" ] || fail "the release contains links. Nothing changed."
-for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
+for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs cli/chrome-setup setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
   [ -f "$STAGE/src/$f" ] || fail "the release is missing $f. Nothing changed."
 done
 file "$STAGE/src/gateway/vaultkey" | grep -q 'Mach-O 64-bit executable arm64' || fail "vaultkey is not an Apple silicon program. Nothing changed."
@@ -199,10 +199,10 @@ if [ -f "$STAGE/keys.pub" ]; then cp "$STAGE/keys.pub" "$STAGE/app/release-keys.
 else cp "$STAGE/src/release-keys.pub" "$STAGE/app/release-keys.pub"; fi                  # an update signed by them may carry new ones
 cp "$STAGE/manifest.json" "$STAGE/manifest.sig" "$STAGE/$TARBALL" "$STAGE/app/release/"   # for vault repair
 printf '%s\n' "$V" > "$STAGE/app/VERSION"
-printf '#!/bin/bash\nVAULT_APP=%q VAULT_SOCK=%q exec %q %q "$@"\n' "$APP" "$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" > "$STAGE/app/bin/vault"
+printf '#!/bin/bash\nVAULT_APP=%q VAULT_SOCK=%q exec %q --disable-sigusr1 %q "$@"\n' "$APP" "$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" > "$STAGE/app/bin/vault"
 for k in OWNER ACCT USERS_GROUP DATA RUN STATE LABEL LINK RELEASES INST; do printf '%s=%q\n' "$k" "${!k}"; done > "$STAGE/app/config"
 chown -R root:wheel "$STAGE/app"; chmod -R a-st,go-w "$STAGE/app"
-chmod 755 "$STAGE/app/bin/vault" "$STAGE/app/bin/vault-root" "$STAGE/app/gateway/vaultkey" "$STAGE/app/node"
+chmod 755 "$STAGE/app/bin/vault" "$STAGE/app/bin/vault-root" "$STAGE/app/gateway/vaultkey" "$STAGE/app/cli/chrome-setup" "$STAGE/app/node"
 chmod 600 "$STAGE/app/config"
 
 echo "4/6 the vault account and your group"

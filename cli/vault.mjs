@@ -37,7 +37,7 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
   vault codes [stop]           show, or stop, codes between your Macs
   vault browser 9222           let Vault sign in directly inside your browser on that debugging port, for your agents
-  vault browser chrome         the same in your everyday Chrome, through Vault's add-on (it says how to put it in)
+  vault browser chrome         the same in your everyday Chrome: puts Vault's add-on in for you, or shows how
   vault browser 9222 off       stop that (or: chrome off)
   vault share https://site.example 9222   let agents have this site, signed in, in your browser on that debugging port
   vault share https://site.example off    stop that
@@ -86,16 +86,16 @@ function keepUp() {
 // so this only stops accidents: the prompt is still what decides.
 function inTerminal() { try { closeSync(openSync('/dev/tty', 'r+')); return true; } catch { return false; } }
 
-function asOwner(args) {
+function asOwner(args, { asked = false, quiet = false } = {}) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
-  if (!inTerminal()) {
+  if (!asked && !inTerminal()) {
     console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
       + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : ''));
     return 1;
   }
-  const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], { stdio: 'inherit' });
+  const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
   if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
-  return r.status ?? 1;
+  return quiet ? { status: r.status ?? 1, out: r.stdout || '' } : r.status ?? 1;
 }
 
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
@@ -109,7 +109,48 @@ if (cmd === 'share' && rest.length && !rest[0].startsWith('tab=')) {
   process.exit(asOwner(['share', ...rest]));
 }
 
+// vault browser chrome: one approval, then Vault puts its add-on into the owner's Chrome and connects it by itself, if
+// macOS lets this terminal app press buttons (Accessibility). If not, or if a step isn't as expected, the owner gets the
+// steps. An agent may run it when the owner asked for it, and says so with --owner-asked: the prompt still decides.
+async function connectChrome(asked) {
+  const line = async () => (await ask('browser'))?.browsers?.find(b => b.in === 'chrome'), isOpen = async () => !!(await line())?.open;
+  const soon = async tries => { for (let i = 0; i < tries; i++) { if (await isOpen()) return true; await new Promise(y => setTimeout(y, 500)); } return false; };
+  if (await isOpen()) { console.log('Your Chrome is already connected to Vault.'); return 0; }
+  const helper = join(APP, 'cli/chrome-setup'), check = APP && existsSync(helper) ? spawnSync(helper, ['check']).status : 3, can = check === 0;
+  const allow = 'System Settings > Privacy & Security > Accessibility';
+  if (!inTerminal()) {
+    if (!asked) { console.error('vault: connecting Chrome is for the owner to ask for. If they did, tell them their Mac will ask for their Touch ID or password once, then run: vault browser chrome --owner-asked\nNothing was asked and nothing changed.'); return 1; }
+    const own = 'they run vault browser chrome in their own Terminal', no = why => { console.error(`vault: ${why} Nothing was asked and nothing changed.`); return 1; };
+    if (check === 4) return no(`more than one Google Chrome is running, so Vault can't tell which one is the owner's. They close the other one, or ${own}.`);
+    if (!can) return no(`macOS does not let this app control Chrome yet. The owner can either\n  - switch this app on in ${allow}, then you run this again. It lets any program in this app see and control their other apps, so tell them to switch it off afterwards. Or\n  - ${own}, and follow the steps it shows.\n`);
+    if (!touchIdForSudo()) return no(`this Mac asks for the owner's password for this, which only works in a terminal. Tell the owner: ${own}. It asks once, then does the rest.`);
+  }
+  // Connected before, and Chrome is only closed: opening it is enough, with nothing to approve.
+  if (await line()) { spawnSync('/usr/bin/open', ['-g', '-b', 'com.google.Chrome']); if (await soon(16)) { console.log('Your Chrome is connected to Vault again.'); return 0; } }
+  const r = asOwner(['browser', 'chrome'], { asked, quiet: true });
+  const code = r.out?.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/)?.[0];
+  if (r.status || !code) { if (r.out) process.stdout.write(r.out); return r.status || 1; }
+  if (!can) { process.stdout.write(r.out); console.log(`\nOr have Vault do these steps: switch your terminal app on in ${allow}, then run this again. It lets any program in that app see and control your other apps: switch it off afterwards.`); return 0; }
+  console.log('Adding Vault to your Chrome. Leave the mouse and keyboard alone for about ten seconds.');
+  const h = spawnSync(helper, ['add'], { input: code + '\n', encoding: 'utf8', timeout: 90000 });
+  if (await soon(20)) {
+    console.log(['Your Chrome is connected to Vault. The add-on updates with Vault: nothing more to do, as long as developer mode stays on at chrome://extensions.',
+      `If you switched your terminal app on under Accessibility just for this, switch it off again now: ${allow}.`, '', r.out.trim().split('\n').pop()].join('\n')); return 0;
+  }
+  const why = `Vault could not finish that by itself${h.stderr?.trim() ? ': ' + h.stderr.trim().split('\n').pop() : ''}.`;
+  // Whoever has the code can take the add-on's place, so an agent never gets to see it.
+  if (!inTerminal()) { console.error(`${why} Nothing is connected. The owner can finish it by hand: they run vault browser chrome in their own Terminal, and follow the steps it shows.`); return 1; }
+  console.log(why + ' By hand:\n'); process.stdout.write(r.out); return 1;
+}
+// Is Touch ID switched on for sudo here? macOS ships it off, and then sudo can only ask in a terminal.
+function touchIdForSudo() { return ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => { try { return /^\s*auth\s+\S+\s+\S*pam_tid/m.test(readFileSync(f, 'utf8')); } catch { return false; } }); }
+// One question to the gateway; null if it doesn't answer.
+function ask(cmd) {
+  return new Promise(done => { const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd, caller: 'setup' }) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => { try { done(JSON.parse(o)); } catch { done(null); } }); c.on('error', () => done(null)); });
+}
+
 // vault browser <port|chrome> [off] is the owner's; plain vault browser lists what is allowed.
+if (cmd === 'browser' && rest[0] === 'chrome' && (rest.length === 1 || (rest.length === 2 && rest[1] === '--owner-asked'))) process.exit(await connectChrome(rest.length === 2));
 if (cmd === 'browser' && rest.length) {
   if (!/^(\d+|chrome)$/.test(rest[0]) || !(rest.length === 1 || (rest.length === 2 && rest[1] === 'off'))) { console.error('usage: vault browser <debugging port, or chrome> [off]'); process.exit(1); }
   process.exit(asOwner(['browser', ...rest]));
