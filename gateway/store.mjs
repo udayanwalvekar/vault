@@ -3,7 +3,7 @@
 // appears on a command line or in a plain file. index.json holds names only (site origin, username, tag).
 // Lock: a lock file in the vault folder, which belongs to the separate vault account, so agents can't remove it.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fsyncSync, openSync, readFileSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,14 @@ const exec = (args, input, maxBuffer = 1 << 20) => new Promise((resolve, reject)
   p.stdin.end(input);
 });
 
+// A list is written beside the old one, down to the disk, then swapped in: a full disk, a crash or the power going
+// leaves the old list whole. A half-written index.json would leave every login sealed with nothing to find it by.
+const saveList = (file, list) => {
+  const tmp = file + '.new', fd = openSync(tmp, 'w', 0o600);
+  try { fchmodSync(fd, 0o600); writeFileSync(fd, JSON.stringify(list, null, 1)); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(tmp, file);
+};
+
 export class Store {
   constructor(dir) { this.dir = dir; this.indexFile = join(dir, 'index.json'); this.lockFile = join(dir, 'LOCKED'); }
 
@@ -36,7 +44,7 @@ export class Store {
   async unlock() { rmSync(this.lockFile, { force: true }); }   // owner only (vault unlock); never an agent command
 
   index() { return JSON.parse(readFileSync(this.indexFile, 'utf8')); }
-  saveIndex(list) { writeFileSync(this.indexFile, JSON.stringify(list, null, 1)); chmodSync(this.indexFile, 0o600); }
+  saveIndex(list) { saveList(this.indexFile, list); }
 
   // Logins are keyed by exact origin (scheme + host + port) and username.
   // account= picks one of several: an exact username, a label, or an email domain (account=gmail.com).
@@ -113,10 +121,7 @@ export class Store {
   // document's number are sealed records. Only the owner's channel opens one.
   // A missing list is empty; a damaged one stops everything, so saving can never drop the documents it couldn't read.
   docs() { const f = join(this.dir, 'docs.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; }
-  saveDocs(list) {
-    const f = join(this.dir, 'docs.json'), tmp = f + '.new';
-    writeFileSync(tmp, JSON.stringify(list, null, 1), { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, f);
-  }
+  saveDocs(list) { saveList(join(this.dir, 'docs.json'), list); }
   // whose: undefined = any, '' = the owner's own, else a company or person, matched without case.
   findDocs(name, whose) {
     const n = String(name).toLowerCase();
