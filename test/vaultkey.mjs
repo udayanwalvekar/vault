@@ -36,5 +36,13 @@ try {
   for (const f of ['store.mjs', 'totp.mjs']) fs.copyFileSync(join(from, f), join(G, f)); fs.writeFileSync(join(G, 'vaultkey'), '#!/bin/sh\necho gone >&2; exit 3\n', { mode: 0o755 });
   const { Store } = await import(join(G, 'store.mjs')); let said = ''; await new Store(dir).add({ origin: 'https://a.example', username: 'u', secret: 'x'.repeat(8e6) }).catch(e => { said = e.message; });
   ok('the helper stopping early is an error, not a crash', said === 'gone', said.slice(0, 80));
+  // The disk fills up half way through saving the list of logins: the save fails, and the list is still the old one.
+  const L = join(dir, 'l'); fs.mkdirSync(L); const list = join(L, 'index.json');
+  const logins = n => Array.from({ length: n }, (_, i) => ({ origin: `https://site${i}.example`, username: 'me@example.com' }));
+  const save = (n, limit) => { try { execFileSync('/bin/sh', ['-c', `trap '' XFSZ; ${limit} exec "$0" --input-type=module -e "$1"`, process.execPath,
+    `import { Store } from ${JSON.stringify(join(G, 'store.mjs'))}; new Store(${JSON.stringify(L)}).saveIndex(${JSON.stringify(logins(n))});`], { stdio: 'pipe' }); return true; } catch { return false; } };
+  const saved = save(3, ''), full = save(200, 'ulimit -f 4;'); let left = -1; try { left = JSON.parse(fs.readFileSync(list, 'utf8')).length; } catch {}
+  ok('a save cut short keeps the old list of logins', saved && !full && left === 3, `${left} logins`);
+  ok('the list is owner-only (600), and the next save works', save(4, '') && JSON.parse(fs.readFileSync(list, 'utf8')).length === 4 && (fs.statSync(list).mode & 0o777) === 0o600);
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 console.log(`${R.filter(Boolean).length} of ${R.length} passed`); process.exit(R.every(Boolean) ? 0 : 1);
