@@ -27,6 +27,7 @@ try {
     ['a command-line tool that wants a browser sign-in', 'Error: not logged in.\nOpen this link in your browser to sign in: https://acme.example/device?code=ABCD-1234'],
     ['a tool naming its own login command', 'You are not authenticated. Run `acme auth login` first.'],
     ['a site that says you must be logged in', 'You must be logged in to view this page.'],
+    ['a fetch sent to the login page of the same site', 'HTTP/1.1 302 Found\nLocation: /login?next=%2Faccount%2Forders\nContent-Length: 0'],
   ];
   const quiet = [
     ['a public page with a Sign in link in its menu', 'link "Home"\nlink "Pricing"\nlink "Sign in"\nheading "Welcome to Acme"\nlink "Log in"'],

@@ -14,7 +14,8 @@ const PASSWORD_BOX = [/<input\b[^>]{0,300}\btype\s*=\s*["']?password/i, /\b(text
 const WALL_WORDS = [/\b(your )?session (has |is )?(expired|timed out|ended)\b/i, /\bplease (sign|log) ?in\b/i, /\byou (must|need to|have to|should) (be )?(sign|log)(ged)? ?in\b/i,
   /\b(sign|log) ?-?in (is )?required\b/i, /\b(sign|log) ?in to (continue|your account|view|access|see)\b/i, /\bnot (currently |yet )?(logged|signed) ?in\b/i, /\byou are (signed|logged) out\b/i, /\bauthentication (is )?required\b/i];
 const LOGIN_PATH = String.raw`(?:login|log-in|log_in|signin|sign-in|sign_in|sso|session\/new|oauth2?\/(?:v\d\/)?auth(?:orize)?|auth\/login|ServiceLogin|identifier)`;
-const MOVED_TO_LOGIN = new RegExp(String.raw`(?:location|redirect(?:ed|ing)?(?: to)?|navigated to|page url|current url|url|landed on)["']?\s*[:=]?\s*["']?(https?:\/\/[^\s"'<>]*\/${LOGIN_PATH}\b[^\s"'<>]*)`, 'i');
+// Where a fetch or a browser ended up: a sign-in address, whole or as a path on the same site ("location: /login?next=...").
+const MOVED_TO_LOGIN = new RegExp(String.raw`(?:location|redirect(?:ed|ing)?(?: to)?|navigated to|page url|current url|url|landed on)["']?\s*[:=]?\s*["']?((?:https?:\/\/[^\s"'<>\/]+)?(?:\/[^\s"'<>]*)?\/${LOGIN_PATH}\b[^\s"'<>]*)`, 'i');
 const CLI_LOGIN = [/\b(?:run|use|try)\s+[`'"]?[\w./-]+(?: auth)? login\b/i, /\bopen (?:this|the following|the) (?:url|link|page) in (?:your|a) (?:web )?browser\b/i,
   /\bto (?:authenticate|log ?in|sign ?in|authorize)[^.\n]{0,40}\b(?:visit|open|go to|browse to)\b/i, /\b(?:visit|open|go to)\b[^\n]{0,60}https?:\/\/[^\s]+[^\n]{0,60}\b(?:to (?:log ?in|sign ?in|authenticate|authorize)|enter (?:the|this) code)\b/i];
 const ANY_URL = /https?:\/\/[^\s"'<>)\]]+/i;
@@ -31,7 +32,7 @@ export function flat(v, max = 300000) {
 export function wall(text, asked = '') {
   if (!text) return null;
   const moved = MOVED_TO_LOGIN.exec(text);
-  if (moved) return { kind: 'page', site: originOf(moved[1]) };
+  if (moved) return { kind: 'page', site: originOf(moved[1]) || originOf(asked) };
   // A command-line tool that prints the link to sign in at: that link's site is the one to sign in to.
   for (const r of CLI_LOGIN) { const m = r.exec(text); if (m) { const u = ANY_URL.exec(text.slice(Math.max(0, m.index - 200), m.index + 400)); return { kind: 'tool', site: u ? originOf(u[0]) : originOf(asked) }; } }
   if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { kind: 'page', site: originOf(asked) };
