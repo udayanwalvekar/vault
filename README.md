@@ -1,6 +1,6 @@
 # Vault
 
-Your AI agents sign in to websites and download files there with your saved passwords and authenticator codes, without ever seeing them. Allow another browser of yours, and Vault signs in there too. Your important documents live in Vault too, sealed.
+Vault signs your AI agents in to websites, and they never see a password. It's not AI, it's a program that types it for them. It types authenticator (2FA) codes, imports your Chrome passwords with 1 click, and keeps your passport and licence too. All sealed with post-quantum ML-KEM plus P-256, all on your Mac. No cloud.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/vault/main/install.sh | bash
