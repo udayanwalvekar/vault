@@ -14,7 +14,8 @@ const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'upd
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites and download files there with your saved
-passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed.
+passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed,
+and go into a site's upload box only where you allowed it.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
