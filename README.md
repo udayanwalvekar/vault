@@ -1,13 +1,13 @@
 # Vault
 
-Give your AI agents the ability to use passwords & 2FA without ever seeing them. Keeps your important docs too. Locally hosted, and post-quantum encrypted.
+Give your AI agents the ability to use passwords, 2FA & important docs without looking at them directly. Locally hosted, and post-quantum encrypted.
 
 - Signs your agents in to websites with your saved passwords.
 - Runs as a normal program, not AI.
 - Works with Claude Code and Codex.
 - Types your authenticator app (2FA) codes too.
 - Imports your Chrome passwords in one go.
-- Keeps important documents, like your passport and driving licence.
+- Keeps your passport, licence and more. Agents can check when they expire.
 - Downloads files for your agents from sites they're signed in to.
 - Seals your passwords, codes and documents with post-quantum encryption (ML-KEM plus P-256).
 - Keeps it all on your Mac. No cloud.
