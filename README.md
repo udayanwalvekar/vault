@@ -1,7 +1,9 @@
 # Vault
 
-Vault is a password manager for your AI agents. It's a program on your Mac, not AI. It signs your agents in to websites, and they never see your passwords.
+Give your AI agents the ability to use passwords & 2FA without ever seeing them. Keeps your important docs too. Locally hosted, and post-quantum encrypted.
 
+- Signs your agents in to websites with your saved passwords.
+- Runs as a normal program, not AI.
 - Works with Claude Code and Codex.
 - Types your authenticator app (2FA) codes too.
 - Imports your Chrome passwords in one go.
