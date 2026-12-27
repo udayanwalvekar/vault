@@ -12,7 +12,8 @@ import { Store } from './store.mjs';
 import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
-import { Share, refusal } from './share.mjs';
+import { Share, refusal, siteIn } from './share.mjs';
+import { Attach, uploadBoxes } from './attach.mjs';
 import { Outside, OutsideBrowser } from './outside.mjs';
 import { ChromeLine, chromeLogin } from './chrome.mjs';
 
@@ -56,6 +57,9 @@ mkdirSync(DOWNLOADING, { recursive: true }); chmodSync(DOWNLOADING, 0o700);
 for (const f of readdirSync(DOWNLOADING)) { try { if (lstatSync(join(DOWNLOADING, f)).isFile()) unlinkSync(join(DOWNLOADING, f)); } catch {} }   // half-done ones from before a restart
 const browser = await new Browser({ profile: join(DIR, 'profile'), headless: process.env.VAULT_HEADED !== '1', downloads: DOWNLOADING }).start();
 const tabs = new Map(); let nextTab = 1;
+// Documents on their way into an upload box (vault attach): plain files only the vault account can open, for ten minutes.
+const attach = new Attach({ dir: DIR }); const docUses = []; let attaching = Promise.resolve();
+const DOC_USES_PER_HOUR = ALLOW_HTTP_LOCAL ? 200 : 20;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
 const fills = (() => { try { return JSON.parse(readFileSync(CAPS_FILE, 'utf8')); } catch { return []; } })();
@@ -158,7 +162,7 @@ browser.on(async m => {
   }
   if (m.method === 'Target.targetDestroyed') {
     popups.delete(m.params.targetId); arriving.delete(m.params.targetId);
-    for (const t of tabs.values()) if (t.targetId === m.params.targetId) { tabs.delete(t.id); t.closed?.(); }   // a sign-in window closes itself when it is done
+    for (const t of tabs.values()) if (t.targetId === m.params.targetId) { tabs.delete(t.id); attach.dropTab(t.id); t.closed?.(); }   // a sign-in window closes itself when it is done
   }
   if (m.method === 'Browser.downloadWillBegin') {
     const { guid, frameId, url, suggestedFilename } = m.params;
@@ -256,7 +260,19 @@ const COMMANDS = {
     tabs.set(t.id, t); return { tab: t.id, url: await t.goto(url) };
   },
   async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; return { url: await t.goto(url) }; },
-  async see({ tab }) { const t = tabOf(tab); return withWindows(t, await t.see()); },
+  async see({ tab }) {
+    const t = tabOf(tab); const r = await t.see();
+    // Upload boxes are pointed out, so an agent knows where one of the owner's documents can go (vault attach).
+    try {
+      const boxes = await uploadBoxes(t);
+      if (boxes.length) {
+        let shown = 0;
+        r.page = r.page.split('\n').map(l => { const m = /^\[(\d+)\] /.exec(l); if (m && boxes.includes(Number(m[1]))) { shown++; return l + ' (upload box: vault attach puts one of the owner\'s documents here)'; } return l; }).join('\n');
+        if (!shown) r.page += '\n(this page has an upload box that is not drawn: for vault attach, give the ref of the button that opens its file picker)';
+      }
+    } catch {}
+    return withWindows(t, r);
+  },
   async click({ tab, ref }) { const t = tabOf(tab); lastClick = { tab: t, at: Date.now() };
     // A sign-in window closes itself on the last click: say so at once, or the click waits for an answer that never comes.
     const closed = new Promise(r => { t.closed = () => r(null); }), clicked = t.click(Number(ref)); clicked.catch(() => {});
@@ -271,7 +287,7 @@ const COMMANDS = {
     const far = away.get(Number(tab)); if (far) { if (far.busy) throw new Error(BUSY); await closeAway(far); return { ok: true }; }
     const t = tabOf(tab);
     await closeUnused(t);
-    await t.close(); tabs.delete(t.id); return { ok: true };
+    await t.close(); tabs.delete(t.id); attach.dropTab(t.id); return { ok: true };
   },
   async tabs() { return { tabs: [...await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?'), opened_by: t.openedBy ?? undefined }))), ...[...away.values()].map(t => ({ tab: t.id, url: t.asked, in: t.outside }))] }; },
   // vault download tab=N ref=R (click a download link or button) or url=https://... (open a file's address).
@@ -299,8 +315,36 @@ const COMMANDS = {
   async status() { return { version: VERSION, locked: store.locked, logins: store.index().length, documents: (() => { try { return store.docs().length; } catch { return 'unreadable'; } })(), tabs: tabs.size + away.size + (chromeBusy ? 1 : 0) + running().length /* a running download holds off updates like an open tab */, downloading: running().length, idle: Math.round((Date.now() - lastUsed) / 1000) }; },
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
-    return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number })),
-      note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent' };
+    return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number, use_on: d.sites?.length ? d.sites : undefined })),
+      note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent. vault attach puts a document into an upload box on the sites listed under use_on' };
+  },
+  // vault attach tab=N ref=R doc="Passport" [page=1] [for=<company>]: puts the document's files into an upload box of the
+  // page, on a site the owner allowed for it. ref is the upload box, or the button that opens its file picker. The agent
+  // hears that it was done; it never gets a file.
+  async attach({ tab, ref, doc, page, for: whoseArg }) {
+    if (store.locked) return LOCKED;
+    if (ref === undefined || !Number.isInteger(Number(ref)) || !doc) throw new Error('give tab=, ref= (the upload box, or the button that opens the file picker) and doc="<name>" (vault docs lists them)');
+    const t = tabOf(tab);
+    // The page that opened a window can send it elsewhere at any moment, so a document only goes into a tab of the vault's own.
+    if (t.openedBy !== undefined) return { result: 'own_tab_first', why: 'this window was opened by another page, which can still send it elsewhere. Open the form in a tab of your own (vault open) and attach there' };
+    const whose = whoseArg === undefined ? undefined : ['me', 'owner'].includes(String(whoseArg).toLowerCase()) ? '' : String(whoseArg);
+    const found = store.findDocs(String(doc).trim(), whose);
+    if (!found.length) return { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` };
+    if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
+    const d = found[0], origin = originOf(await t.url());
+    const allow = `vault docs allow ${origin} "${d.name}"${d.whose ? ' --for "' + d.whose + '"' : ''}`;
+    if (!origin || !d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}. Tell the owner the site and the document. They allow it in their own Terminal with: ${allow}` };
+    const n = d.files.length, p = page === undefined ? 0 : Number(page);
+    if (page !== undefined && !(Number.isInteger(p) && p >= 1 && p <= n)) return { result: 'no_page', pages: n, why: `"${d.name}" has ${n} file${n === 1 ? '' : 's'}: page=1${n > 1 ? ' to page=' + n : ''}` };
+    const hourAgo = Date.now() - 3600e3; while (docUses.length && docUses[0] < hourAgo) docUses.shift();
+    if (docUses.length >= DOC_USES_PER_HOUR) return { result: 'capped', why: `at most ${DOC_USES_PER_HOUR} documents an hour go into upload boxes` };
+    docUses.push(Date.now());
+    // One at a time: the file picker a click opens must be this command's own.
+    const run = attaching.catch(() => {}).then(async () => {
+      t.busy = true;
+      try { return await attach.put(t, Number(ref), { name: d.name, origin, files: await store.docFiles(d, p) }); } finally { t.busy = false; }
+    });
+    attaching = run; return run;
   },
   // vault share tab=N: hands the site on this tab, signed in, to the browser the owner named for it. Only sites the owner
   // allowed; the agent gets a yes or no, never a cookie. Without tab=, the sites that are allowed.
@@ -315,7 +359,7 @@ const COMMANDS = {
   },
   // The other browsers the owner lets the vault sign in to directly.
   async browser() { return { browsers: [...outside.list().map(e => ({ in: e.port })), ...(chrome.paired ? [{ in: 'chrome', open: chrome.up }] : [])] }; },
-  async lock() { cutAway(); chrome.cut(); await store.lock(); return { locked: true }; },
+  async lock() { cutAway(); chrome.cut(); attach.dropAll(); await store.lock(); return { locked: true }; },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
   // vault login in=9224 url=<sign-in page>: signs in inside that browser, in a tab of the vault's own there, closed when
@@ -494,7 +538,7 @@ const server = net.createServer(conn => {
     let res;
     if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args, String(caller).slice(0, 80)); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
+    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), doc: cmd === 'attach' ? String(args.doc ?? '').slice(0, 60) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
     if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });
@@ -546,8 +590,29 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     return { saved: true, replaced: r.replaced, files: out.length, number: !!number };
   }
 }
+// vault docs allow <site> "<name>" ...: the owner lets agents put those documents into upload boxes on that one site.
+// vault docs allow <site> off: no document goes there any more. Names are matched whole, and all of them or none.
+function docsAllow(head) {
+  const origin = siteIn(String(head.site ?? ''), ALLOW_HTTP_LOCAL);
+  if (!origin) return { error: 'give the site as https://host, then the documents: vault docs allow https://site.example "PAN card"' };
+  if (head.off) return { stopped: store.stopDocs(origin), origin };
+  const names = Array.isArray(head.names) ? head.names.map(String) : [];
+  if (!names.length || names.length > 20) return { error: 'name the documents agents may use there, like "PAN card" (vault docs lists them), or off to stop' };
+  const whose = docWhose(head.whose); const ids = [], said = [];
+  for (const raw of names) {
+    const name = raw.trim(); if (!docName(name)) return { error: `"${raw.slice(0, 60)}" is not a document name` };
+    const found = store.findDocs(name, whose);
+    if (!found.length) return { error: `no document called "${name}"${whose ? ' for ' + whose : ''}. vault docs lists them. Nothing was allowed` };
+    if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours. Nothing was allowed` };
+    if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
+    ids.push(found[0].id); said.push(found[0].name);
+  }
+  store.allowDocs(ids, origin);
+  return { allowed: origin, documents: said };
+}
 async function docsAdmin(head, body) {
   if (head.action === 'add') return docsAdd(head, body);
+  if (head.action === 'allow') return docsAllow(head);
   const n = docNames(head); if (n.error) return n;
   const { name, whose } = n;
   const found = store.findDocs(name, whose);
@@ -640,5 +705,5 @@ admin.listen(ADMIN_SOCK, () => chmodSync(ADMIN_SOCK, 0o600));
 // Installed, the owner's group may connect to the socket; in tests only the owner.
 server.listen(SOCK, () => { chmodSync(SOCK, process.env.VAULT_SOCK_GROUP === '1' ? 0o660 : 0o600); log({ event: 'started' }); console.log('gateway ready'); });
 
-const stop = async () => { server.close(); admin.close(); codes.close(); cutAway(); chrome.close(); await browser.stop(); process.exit(0); };
+const stop = async () => { server.close(); admin.close(); codes.close(); cutAway(); chrome.close(); attach.dropAll(); await browser.stop(); process.exit(0); };
 process.on('SIGTERM', stop); process.on('SIGINT', stop);

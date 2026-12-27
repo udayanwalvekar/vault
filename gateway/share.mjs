@@ -32,7 +32,7 @@ export function siteCookies(cookies, origin) {
 }
 
 // "https://www.site.example/" as people paste it -> the exact site, or null.
-function siteIn(text, allowLocal) {
+export function siteIn(text, allowLocal) {
   try { const u = new URL(text); return (u.protocol === 'https:' || (allowLocal && u.protocol === 'http:' && u.hostname === '127.0.0.1')) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
 }
 export const refusal = origin => { const g = groupOf(String(origin).replace(/\.+(?=(:\d+)?$)/, ''));   // bank.example. is bank.example

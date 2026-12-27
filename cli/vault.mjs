@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'download', 'downloads', 'share', 'browser'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
@@ -28,6 +28,7 @@ For agents (the skill explains each step):
   vault download tab=N ref=R | url=https://...  download a file in the vault's browser (signed in as the owner)
   vault downloads [clear=ID]                    downloads and where each finished file is; clear= deletes one
   vault docs                                    the owner's documents, by name only (never a file or a number)
+  vault attach tab=N ref=R doc="Passport" [page=1]   put a document into an upload box, on a site the owner allowed
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
 For you, in your own Terminal (each asks for your Mac password or Touch ID):
@@ -48,6 +49,8 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
                                save its number too, or replace one already there (a new one needs no Touch ID)
   vault docs open "PAN card" [--for <company>]   open it in Preview; the copies delete themselves in 30 minutes
+  vault docs allow https://site.example "PAN card" ["Passport" ...]   let agents put those into upload boxes there
+  vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
   vault update                 update now (it also updates itself once a day)
@@ -214,9 +217,10 @@ async function docsCommand([action, ...args]) {
   const usage = 'usage: vault docs                         your documents, by name\n'
     + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
     + '       vault docs open "PAN card" [--for <company>]\n'
+    + '       vault docs allow https://site.example "PAN card" ["Passport" ...] [--for <company>]   (or: off)\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
-  if (!['add', 'open', 'remove'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
+  if (!['add', 'open', 'remove', 'allow'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
   const pos = []; const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -225,6 +229,18 @@ async function docsCommand([action, ...args]) {
     else if (a === '--replace' && action === 'add') flags.replace = true;
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
+  }
+  if (action === 'allow') {
+    // The site first, then the documents agents may put into upload boxes there, or off. Yours: it asks for Touch ID.
+    const [site, ...names] = pos;
+    let ok = false; try { const u = new URL(site); ok = u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch {}
+    if (!ok) return bad('give the site as https://host, then the documents');
+    if (flags.until !== undefined) return bad('allow takes no --until');
+    if (!names.length) return bad('name the documents agents may use there, like "PAN card", or off to stop');
+    let who = flags.for === undefined ? '-' : flags.for.trim();
+    if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(who.toLowerCase())) who = 'me';
+    if (!who || who.length > 40) return bad('--for takes a name of up to 40 characters');
+    return asOwner(['docs', 'allow', site, who, ...names]);
   }
   const [name, ...files] = pos;
   if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
@@ -271,6 +287,6 @@ function docsText(out) {
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (!r.documents.length) return 'No documents yet. Add one with: vault docs add "PAN card" scan.pdf\n';
   const lines = r.documents.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name))
-    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}`);
+    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? '\n    agents may upload it on: ' + d.use_on.map(clean).join(', ') : ''}`);
   return lines.join('\n') + `\n\nOpen one with: vault docs open "<name>" (asks for your Touch ID or password).\n`;
 }
