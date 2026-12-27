@@ -337,7 +337,7 @@ fi
 # (cli/agents.mjs). Done as the owner, never as root, in the owner's own files; whatever happens there, the update stands.
 if [ -z "$INST" ] && [ -n "${OWNER:-}" ] && [ "$OWNER" != root ] && id "$OWNER" >/dev/null 2>&1; then
   OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory 2>/dev/null | awk '{print $2}') || OWNER_HOME=''
-  if [ -n "$OWNER_HOME" ] && [ -d "$OWNER_HOME" ]; then
+  if [ -n "$OWNER_HOME" ] && [ -d "$OWNER_HOME" ] && [ -f "$APP/cli/agents.mjs" ]; then
     ( cd / && sudo -u "$OWNER" env HOME="$OWNER_HOME" VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync --quiet </dev/null >/dev/null 2>&1 ) || true
   fi
 fi

@@ -105,7 +105,8 @@ if [ -z "$INST" ]; then
     if [ -e "$d" ] && [ ! -e "$d/.from-vault" ]; then say "Skipped the agents' skill in $d: one is already there."; continue; fi
     mkdir -p "$d" && cp "$APP/skill/SKILL.md" "$d/SKILL.md" && : > "$d/.from-vault"
   done
-  VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync </dev/null || true
+  # (An installer newer than the release it installs finds no such file, and skips this.)
+  if [ -f "$APP/cli/agents.mjs" ]; then VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync </dev/null || true; fi
 fi
 
 # The welcome, and the offer to bring in your Chrome passwords. Only when someone is watching.
