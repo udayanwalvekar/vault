@@ -333,7 +333,7 @@ if [ -L "$L" ] && [ "$(readlink "$L")" = "$APP/bin/vault" ]; then :
 elif [ ! -e "$L" ] && [ ! -L "$L" ]; then mkdir -p /usr/local/bin && ln -s "$APP/bin/vault" "$L" || echo "Note: could not add $L; Vault's command is $APP/bin/vault"
 else echo "Note: $L is another program, so Vault's command is $APP/bin/vault"
 fi
-# The owner's agents follow the new version: the skill, and the note and checks that make them use Vault by themselves
+# The owner's agents follow the new version: the skill, and the note and check that make them use Vault by themselves
 # (cli/agents.mjs). Done as the owner, never as root, in the owner's own files; whatever happens there, the update stands.
 if [ -z "$INST" ] && [ -n "${OWNER:-}" ] && [ "$OWNER" != root ] && id "$OWNER" >/dev/null 2>&1; then
   OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory 2>/dev/null | awk '{print $2}') || OWNER_HOME=''

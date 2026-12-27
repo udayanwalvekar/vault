@@ -46,7 +46,7 @@ else
   say "  - install the program in /Library/AgentVault${INST:+-$INST}, with its own copies of Node.js and Google Chrome"
   say "  - start it at boot, and check once a day for a newer release signed by its maker"
   say "  - add the vault command to /usr/local/bin"
-  say "  - tell your agents about it: a skill, a short note and two small checks in Claude Code and Codex, in your own"
+  say "  - tell your agents about it: a skill, a short note and one small check in Claude Code and Codex, in your own"
   say "    account (no administrator needed), so they use Vault at a login page by themselves. vault nudges off undoes it"
   say ""
   say "  macOS may then ask to let your terminal app \"administer your computer\": that is for making the hidden"
@@ -96,8 +96,8 @@ ROOT
 APP=/Library/AgentVault${INST:+-$INST}
 SOCK=/Library/AgentVault${INST:+-$INST}-run/gateway.sock
 # Your agents: the skill that explains Vault, and what makes them use it by themselves (a note in front of every
-# Claude Code and Codex chat, and two checks in Claude Code). Only where Claude Code or Codex lives, never over a skill
-# you wrote yourself. vault nudges off takes the note and the checks out again.
+# Claude Code and Codex chat, and a check in Claude Code). Only where Claude Code or Codex lives, never over a skill
+# you wrote yourself. vault nudges off takes the note and the check out again.
 if [ -z "$INST" ]; then
   for base in "$HOME/.claude/skills" "$HOME/.codex/skills"; do
     [ -d "$(dirname "$base")" ] || continue

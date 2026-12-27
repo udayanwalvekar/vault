@@ -64,7 +64,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
 // Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote), and
-// so do the note and the checks that remind them to use Vault (cli/agents.mjs). The first command after an update says
+// so do the note and the check that remind them to use Vault (cli/agents.mjs). The first command after an update says
 // so once.
 async function keepUp() {
   if (asRoot || !APP) return;
@@ -98,7 +98,7 @@ function asOwner(args, { asked = false, quiet = false } = {}) {
 
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
-// Claude Code's two checks (set up by cli/agents.mjs): they answer on stdout and never fail.
+// Claude Code's check (set up by cli/agents.mjs): it answers on stdout and never fails.
 if (cmd === 'hook') { if (!asRoot) await (await import('./hook.mjs')).run(rest[0]); process.exit(0); }
 await keepUp();
 // vault nudges on | off: whether Vault reminds your agents to use it. Your own files, so no password.
@@ -174,7 +174,7 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'codes') process.exit(codesCommand(rest));
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
-    try { (await import('./agents.mjs')).sync({ app: APP, nudges: false }); } catch {}   // its note and checks leave Claude Code and Codex
+    try { (await import('./agents.mjs')).sync({ app: APP, nudges: false }); } catch {}   // its note and check leave Claude Code and Codex
     for (const base of ['.claude/skills', '.codex/skills']) {
       const dir = join(homedir(), base, 'vault'); if (existsSync(join(dir, '.from-vault'))) rmSync(dir, { recursive: true, force: true });
     }
