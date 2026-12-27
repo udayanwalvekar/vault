@@ -95,7 +95,7 @@ try {
   let t = (await call('open', { url: A + '/form' })).tab, view = await call('see', { tab: t });
   const box = refOf(view, /\[(\d+)\] [^\n]*\(upload box/);
   let r = await call('attach', { tab: t, ref: box, doc: 'PAN card', page: 1 });
-  check('before the owner allows it, nothing is attached, and the agent is told the owner\'s command', r.result === 'not_allowed' && r.why.includes(`vault docs allow ${A} "PAN card"`) && plainFiles().length === 0 && box !== null, JSON.stringify(r).slice(0, 200));
+  check('before the owner allows it, nothing is attached, and the agent is told the owner\'s command', r.result === 'not_allowed' && r.reply.includes(`vault docs allow ${A} "PAN card"`) && /Nothing was uploaded/.test(r.reply) && plainFiles().length === 0 && box !== null, JSON.stringify(r).slice(0, 200));
 
   // 2. An agent can't allow it for itself: the agents' socket has no such command.
   await call('docs', { action: 'allow', site: A, names: 'PAN card' });

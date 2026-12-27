@@ -333,7 +333,7 @@ const COMMANDS = {
     if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
     const d = found[0], origin = originOf(await t.url());
     const allow = `vault docs allow ${origin} "${d.name}"${d.whose ? ' --for "' + d.whose + '"' : ''}`;
-    if (!origin || !d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}. Tell the owner the site and the document. They allow it in their own Terminal with: ${allow}` };
+    if (!origin || !d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached`, reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allow}  Then tell me to carry on.` };
     const n = d.files.length, p = page === undefined ? 0 : Number(page);
     if (page !== undefined && !(Number.isInteger(p) && p >= 1 && p <= n)) return { result: 'no_page', pages: n, why: `"${d.name}" has ${n} file${n === 1 ? '' : 's'}: page=1${n > 1 ? ' to page=' + n : ''}` };
     const hourAgo = Date.now() - 3600e3; while (docUses.length && docUses[0] < hourAgo) docUses.shift();
