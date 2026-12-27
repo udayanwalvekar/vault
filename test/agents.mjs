@@ -109,6 +109,19 @@ try {
   const odd = sync({ home: B, cmd: CMD, skill: 'x' });
   check('a home without Claude Code or Codex gets nothing; settings that are not JSON, a rules file of the owner\'s and a linked Codex file are left alone', nothingDone.length === 0 && !existsSync(join(none, '.claude')) && !existsSync(join(none, '.codex'))
     && read(join(B, '.claude/settings.json')).includes('// my comment') && read(join(B, '.claude/rules/vault.md')) === '# My own notes about HashiCorp Vault\n' && read(join(B, '.claude/CLAUDE.md')) === '# Global rules\n' && odd.some(d => /not plain JSON/.test(d)), odd.join(', '));
+  // 9. What a review found: a page built to make the patterns slow, odd settings, and files left behind.
+  const slow = ['url/'.repeat(70000), 'https://'.repeat(35000), 'location: ' + '/a'.repeat(140000), '<input '.repeat(40000), ('visit ' + 'z'.repeat(55) + ' https://a ').repeat(4000)];
+  const t0 = Date.now(); for (const t of slow) { wall(t, 'https://a.example'); wall(t, '', true); } const took = Date.now() - t0;
+  check('a page built to make the check slow does not (it took 18 seconds before)', took < 1500, took + ' ms for five pages of 280 KB');
+  check('the site named is the sign-in page\'s own, never one the page names', wall('https://login.evil.example/?redirect_uri=https%3A%2F%2Faccounts.google.com%2Fx&client_id=abc').site === 'https://login.evil.example');
+  const C = home('shapes'); mkdirSync(join(C, '.claude/settings.json'), { recursive: true }); mkdirSync(join(C, '.codex'));   // settings.json is a folder here
+  const shapes = sync({ home: C, cmd: CMD, skill: 'x' });
+  check('odd settings stop nothing else and leave nothing behind', withHooks('{"hooks":{"PostToolUse":{"a":1}}}', CMD) === null && withHooks('{"hooks":7}', CMD) === null && shapes.includes('note for Claude Code') && shapes.includes('note for Codex')
+    && !existsSync(join(C, '.claude/settings.json.vault-new')) && withHooks('{\n\t"model": "opus"\n}', CMD).includes('\n\t"model"') && !withHooks('{"a":1}', '').endsWith('\n'), shapes.join(', '));
+  const D = home('made'); mkdirSync(join(D, '.claude')); mkdirSync(join(D, '.codex'));
+  sync({ home: D, cmd: CMD, skill: 'x' }); const wasMade = existsSync(join(D, '.claude/settings.json')) && existsSync(join(D, '.codex/AGENTS.md')) && existsSync(join(D, '.claude/rules/vault.md'));
+  nudges('off', { home: D, cmd: CMD, skill: 'x' });
+  check('files Vault made itself are removed again, not left empty', wasMade && !existsSync(join(D, '.claude/settings.json')) && !existsSync(join(D, '.codex/AGENTS.md')) && !existsSync(join(D, '.claude/rules')));
   check('the helpers hold: a block is replaced, not doubled, and removing it restores the text', withBlock(withBlock('a\n', 'one'), 'two').match(/vault:start/g).length === 1 && withBlock(withBlock('a\n', 'one'), '') === 'a\n' && withBlock(null, '') === '' && withHooks('[1]', CMD) === null && JSON.parse(withHooks(null, CMD)).hooks.PostToolUse.length === 1 && !JSON.parse(withHooks(JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: CMD + ' hook stop' }] }] } }), CMD)).hooks.Stop);
 } catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
 

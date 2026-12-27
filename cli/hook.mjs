@@ -7,7 +7,7 @@
 //
 // How it was tuned (Dec 2026), so nobody re-adds what failed: replayed over the owner's own chats, on 51 real sign-ins
 // that Vault could have done and the agent didn't try, and 600 ordinary chats.
-//   - As it is: speaks at about half of the missed sign-ins (27 of 51), and in 2 to 4 ordinary chats in 100.
+//   - As it is: speaks at about half of the missed sign-ins (27 of 51), and in 3 to 4 ordinary chats in 100.
 //   - Counting every shell command: 35 of 51, but 13 ordinary chats in 100, nearly all of them the owner's own notes and
 //     guides, which talk about signing in all the time. Hence the rule about commands that print files, below.
 //   - A second check at the end of a turn ("you are asking the owner to sign in: try Vault first") caught 2 of 51 and
@@ -23,19 +23,19 @@ const WALL_WORDS = [/\b(your )?session (has |is )?(expired|timed out|ended)\b/i,
   /\b(sign|log) ?-?in (is )?required\b/i, /\b(sign|log) ?in to (continue|your account|view|access|see)\b/i, /\bnot (currently |yet )?(logged|signed) ?in\b/i, /\byou are (signed|logged) out\b/i];
 const LOGIN_PATH = String.raw`(?:login|log-in|log_in|signin|sign-in|sign_in|sso|session\/new|oauth2?\/(?:v\d\/)?auth(?:orize)?|auth\/login|ServiceLogin|identifier)`;
 // Where a fetch or a browser ended up: a sign-in address, whole or as a path on the same site ("location: /login?next=...").
-const MOVED_TO_LOGIN = new RegExp(String.raw`(?:location|redirect(?:ed|ing)?(?: to)?|navigated to|page url|current url|url|landed on)["']?\s*[:=]?\s*["']?((?:https?:\/\/[^\s"'<>\/]+)?(?:\/[^\s"'<>]*)?\/${LOGIN_PATH}\b[^\s"'<>]*)`, 'i');
+// Every run of characters below has a length limit: what a page prints is not to be trusted, and a pattern with no
+// limits could be made to take seconds on a page built for it (found in review: 18 s on 280 KB of "url/url/url/...").
+const MOVED_TO_LOGIN = new RegExp(String.raw`(?:location|redirect(?:ed|ing)?(?: to)?|navigated to|page url|current url|url|landed on)["']?\s{0,4}[:=]?\s{0,4}["']?((?:https?:\/\/[^\s"'<>\/]{1,255})?(?:\/[^\s"'<>]{0,300})?\/${LOGIN_PATH}\b[^\s"'<>]{0,300})`, 'i');
 // A sign-in address that carries where to go back to afterwards: the mark of having been sent there, wherever it is printed.
 const BACK_PARAM = String.raw`(?:next|redirect|redirect_uri|redirect_url|redirectTo|return_to|returnTo|return|continue|callbackUrl|callback|destination|ReturnUrl|from|rd|client_id)`;
-const SENT_TO_LOGIN = [new RegExp(String.raw`(https?:\/\/[^\s"'<>]*\/${LOGIN_PATH}\b[^\s"'<>]*[?&]${BACK_PARAM}=[^\s"'<>&]{2,}[^\s"'<>]*)`, 'i'),
-  new RegExp(String.raw`(https?:\/\/(?:login|accounts?|auth|signin|sso|id)\.[^\s"'<>\/]+\/[^\s"'<>]*[?&]${BACK_PARAM}=[^\s"'<>&]{2,}[^\s"'<>]*)`, 'i')];
+const SENT_TO_LOGIN = [new RegExp(String.raw`(https?:\/\/[^\s"'<>]{0,300}\/${LOGIN_PATH}\b[^\s"'<>]{0,300}[?&]${BACK_PARAM}=[^\s"'<>&]{2})`, 'i'),
+  new RegExp(String.raw`(https?:\/\/(?:login|accounts?|auth|signin|sso|id)\.[^\s"'<>\/]{1,255}\/[^\s"'<>]{0,300}[?&]${BACK_PARAM}=[^\s"'<>&]{2})`, 'i')];
 // A page whose own title says it is the sign-in page.
-const LOGIN_TITLE = /(?:title|"t")["']?\s*[:=]\s*["']?(?:sign in|log in|login|sign-in)\b/i;
-const CLI_LOGIN = [/\b(?:run|use|try)\s+[`'"]?[\w./-]+(?: auth)? login\b/i, /\bopen (?:this|the following|the) (?:url|link|page) in (?:your|a) (?:web )?browser\b/i,
-  /\bto (?:authenticate|log ?in|sign ?in|authorize)[^.\n]{0,40}\b(?:visit|open|go to|browse to)\b/i, /\b(?:visit|open|go to)\b[^\n]{0,60}https?:\/\/[^\s]+[^\n]{0,60}\b(?:to (?:log ?in|sign ?in|authenticate|authorize)|enter (?:the|this) code)\b/i];
-const ANY_URL = /https?:\/\/[^\s"'<>)\]]+/i;
+const LOGIN_TITLE = /(?:title|"t")["']?\s{0,4}[:=]\s{0,4}["']?(?:sign in|log in|login|sign-in)\b/i;
+const CLI_LOGIN = [/\b(?:run|use|try)\s{1,4}[`'"]?[\w./-]{1,80}(?: auth)? login\b/i, /\bopen (?:this|the following|the) (?:url|link|page) in (?:your|a) (?:web )?browser\b/i,
+  /\bto (?:authenticate|log ?in|sign ?in|authorize)[^.\n]{0,40}\b(?:visit|open|go to|browse to)\b/i, /\b(?:visit|open|go to)\b[^\n]{0,60}https?:\/\/[^\s]{1,300}[^\n]{0,60}\b(?:to (?:log ?in|sign ?in|authenticate|authorize)|enter (?:the|this) code)\b/i];
+const ANY_URL = /https?:\/\/[^\s"'<>)\]]{1,2000}/i;
 const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } };
-// A sign-in page on a company's login service names the site it will go back to: that site is the one being signed in to.
-const backTo = u => { try { return originOf(new URL(u).searchParams.get('redirect_uri') || ''); } catch { return null; } };
 
 // Everything a tool answered, as one text (answers come as text, lists or objects).
 export function flat(v, max = 300000) {
@@ -46,9 +46,11 @@ export function flat(v, max = 300000) {
 
 // { kind: 'page' | 'tool', site } if the text shows a sign-in wall, else null. `asked` is the address the agent asked for.
 // sureOnly: the text may be the owner's own files. Only an address that was plainly sent to a sign-in page counts there.
+const LOOK = 64000;   // a wall shows at the top of what a tool printed, or at the very end
 export function wall(text, asked = '', sureOnly = false) {
   if (!text) return null;
-  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { kind: 'page', site: backTo(m[1]) || originOf(m[1]) }; }
+  if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
+  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { kind: 'page', site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
   if (sureOnly) return null;
   const moved = MOVED_TO_LOGIN.exec(text);
   if (moved) return { kind: 'page', site: originOf(moved[1]) || originOf(asked) };

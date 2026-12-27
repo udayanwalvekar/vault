@@ -3,8 +3,9 @@
 //   1. a short note that is in front of every Claude Code and Codex chat (when a sign-in is in the way: Vault first), and
 //   2. one small check in Claude Code, which speaks up when a tool's result looks like a sign-in wall.
 // Everything here is the owner's own files, written as the owner, and only where Claude Code or Codex already lives.
-// Nothing an owner wrote is replaced. `vault nudges off` takes all of it out again and keeps it out.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// Nothing an owner wrote is replaced. `vault nudges off` takes all of it out again and keeps it out: their own words and
+// settings stay, and a file Vault made itself is removed rather than left empty.
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,13 +33,20 @@ export const NOTE = note();
 
 const read = f => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 const same = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
-// Written beside the file, then swapped in, through a link if the file is one (dotfiles are often linked).
+// Written beside the file, then swapped in, through a link if the file is one (dotfiles are often linked). If it can't
+// be done, nothing is left behind.
 function write(file, text) {
   let real = file; try { real = realpathSync(file); } catch {}
   const tmp = real + '.vault-new';
   let mode = 0o644; try { mode = statSync(real).mode & 0o777; } catch {}
-  writeFileSync(tmp, text, { mode }); renameSync(tmp, real);
+  try { writeFileSync(tmp, text, { mode }); renameSync(tmp, real); } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
+// Something other than a plain file sits where the file should be (a folder, say): left alone.
+const odd = f => { try { return !statSync(f).isFile(); } catch { return false; } };
+// Which files Vault itself made, so that taking its part out again can remove a file that would otherwise be left empty.
+const madeFile = home => join(home, '.config/vault/made.json');
+const made = home => { try { const m = JSON.parse(readFileSync(madeFile(home), 'utf8')); return m && typeof m === 'object' ? m : {}; } catch { return {}; } };
+const setMade = (home, k, v) => { const m = made(home); if (!!m[k] === v) return; if (v) m[k] = true; else delete m[k]; mkdirSync(dirname(madeFile(home)), { recursive: true }); writeFileSync(madeFile(home), JSON.stringify(m)); };
 
 // The check, as Claude Code's settings.json takes it. `cmd` is Vault's own command, in its root-owned folder.
 // Only browser-like tools, web fetches and the shell are looked at: that is where sign-in walls turn up.
@@ -51,19 +59,22 @@ function hooksFor(cmd) {
     PostToolUseFailure: { matcher: TOOLS, hooks: [{ type: 'command', command: `${cmd} hook post`, timeout: 5 }] },
   };
 }
-// The owner's settings with Vault's checks taken out (and put in again, if `cmd` is given). null: can't be read as JSON.
+// The owner's settings with Vault's check taken out (and put in again, if `cmd` is given), in the owner's own indent.
+// null: it can't be read as JSON, or has a shape Vault doesn't know, and is left as it is.
 export function withHooks(text, cmd) {
   let s; try { s = text === null || !text.trim() ? {} : JSON.parse(text); } catch { return null; }
   if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
-  const hooks = s.hooks && typeof s.hooks === 'object' && !Array.isArray(s.hooks) ? s.hooks : {};
+  if (s.hooks !== undefined && (!s.hooks || typeof s.hooks !== 'object' || Array.isArray(s.hooks))) return null;
+  const hooks = s.hooks || {};
   for (const ev of Object.keys(hooks)) {
     if (!Array.isArray(hooks[ev])) continue;
     hooks[ev] = hooks[ev].map(g => g && Array.isArray(g.hooks) ? { ...g, hooks: g.hooks.filter(h => !ours(h)) } : g).filter(g => !(g && Array.isArray(g.hooks) && !g.hooks.length));
     if (!hooks[ev].length) delete hooks[ev];
   }
-  if (cmd) for (const [ev, g] of Object.entries(hooksFor(cmd))) hooks[ev] = [...(hooks[ev] || []), g];
+  if (cmd) for (const [ev, g] of Object.entries(hooksFor(cmd))) { if (hooks[ev] !== undefined && !Array.isArray(hooks[ev])) return null; hooks[ev] = [...(hooks[ev] || []), g]; }
   if (Object.keys(hooks).length) s.hooks = hooks; else delete s.hooks;
-  return JSON.stringify(s, null, 2) + '\n';
+  const indent = text ? (/^([ \t]+)"/m.exec(text) || [])[1] ?? 2 : 2;
+  return JSON.stringify(s, null, indent) + (text === null || !text.trim() || text.endsWith('\n') ? '\n' : '');
 }
 
 // A block of Vault's own inside a file the owner writes (Codex reads one file, AGENTS.md).
@@ -89,31 +100,41 @@ export function sync({ home = homedir(), app = '', cmd = app ? join(app, 'bin/va
     const dir = join(base, 'skills/vault'); if (!existsSync(join(dir, '.from-vault'))) continue;
     if (read(join(dir, 'SKILL.md')) !== skill) { writeFileSync(join(dir, 'SKILL.md'), skill); did.push('skill'); }
   }
+  // Each file by itself: one that can't be written must not stop the others.
+  const each = (what, f) => { try { f(); } catch (e) { did.push(`${what} could not be written (${e.code || e.message})`); } };
   // 2. Claude Code: the note as a rules file of Vault's own, and the check in settings.json.
   if (existsSync(claude)) {
-    const rule = join(claude, 'rules/vault.md'), have = read(rule), want = nudges ? MARK + '\n\n' + note(cmd || undefined) : null;
-    if (have === null || have.startsWith(MARK)) {
-      if (want && have !== want) { mkdirSync(dirname(rule), { recursive: true }); write(rule, want); did.push('note for Claude Code'); }
-      if (!want && have !== null) { rmSync(rule, { force: true }); did.push('note for Claude Code removed'); }
-    }
-    const file = join(claude, 'settings.json'), now = read(file), next = withHooks(now, nudges && cmd ? cmd : '');
-    if (next === null) did.push('settings.json is not plain JSON, so the check was left as it is');
-    else {
-      // Written only when something of Vault's changes, so the owner's own layout of the file is left alone otherwise.
+    each('the note for Claude Code', () => {
+      const rule = join(claude, 'rules/vault.md'), have = read(rule), want = nudges ? MARK + '\n\n' + note(cmd || undefined) : null;
+      if (odd(rule) || !(have === null || have.startsWith(MARK))) return;   // the owner's own file of that name stays
+      if (want && have !== want) { if (!existsSync(dirname(rule))) { mkdirSync(dirname(rule), { recursive: true }); setMade(home, 'rules', true); } write(rule, want); did.push('note for Claude Code'); }
+      if (!want && have !== null) {
+        rmSync(rule, { force: true }); did.push('note for Claude Code removed');
+        if (made(home).rules) { try { if (!readdirSync(dirname(rule)).length) rmdirSync(dirname(rule)); } catch {} setMade(home, 'rules', false); }
+      }
+    });
+    each('the check for Claude Code', () => {
+      const file = join(claude, 'settings.json'), now = read(file), on = nudges && !!cmd, next = withHooks(now, on ? cmd : '');
+      if (odd(file) || next === null) { did.push('settings.json is not plain JSON, so the check was left as it is'); return; }
+      // Written only when something of Vault's changes; then in the owner's own indent, though not always byte for byte.
       const unchanged = now !== null && JSON.stringify(JSON.parse(now)) === JSON.stringify(JSON.parse(next));
-      if (!unchanged && (now !== null || (nudges && cmd))) { write(file, next); did.push(nudges && cmd ? 'check for Claude Code' : 'check for Claude Code removed'); }
-    }
+      if (unchanged || (now === null && !on)) return;
+      if (!on && made(home).settings && next.trim() === '{}') { rmSync(file, { force: true }); setMade(home, 'settings', false); did.push('check for Claude Code removed'); return; }
+      if (now === null) setMade(home, 'settings', true);
+      write(file, next); did.push(on ? 'check for Claude Code' : 'check for Claude Code removed');
+    });
   }
   // 3. Codex: the same note, as a marked block in its one instructions file. Not when that file is Claude's own file
   // under another name (some people link the two), since Claude already has the note.
-  if (existsSync(codex)) {
+  if (existsSync(codex)) each('the note for Codex', () => {
     const file = join(codex, 'AGENTS.md'), now = read(file);
-    const linked = now !== null && [join(claude, 'CLAUDE.md'), join(claude, 'rules/vault.md')].some(f => same(f, file));
-    if (!linked) {
-      const next = withBlock(now, nudges ? note(cmd || undefined) : '');
-      if ((now ?? '') !== next) { if (next.trim() || now !== null) { write(file, next); did.push(nudges ? 'note for Codex' : 'note for Codex removed'); } }
-    }
-  }
+    if (odd(file) || (now !== null && [join(claude, 'CLAUDE.md'), join(claude, 'rules/vault.md')].some(f => same(f, file)))) return;
+    const next = withBlock(now, nudges ? note(cmd || undefined) : '');
+    if ((now ?? '') === next) return;
+    if (!next.trim() && made(home).agents) { rmSync(file, { force: true }); setMade(home, 'agents', false); did.push('note for Codex removed'); return; }
+    if (now === null) setMade(home, 'agents', true);
+    write(file, next); did.push(nudges ? 'note for Codex' : 'note for Codex removed');
+  });
   return [...new Set(did)];
 }
 
