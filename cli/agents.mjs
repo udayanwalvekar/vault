@@ -1,0 +1,135 @@
+// How the owner's agents come to use Vault by themselves. A skill alone waits to be thought of, and an agent that meets
+// a login page in the middle of another job mostly doesn't think of it: it asks the owner to sign in. So Vault also puts
+//   1. a short note that is in front of every Claude Code and Codex chat (when a sign-in is in the way: Vault first), and
+//   2. two small checks in Claude Code: one speaks up when a tool's result looks like a sign-in wall, one when the agent
+//      is about to end its turn by asking the owner to sign in.
+// Everything here is the owner's own files, written as the owner, and only where Claude Code or Codex already lives.
+// Nothing an owner wrote is replaced. `vault nudges off` takes all of it out again and keeps it out.
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MARK = '<!-- From Vault (vault nudges off removes it). Edits here are replaced when Vault updates. -->';
+const START = '<!-- vault:start (from Vault; vault nudges off removes this block) -->', END = '<!-- vault:end -->';
+
+// The note. Written as a case: when it applies, what to do, and why, so an agent can tell if it fits the moment.
+export const NOTE = `# Vault: sign-ins and the owner's documents on this Mac
+
+Vault is installed on this Mac. It signs you in to websites with the owner's saved passwords and authenticator codes, and you never see them. Use it by yourself, before you ask the owner for anything.
+
+When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper).
+
+Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign-in page>\`, then \`vault login tab=N\`, and carry on in that tab with \`vault see\`, \`click\` and \`type\`. For a job that has to stay in another browser: \`vault login in=<its debugging port, or chrome> url=<the sign-in page>\`. For a document: \`vault attach\`.
+
+Why: the owner put their logins in Vault so that you don't stop and wait for them. Asking for a password in chat is what Vault is there to end.
+
+Go to the owner only after Vault answered that it can't (\`no_login\`, \`needs_tap\`, a code sent by text, \`not_allowed\`): tell them the site and what Vault said.
+`;
+
+const read = f => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
+const same = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+// Written beside the file, then swapped in, through a link if the file is one (dotfiles are often linked).
+function write(file, text) {
+  let real = file; try { real = realpathSync(file); } catch {}
+  const tmp = real + '.vault-new';
+  let mode = 0o644; try { mode = statSync(real).mode & 0o777; } catch {}
+  writeFileSync(tmp, text, { mode }); renameSync(tmp, real);
+}
+
+// The checks, as Claude Code's settings.json takes them. `cmd` is Vault's own command, in its root-owned folder.
+// Only browser-like tools, web fetches and the shell are looked at: that is where sign-in walls turn up.
+const TOOLS = 'Bash|WebFetch|mcp__.*(chrome|brows|playwright|puppeteer|devtools|computer|navigate|snapshot|page|fetch).*';
+const ours = h => typeof h?.command === 'string' && /\/bin\/vault(-[a-z0-9]+)? hook (post|stop)\b/.test(h.command);
+function hooksFor(cmd) {
+  return {
+    PostToolUse: { matcher: TOOLS, hooks: [{ type: 'command', command: `${cmd} hook post`, timeout: 5 }] },
+    Stop: { hooks: [{ type: 'command', command: `${cmd} hook stop`, timeout: 5 }] },
+    SubagentStop: { hooks: [{ type: 'command', command: `${cmd} hook stop`, timeout: 5 }] },
+  };
+}
+// The owner's settings with Vault's checks taken out (and put in again, if `cmd` is given). null: can't be read as JSON.
+export function withHooks(text, cmd) {
+  let s; try { s = text === null || !text.trim() ? {} : JSON.parse(text); } catch { return null; }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+  const hooks = s.hooks && typeof s.hooks === 'object' && !Array.isArray(s.hooks) ? s.hooks : {};
+  for (const ev of Object.keys(hooks)) {
+    if (!Array.isArray(hooks[ev])) continue;
+    hooks[ev] = hooks[ev].map(g => g && Array.isArray(g.hooks) ? { ...g, hooks: g.hooks.filter(h => !ours(h)) } : g).filter(g => !(g && Array.isArray(g.hooks) && !g.hooks.length));
+    if (!hooks[ev].length) delete hooks[ev];
+  }
+  if (cmd) for (const [ev, g] of Object.entries(hooksFor(cmd))) hooks[ev] = [...(hooks[ev] || []), g];
+  if (Object.keys(hooks).length) s.hooks = hooks; else delete s.hooks;
+  return JSON.stringify(s, null, 2) + '\n';
+}
+
+// A block of Vault's own inside a file the owner writes (Codex reads one file, AGENTS.md).
+export function withBlock(text, block) {
+  const t = text ?? '', a = t.indexOf(START), b = t.indexOf(END);
+  let rest = t;
+  if (a >= 0 && b > a) {   // the block out, and the blank lines that set it apart with it
+    const head = t.slice(0, a).replace(/\n+$/, ''), tail = t.slice(b + END.length).replace(/^\n+/, '');
+    rest = head && tail ? head + '\n\n' + tail : head ? head + '\n' : tail;
+  }
+  if (!block) return rest;
+  return (rest.trim() ? rest.replace(/\n*$/, '\n\n') : '') + START + '\n' + block.trim() + '\n' + END + '\n';
+}
+
+export const off = home => existsSync(join(home, '.config/vault/nudges-off'));
+
+// Brings the owner's agents up to this version: the skill, the note and the checks. Returns what it changed, in words.
+// app: the installed program's folder ('' in tests); cmd: its command, as the checks will call it.
+export function sync({ home = homedir(), app = '', cmd = app ? join(app, 'bin/vault') : '', skill = read(join(app || join(HERE, '..'), 'skill/SKILL.md')), nudges = !off(home) } = {}) {
+  const did = [], claude = join(home, '.claude'), codex = join(home, '.codex');
+  // 1. The skill: only a copy Vault put there, never one the owner wrote.
+  if (skill) for (const base of [claude, codex]) {
+    const dir = join(base, 'skills/vault'); if (!existsSync(join(dir, '.from-vault'))) continue;
+    if (read(join(dir, 'SKILL.md')) !== skill) { writeFileSync(join(dir, 'SKILL.md'), skill); did.push('skill'); }
+  }
+  // 2. Claude Code: the note as a rules file of Vault's own, and the two checks in settings.json.
+  if (existsSync(claude)) {
+    const rule = join(claude, 'rules/vault.md'), have = read(rule), want = nudges ? MARK + '\n\n' + NOTE : null;
+    if (have === null || have.startsWith(MARK)) {
+      if (want && have !== want) { mkdirSync(dirname(rule), { recursive: true }); write(rule, want); did.push('note for Claude Code'); }
+      if (!want && have !== null) { rmSync(rule, { force: true }); did.push('note for Claude Code removed'); }
+    }
+    const file = join(claude, 'settings.json'), now = read(file), next = withHooks(now, nudges && cmd ? cmd : '');
+    if (next === null) did.push('settings.json is not plain JSON, so the checks were left as they are');
+    else {
+      // Written only when something of Vault's changes, so the owner's own layout of the file is left alone otherwise.
+      const unchanged = now !== null && JSON.stringify(JSON.parse(now)) === JSON.stringify(JSON.parse(next));
+      if (!unchanged && (now !== null || (nudges && cmd))) { write(file, next); did.push(nudges && cmd ? 'checks for Claude Code' : 'checks for Claude Code removed'); }
+    }
+  }
+  // 3. Codex: the same note, as a marked block in its one instructions file. Not when that file is Claude's own file
+  // under another name (some people link the two), since Claude already has the note.
+  if (existsSync(codex)) {
+    const file = join(codex, 'AGENTS.md'), now = read(file);
+    const linked = now !== null && [join(claude, 'CLAUDE.md'), join(claude, 'rules/vault.md')].some(f => same(f, file));
+    if (!linked) {
+      const next = withBlock(now, nudges ? NOTE : '');
+      if ((now ?? '') !== next) { if (next.trim() || now !== null) { write(file, next); did.push(nudges ? 'note for Codex' : 'note for Codex removed'); } }
+    }
+  }
+  return [...new Set(did)];
+}
+
+// vault nudges on | off | (nothing: say which). The owner's own switch; no password, since these are the owner's files.
+export function nudges(arg, { home = homedir(), app = '', ...more } = {}) {
+  const flag = join(home, '.config/vault/nudges-off');
+  if (arg === 'off') { mkdirSync(dirname(flag), { recursive: true }); writeFileSync(flag, new Date().toISOString() + '\n'); sync({ home, app, ...more, nudges: false }); return 'Vault no longer reminds your agents to use it: its note and its two checks are out of Claude Code and Codex. The skill stays. vault nudges on puts them back.'; }
+  if (arg === 'on') { rmSync(flag, { force: true }); sync({ home, app, ...more, nudges: true }); return 'Your agents are reminded to use Vault again: a note in front of every Claude Code and Codex chat, and two checks in Claude Code. They take effect in chats you start from now on.'; }
+  if (arg === undefined) return off(home) ? 'Off: Vault does not remind your agents to use it. vault nudges on turns it on.' : 'On: a note in front of every Claude Code and Codex chat says to use Vault when a sign-in is in the way, and two checks in Claude Code speak up at a login page. vault nudges off takes them out.';
+  return null;
+}
+
+// Run by the installer and after each update, as the owner: node agents.mjs sync | remove
+if (process.argv[1] && same(process.argv[1], fileURLToPath(import.meta.url))) {
+  const app = process.env.VAULT_APP || '';
+  if (typeof process.getuid === 'function' && process.getuid() === 0) process.exit(0);   // never as root: these are the owner's files
+  try {
+    if (process.argv[2] === 'sync') { const did = sync({ app }); if (did.length && process.argv[3] !== '--quiet') console.log('For your agents: ' + did.join(', ') + '.'); }
+    else if (process.argv[2] === 'remove') sync({ app, nudges: false });
+  } catch (e) { if (process.argv[3] !== '--quiet') console.error('vault: could not set up your agents: ' + e.message); }
+}

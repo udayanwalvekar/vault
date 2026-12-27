@@ -46,6 +46,8 @@ else
   say "  - install the program in /Library/AgentVault${INST:+-$INST}, with its own copies of Node.js and Google Chrome"
   say "  - start it at boot, and check once a day for a newer release signed by its maker"
   say "  - add the vault command to /usr/local/bin"
+  say "  - tell your agents about it: a skill, a short note and two small checks in Claude Code and Codex, in your own"
+  say "    account (no administrator needed), so they use Vault at a login page by themselves. vault nudges off undoes it"
   say ""
   say "  macOS may then ask to let your terminal app \"administer your computer\": that is for making the hidden"
   say "  account, so allow it. A \"Verifying Google Chrome\" window may also show for a moment, for Vault's own copy."
@@ -93,7 +95,9 @@ ROOT
 
 APP=/Library/AgentVault${INST:+-$INST}
 SOCK=/Library/AgentVault${INST:+-$INST}-run/gateway.sock
-# Your agents' skill: how to use Vault. Only where Claude Code or Codex lives, never over one you wrote yourself.
+# Your agents: the skill that explains Vault, and what makes them use it by themselves (a note in front of every
+# Claude Code and Codex chat, and two checks in Claude Code). Only where Claude Code or Codex lives, never over a skill
+# you wrote yourself. vault nudges off takes the note and the checks out again.
 if [ -z "$INST" ]; then
   for base in "$HOME/.claude/skills" "$HOME/.codex/skills"; do
     [ -d "$(dirname "$base")" ] || continue
@@ -101,6 +105,7 @@ if [ -z "$INST" ]; then
     if [ -e "$d" ] && [ ! -e "$d/.from-vault" ]; then say "Skipped the agents' skill in $d: one is already there."; continue; fi
     mkdir -p "$d" && cp "$APP/skill/SKILL.md" "$d/SKILL.md" && : > "$d/.from-vault"
   done
+  VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync </dev/null || true
 fi
 
 # The welcome, and the offer to bring in your Chrome passwords. Only when someone is watching.

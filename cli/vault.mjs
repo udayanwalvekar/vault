@@ -53,6 +53,7 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
+  vault nudges [on|off]        whether Vault reminds your agents to use it at a login page (no password needed)
   vault update                 update now (it also updates itself once a day)
   vault updates on|off         turn self-updates on or off
   vault repair                 put the installed version back in place (if the vault stops answering)
@@ -61,19 +62,12 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
 const [cmd, ...rest] = process.argv.slice(2);
 const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-// Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote),
-// and the first command after an update says so once.
-function keepUp() {
+// Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote), and
+// so do the note and the checks that remind them to use Vault (cli/agents.mjs). The first command after an update says
+// so once.
+async function keepUp() {
   if (asRoot || !APP) return;
-  try {
-    const want = readFileSync(join(APP, 'skill/SKILL.md'), 'utf8');
-    for (const base of ['.claude/skills', '.codex/skills']) {
-      const dir = join(homedir(), base, 'vault');
-      if (!existsSync(join(dir, '.from-vault'))) continue;
-      let have = ''; try { have = readFileSync(join(dir, 'SKILL.md'), 'utf8'); } catch {}
-      if (have !== want) writeFileSync(join(dir, 'SKILL.md'), want);
-    }
-  } catch {}
+  try { (await import('./agents.mjs')).sync({ app: APP }); } catch {}
   try {
     const f = join(homedir(), '.config/vault/seen-version');
     const seen = existsSync(f) ? readFileSync(f, 'utf8').trim() : '';
@@ -103,7 +97,16 @@ function asOwner(args, { asked = false, quiet = false } = {}) {
 
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
-keepUp();
+// Claude Code's two checks (set up by cli/agents.mjs): they answer on stdout and never fail.
+if (cmd === 'hook') { if (!asRoot) await (await import('./hook.mjs')).run(rest[0]); process.exit(0); }
+await keepUp();
+// vault nudges on | off: whether Vault reminds your agents to use it. Your own files, so no password.
+if (cmd === 'nudges') {
+  if (asRoot) { console.error('vault: run vault nudges as yourself, not with sudo'); process.exit(1); }
+  const said = (await import('./agents.mjs')).nudges(rest[0], { app: APP });
+  if (said === null || rest.length > 1) { console.error('usage: vault nudges [on|off]'); process.exit(1); }
+  console.log(said); process.exit(0);
+}
 
 if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 // vault share <site> <port|off> is the owner's; vault share and vault share tab=N are for agents.
@@ -170,6 +173,7 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'codes') process.exit(codesCommand(rest));
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
+    try { (await import('./agents.mjs')).sync({ app: APP, nudges: false }); } catch {}   // its note and checks leave Claude Code and Codex
     for (const base of ['.claude/skills', '.codex/skills']) {
       const dir = join(homedir(), base, 'vault'); if (existsSync(join(dir, '.from-vault'))) rmSync(dir, { recursive: true, force: true });
     }
