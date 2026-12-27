@@ -70,7 +70,7 @@ else
   echo "released $V"
   # The repo's one-line description on GitHub is the README's opening line, so it keeps up as features are added:
   # change that line in the same pull request as the feature, and each release copies it across.
-  LINE=$(awk 'NR>1 && NF {print; exit}' README.md); ABOUT="$LINE macOS, Apple silicon."
+  LINE=$(awk 'NR>1 && NF {print; exit}' README.md); ABOUT="$LINE"
   if [[ -z "$LINE" || "$LINE" =~ ^[[:space:]]*[\[\!\<\#\`\|\>] ]]; then
     echo "release: the README's opening line is not a plain sentence, so the GitHub description was left as it is" >&2
   else
