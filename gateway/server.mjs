@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
-import { Store, sameSite, WAYS } from './store.mjs';
+import { Store, sameSite, WAYS, NOTED } from './store.mjs';
 import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, sentBy } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
@@ -382,9 +382,24 @@ const COMMANDS = {
     }
     return { days: 30, sites: [...sites.values()].map(({ missed, named, ...s }) => {
       const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : store.savedFor(s.site);
-      const fix = how && how.how !== 'password' ? 'said' : saved ? (missed === 'account' ? 'account' : 'saved') : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
-      return { ...s, fix, how: fix === 'said' ? how.how : undefined, account: fix === 'said' ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
+      const fix = how && !how.by && how.how !== 'password' ? 'said' : saved ? (missed === 'account' ? 'account' : 'saved') : how?.by ? 'noted' : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
+      return { ...s, fix, how: ['said', 'noted'].includes(fix) ? how.how : undefined, account: ['said', 'noted'].includes(fix) ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
     }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
+  },
+  // vault how <site> <way> [account], from an agent: a note of how it just got in where there was no password to type, so
+  // the next agent is told. No approval, so it is kept small: only a way in an agent can have used, only an account that
+  // looks like one, never over the owner's own word, and the vault says whose note it is. Without a site: the list.
+  async how({ site, way, account }) {
+    if (site === undefined) return { how: store.hows().map(h => ({ site: h.origin, how: h.how, account: h.account, set: h.by === 'agent' ? 'an agent\'s note' : 'by the owner', on: h.set })) };
+    const origin = siteArg(site), acc = account === undefined || account === '' || account === '-' ? undefined : String(account), was = origin && store.how(origin);
+    if (!origin) throw new Error('give the site as https://host: vault how https://site.example google you@example.com');
+    if (was && !was.by) return { result: 'owners', origin, how: was.how, account: was.account, why: 'the owner has said how they sign in to this site, and an agent can\'t change that. If it is wrong, tell the owner' };
+    if (way === 'off') { store.setHows([{ origin }]); return { forgotten: was ? 1 : 0, origin }; }
+    if (!NOTED.includes(way)) throw new Error(`an agent can note these ways in, once one of them got it in: ${NOTED.join(', ')}. Anything else about a site is the owner's to say (vault how in their own Terminal)`);
+    if (acc !== undefined && !/^[\w.@+-]{1,80}$/.test(acc)) throw new Error('an account is a username or an email address');
+    if (!was && store.hows().filter(h => h.by === 'agent').length >= 300) throw new Error('the vault holds 300 agents\' notes already; the owner can remove some with vault how <site> off');
+    store.setHows([{ origin, how: way, account: acc, by: 'agent', set: new Date().toISOString() }]);
+    return { noted: true, origin, how: way, account: acc, why: 'noted as an agent\'s note, not confirmed by the owner. The next vault login on this site says it' };
   },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
@@ -525,7 +540,7 @@ async function loginInChrome(u, account, caller) {
 }
 
 // For vault missing: in one word why a sign-in could not be done, and which ways in the page offered (the vault's own words).
-const missed = r => ({ missed: r.set ? 'said' : r.in_frame ? 'frame' : r.result === 'which_account' && r.why ? 'account' : r.saved_for ? 'sister' : ['other_way', 'no_login'].includes(r.result) ? r.result : undefined,
+const missed = r => ({ missed: r.set ? (r.set === 'by the owner' ? 'said' : 'noted') : r.in_frame ? 'frame' : r.result === 'which_account' && r.why ? 'account' : r.saved_for ? 'sister' : ['other_way', 'no_login'].includes(r.result) ? r.result : undefined,
   offers: r.offers ? Object.keys(r.offers).join(' ') : undefined });
 if (existsSync(SOCK)) rmSync(SOCK);
 let uploading = false;   // one document upload from agents at a time, so they can't fill the gateway's memory
@@ -678,7 +693,7 @@ async function sameAs(head) {
 // emailed code, only by themselves). A whole list goes in with one approval. An agent can't set one: it only hears them, in
 // the answer to vault login, so the account is kept to the letters of a username or an email, never a sentence.
 function howAdmin(head) {
-  if (!Array.isArray(head.entries)) return { how: store.hows() };
+  if (!Array.isArray(head.entries)) return { how: store.hows() };   // with by: 'agent' on an agent's note
   if (!head.entries.length || head.entries.length > 200) return { error: 'give one to 200 sites' };
   const out = [];
   for (const e of head.entries) {

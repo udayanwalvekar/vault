@@ -45,6 +45,9 @@ export function sameSite(a, b) {
 }
 // How the owner signs in to a site, when they said so (vault how). owner: only they can; none: they have no account there.
 export const WAYS = ['password', 'google', 'github', 'apple', 'microsoft', 'email', 'phone', 'owner', 'none'];
+// An agent may leave a note too (by: 'agent'), only of a way in it has just used. That the owner alone can sign in, or has
+// no account, is the owner's to say: a tricked agent could otherwise tell every other agent to stop.
+export const NOTED = ['google', 'github', 'apple', 'microsoft', 'email'];
 
 export class Store {
   constructor(dir) { this.dir = dir; this.indexFile = join(dir, 'index.json'); this.lockFile = join(dir, 'LOCKED'); }
@@ -72,7 +75,8 @@ export class Store {
   // Other addresses of the same site that do have a saved login. The vault never types one of those here: it only says so.
   savedFor(origin) { return [...new Set(this.index().filter(e => !e.keyOnly && e.origin !== origin && sameSite(origin, e.origin)).map(e => e.origin))].slice(0, 5); }
 
-  // What the owner said about how they sign in to each site (vault how): names only, like the index. Owner only to change.
+  // How the owner signs in to each site (vault how): names only, like the index. An entry is the owner's own word, or an
+  // agent's note (by: 'agent'), which the owner's word replaces and an agent can never put in an owner's place.
   hows() { const f = join(this.dir, 'how.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { return []; } }
   how(origin) { return this.hows().find(h => h.origin === origin) || null; }
   setHows(entries) { const list = this.hows().filter(h => !entries.some(e => e.origin === h.origin)); saveList(join(this.dir, 'how.json'), [...list, ...entries.filter(e => e.how)]); }

@@ -93,18 +93,23 @@ export function otherAccounts(store, origin, account) {
   return { result: 'which_account', origin, accounts: all.map(e => e.username), why: `${all.length} login${all.length === 1 ? ' is' : 's are'} saved for this site, none under account=${named}. Run vault login again with account=<one of these, exactly>` };
 }
 
-// What the owner said about how they sign in here (vault how), when it is not a saved password. It comes before anything
-// saved: the owner's own word on a site is newer than a password Chrome once kept. offers: the page's ways in, at home.
+// How the owner signs in here, when it is not a saved password (vault how). The owner's own word comes before anything
+// saved: it is newer than a password Chrome once kept. An agent's note (by: 'agent') is only ever said where there is
+// nothing to type anyway, and says whose it is: it changes the vault's words, never whether or where a password is typed.
+// offers: the page's ways in, at home.
 export function ownersWay(way, origin, offers) {
   if (!way || way.how === 'password') return null;
-  const host = hostOf(origin), { how, account } = way, base = { origin, how, account, set: 'by the owner' }, ref = typeof offers?.[how] === 'number' ? offers[how] : undefined;
+  const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return 'an earlier day'; } };
+  const noted = way.by === 'agent', set = noted ? `noted by an agent on ${day(way.set)}, not confirmed by the owner` : 'by the owner';
+  const host = hostOf(origin), { how, account } = way, base = { origin, how, account, set }, ref = typeof offers?.[how] === 'number' ? offers[how] : undefined;
+  const check = noted ? '. If that does not fit this page or this job, go by offers, or ask the owner' : '';
   if (how === 'owner') return { result: 'owner_only', ...base, why: `the owner signs in to ${host} themselves (set by the owner): it wants something only they have, such as a passkey or a code on their own devices. Tell them the site and what the job needs`,
     reply: `Signing in to ${host} is yours: you told Vault to leave it to you. Tell me when you are signed in there, and in which browser.` };
   if (how === 'none') return { result: 'no_login', ...base, why: `the owner has no account on ${host} and does not want one made (set by the owner). Do the job without signing in if you can, or tell the owner what it needs` };
   if (how === 'phone') return { result: 'other_way', ...base, why: `the owner signs in to ${host} with a code sent to their phone (set by the owner). Start the sign-in on the page, then ask the owner for the code, naming the site` };
-  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (set by the owner). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : 'Find the email box (vault see)'}: type that address, press continue, then get the code from that inbox (the guide says how)` };
+  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (${set}). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : 'Find the email box (vault see)'}: type that address, press continue, then get the code or the link from that inbox (the guide says how)${check}` };
   const P = CALLED[how];
-  return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} through ${P}${account ? ' as ' + account : ''} (set by the owner). ${ref ? `Press that button (ref ${ref})` : offers ? `This page shows no ${P} button the vault can name: look with vault see, or open the site's sign-in page. If the site is already signed in, there is nothing to do` : `Press the ${P} button there`}. If ${P} asks for a sign-in, run vault login there${account ? ' with account=' + account : ''}. If it shows another account, switch to that one: do not carry on as the wrong one` };
+  return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} through ${P}${account ? ' as ' + account : ''} (${set}). ${ref ? `Press that button (ref ${ref})` : offers ? `This page shows no ${P} button the vault can name: look with vault see, or open the site's sign-in page. If the site is already signed in, there is nothing to do` : `Press the ${P} button there`}. If ${P} asks for a sign-in, run vault login there${account ? ' with account=' + account : ''}. If it shows another account, switch to that one: do not carry on as the wrong one${check}` };
 }
 
 // Nothing can be typed here. Says why as exactly as the vault can: a login is saved but not under that account; the boxes
@@ -120,6 +125,7 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
   }
   const o = await offersOf(tab, pw, fields), saved = store.find(origin).length, sisters = saved ? [] : store.savedFor(origin), extra = others(o), host = hostOf(origin);
   const more = { ...(sisters.length ? { saved_for: sisters } : {}), ...(Object.keys(o).length ? { offers: o } : {}) };
+  const note = store.how(origin), noted = note?.by === 'agent' && !tab.outside && ownersWay(note, origin, o); if (noted) return { ...noted, ...more };   // an agent's note of how it got in before
   if (!anchor && (saved || !extra.length)) return !extra.length ? { result: 'not_found', why: 'no sign-in boxes on this page' }
     : { result: 'not_found', origin, ...more, why: 'no sign-in boxes on this page, and a login is saved for this site. If the site is already signed in, there is nothing to do. If a button here opens the sign-in form, press it and run vault login again (offers: what this page shows; the numbers are refs for vault click)' };
   const also = sisters.length ? ` A login is saved for ${listed(sisters.map(hostOf))}, ${sisters.length > 1 ? 'other addresses' : 'another address'} of the same site: the vault types a password only on the exact address it was saved for, so if that address has its own sign-in page, open it and run vault login there.` : '';
@@ -127,13 +133,13 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
   const press = ` press that button (the numbers in offers are refs for vault click), pick the account for this job, and stop if it asks to allow more than name and email, or to make a new account.`;
   if (!o.password && extra.length) return { result: 'other_way', origin, ...more, why: `this page shows no password box, and nothing is saved for ${sisters.length ? 'this address' : 'this site'}. It offers ${says(o)}.${also}`
     + (through.length ? ` Through ${listed(through, 'or')}:${press}` : '')
-    + (o.email ? ' By email: type the owner\'s email for this job, press continue, then get the code from their inbox (the guide says how); if a password box comes instead, run vault login again.' : '')
+    + (o.email ? ' By email: type the owner\'s email for this job, press continue, then get the code or the link from their inbox (the guide says how); if a password box comes instead, run vault login again.' : '')
     + (o.phone ? ' A code sent to a phone is the owner\'s to give.' : '') + (o.passkey || o.sso ? ' A passkey or a company sign-in is the owner\'s to do.' : '') + ' If you can\'t tell which one the owner uses, ask them' };
   // With a button for Google or the like on the page, that is tried first: the owner often has no password on such a site.
   // The ready line for the owner comes only when there is nothing else to try, since an agent hands a ready line straight on.
   const why = (sisters.length ? 'nothing is saved for this address.' + also.replace(/\.$/, '') : 'nothing is saved for this site')
     + (through.length ? `. The page also offers ${says(o)}: the owner may well sign in that way, so try it first:${press} If that does not get you in, tell the owner the site` : extra.length ? `. The page also offers ${says(o)}` : '')
-    + (pasteable(origin) && !sisters.length ? `${through.length ? ';' : '.'} ${through.length ? 'i' : 'I'}f they use a password here, they save it with: vault add ${origin}` : '');
+    + (!pasteable(origin) ? '' : (through.length ? '; ' : '. ') + (sisters.length && pasteable(sisters[0]) ? `${through.length ? 't' : 'T'}o use the same login here, the owner runs: vault add ${origin} --same-as ${sisters[0]}` : `${through.length ? 'i' : 'I'}f they use a password here, they save it with: vault add ${origin}`));
   const reply = !pasteable(origin) || through.length ? undefined
     : sisters.length && pasteable(sisters[0]) ? `Vault has a login for ${hostOf(sisters[0])} but not for ${host}, and it types a password only on the exact address it was saved for. To use the same login on ${host}, run this in your own Terminal: vault add ${origin} --same-as ${sisters[0]}`
     : `Vault has no login for ${host}. If you sign in there with a password, save it in your own Terminal: vault add ${origin}` + (extra.length ? `  If you sign in there another way (${listed(extra.map(k => CALLED[k]), 'or')}), tell me which.` : '');
@@ -283,7 +289,7 @@ async function signIn(tab, store, { account, allowHttpLocal = false, check } = {
   const anchor = pw || fields.find(isUserBox);
   const secure = okScheme(pageOrigin, allowHttpLocal), nothing = { account, pw, anchor, fields, all, mainFrame };
   const said = secure ? store.how(pageOrigin) : null;
-  const way = said && ownersWay(said, pageOrigin, tab.outside ? null : await offersOf(tab, pw, fields)); if (way) return way;
+  const way = said && !said.by && ownersWay(said, pageOrigin, tab.outside ? null : await offersOf(tab, pw, fields)); if (way) return way;
   if (!anchor) return secure ? nothingToType(tab, store, { origin: pageOrigin, ...nothing }) : { result: 'not_found', why: 'no sign-in boxes on this page' };
   const origin = originOf(anchor.docUrl);
   if (origin !== pageOrigin) return { result: 'refused', why: 'sign-in boxes belong to a different site than the page', origin };

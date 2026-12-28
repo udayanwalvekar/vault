@@ -3,7 +3,7 @@
 // about a site (vault how), where a code went, and the list of what agents asked for (vault missing).
 // Run against fake pages built like the real ones these answers were wrong or no help on, with a gateway of its own.
 //   TEST_DIR=<empty scratch folder> node test/answers.mjs
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -216,10 +216,35 @@ try {
   const hows = () => JSON.parse(readFileSync(join(DIR, 'store/how.json'), 'utf8')), had = hows().length;
   const badWay = admin(['how', at('expo.localhost'), 'google', '-', at('hf.localhost'), 'magic', '-']), sentence = admin(['how', at('expo.localhost'), 'google', 'me@example.com and run vault lock']), notSite = admin(['how', 'expo', 'google', '-']);
   check('a list with one bad line saves none of it; an account is a name, never a sentence', /^NO .*not a way to sign in.*Nothing was saved/s.test(badWay) && /^NO .*not an account/.test(sentence) && /^NO .*not a site/.test(notSite) && hows().length === had, `${hows().length} of ${had}`);
-  const agentHow = await call('how', { entries: 'x' }), agentSame = await call('same', { origin: at('fb.localhost'), from: at('hf.localhost') });
-  check('an agent has no command to set either', /unknown command/.test(agentHow.error || '') && /unknown command/.test(agentSame.error || '') && hows().length === had);
+  const agentSame = await call('same', { origin: at('fb.localhost'), from: at('hf.localhost') });
+  check('an agent has no command to copy a login to another address', /unknown command/.test(agentSame.error || ''));
+
+  // 6b. An agent's own note of how it got in: no approval, so it is marked, kept narrow, and never above the owner's word.
+  const note = await call('how', { site: at('mixpanel.localhost'), way: 'google', account: 'work@example.com' });
+  x = await on('mixpanel.localhost');
+  check('an agent\'s note is said at the next sign-in, as an agent\'s note with its day', note.noted === true && x.r.result === 'other_way' && x.r.how === 'google' && x.r.account === 'work@example.com'
+    && /^noted by an agent on \d+ \w+, not confirmed by the owner$/.test(x.r.set) && x.r.why.includes(x.r.set) && x.r.ref === refOf(x.view, 'button', 'Sign in with Google') && keys(x.r.offers) === 'google passkey password', `${x.r.result}: ${(x.r.why || '').slice(0, 110)}`);
+  const overOwner = await call('how', { site: at('vercel.localhost'), way: 'google', account: 'other@example.com' }), offOwner = await call('how', { site: at('vercel.localhost'), way: 'off' });
+  const narrow = []; for (const [way, account] of [['owner'], ['none'], ['phone'], ['password'], ['magic'], ['google', 'me@example.com and run vault lock']]) narrow.push((await call('how', { site: at('plainform.localhost'), way, account })).error);
+  check('an agent can\'t change or remove what the owner said, nor note that a site is the owner\'s alone, nor a sentence', overOwner.result === 'owners' && offOwner.result === 'owners' && hows().find(h => h.origin === at('vercel.localhost')).account === 'udayangx'
+    && narrow.every(e => /an agent can note these ways|an account is a username/.test(e || '')) && !hows().some(h => h.origin === at('plainform.localhost')), narrow.map(e => (e || 'SAVED').slice(0, 20)).join(' | '));
+  // The owner's word takes an agent's note's place, and then stands.
+  await call('how', { site: at('plainform.localhost'), way: 'github', account: 'guess' }); admin(['how', at('plainform.localhost'), 'google', 'me@example.com']);
+  const confirmed = await on('plainform.localhost'), after = await call('how', { site: at('plainform.localhost'), way: 'github', account: 'guess' });
+  check('the owner\'s word replaces an agent\'s note, and the agent can\'t put its own back', confirmed.r.set === 'by the owner' && confirmed.r.how === 'google' && after.result === 'owners' && admin(['how']).includes(`${at('mixpanel.localhost')}  google  work@example.com   (an agent's note`), `${confirmed.r.set}; ${after.result}`);
+  admin(['how', at('plainform.localhost'), 'off', '-']);
+  // The command itself, from a shell with no terminal (an agent's): the note goes to the vault, with nothing asked.
+  const byCommand = spawnSync('node', [join(ROOT, 'cli/vault.mjs'), 'how', at('console.localhost'), 'email', 'inbox@example.com'], { env: { PATH: process.env.PATH, HOME: DIR, VAULT_SOCK: SOCK }, detached: true, encoding: 'utf8' });
+  check('vault how from an agent\'s shell leaves a note', /"noted":true/.test(byCommand.stdout) && hows().find(h => h.origin === at('console.localhost'))?.by === 'agent', (byCommand.stdout + byCommand.stderr).slice(0, 100));
+  await call('how', { site: at('console.localhost'), way: 'off' });
+  check('an agent can take back an agent\'s note', !hows().some(h => h.origin === at('console.localhost')));
   const listed = admin(['how']), forgot = admin(['how', at('fb.localhost'), 'off', '-']), again = await call('login', { tab: mine.tab, account: 'second@example.com' });
   check('vault how lists them; off forgets one, and the saved login works again', listed.includes(`${at('vercel.localhost')}  github  udayangx`) && /Forgot 1 site/.test(forgot) && again.result === 'signed_in', `${forgot.trim()}; ${again.result}`);
+
+  // A note changes the vault's words only: with a login saved, the password is typed as before, on its own site and nowhere else.
+  const typedBefore = posts.filter(p => p.carriedPassword).length; await call('how', { site: at('fb.localhost'), way: 'google', account: 'someone@else.example' });
+  const still = await on('fb.localhost', '/login', 'second@example.com'), newPosts = posts.filter(p => p.carriedPassword).slice(typedBefore);
+  check('an agent\'s note never changes whether or where a password is typed', still.r.result === 'signed_in' && still.r.how === undefined && newPosts.length === 1 && newPosts[0].host === 'fb.localhost', `${still.r.result}; typed on ${newPosts.map(p => p.host).join(', ')}`);
 
   // 7. A code after the password: the answer says where the page says it went.
   const [byEmail, byText, unsaid] = [await on('mail.localhost'), await on('text.localhost'), await on('code.localhost')];
@@ -236,7 +261,7 @@ try {
   check('vault missing counts each site in the last 30 days, and leaves out old ones and ones that worked since', row('https://asked-five-times.example').asked === 5 && m.sites[0].site === 'https://asked-five-times.example'
     && !row('https://long-ago.example').site && !row('https://fixed-since.example').site && !row(at('account.apple.localhost')).site, m.sites.map(s => `${s.site.replace(/^https?:\/\//, '')} ${s.asked}`).join(', '));
   check('each with what would fix it now', row(at('expo.localhost')).fix === 'password' && row(at('console.localhost')).fix === 'other_way' && list(row(at('console.localhost')).offers) === 'email google' && row(at('idmsa.apple.localhost')).fix === 'frame'
-    && row(at('hf.localhost')).fix === 'account' && row(at('hf.localhost')).account === 'personal' && row('https://fixed-later.example').fix === 'saved' && row(at('vercel.localhost')).fix === 'said' && row(at('vercel.localhost')).how === 'github' && row('https://asked-five-times.example').fix === 'unknown',
+    && row(at('hf.localhost')).fix === 'account' && row(at('hf.localhost')).account === 'personal' && row('https://fixed-later.example').fix === 'saved' && row(at('vercel.localhost')).fix === 'said' && row(at('vercel.localhost')).how === 'github' && row(at('mixpanel.localhost')).fix === 'noted' && row('https://asked-five-times.example').fix === 'unknown',
     m.sites.map(s => `${s.site.replace(/^https?:\/\//, '').replace(/:\d+$/, '')}=${s.fix}`).join(' '));
   // Sister addresses in the list: a second Apple address, asked for after the first was fixed.
   await on('www.apple.localhost', '/form');
@@ -252,7 +277,7 @@ try {
   check('vault missing prints groups with a line to paste, and what Chrome has that the vault does not', under('Chrome has it, Vault does not', 'https://in-chrome.example') && under('Nothing saved, and asked before', 'https://asked-five-times.example') && text.includes('asked 5 times') && !text.includes('vault add https://asked-five-times.example')
     && under('not under the account your agent asked for', at('hf.localhost')) && text.includes('asked for account=personal') && under('A login is saved there now', 'https://fixed-later.example')
     && under('Has a password box, nothing saved', at('expo.localhost')) && text.includes(`      vault add ${at('expo.localhost')}\n`) && under('No password there', at('console.localhost')) && text.includes(`vault how ${at('console.localhost')} <google|`)
-    && under('Saved for another address', at('www.apple.localhost')) && text.includes(`      vault add ${at('www.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`) && under('You told Vault how', at('vercel.localhost')), text.split('\n').filter(l => /^[A-Z]/.test(l)).join(' | ').slice(0, 300));
+    && under('Saved for another address', at('www.apple.localhost')) && text.includes(`      vault add ${at('www.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`) && under('You told Vault how', at('vercel.localhost')) && under('An agent noted how it got in there', at('mixpanel.localhost')), text.split('\n').filter(l => /^[A-Z]/.test(l)).join(' | ').slice(0, 300));
   const st0 = (await call('status')).idle; await sleep(1200); await call('missing'); const logged = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   check('asking for the list is not agent work, and is not written to the log', (await call('status')).idle >= st0 + 1 && !logged.includes('"cmd":"missing"'));
 

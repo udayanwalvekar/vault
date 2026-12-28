@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', 'how', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
@@ -27,6 +27,7 @@ For agents (the skill explains each step):
   vault share [tab=N]                           hand this tab's site, signed in, to the browser the owner named for it
   vault goto tab=N url=... | tabs | close tab=N | status | log [lines=50] | lock
   vault missing                                 sites agents asked for in the last 30 days that Vault could not sign in to
+  vault how https://site.example google you@example.com   note how you just got in where no password is saved (an agent's note)
   vault download tab=N ref=R | url=https://...  download a file in the vault's browser (signed in as the owner)
   vault downloads [clear=ID]                    downloads and where each finished file is; clear= deletes one
   vault docs                                    the owner's documents, by name only (never a file or a number)
@@ -39,7 +40,7 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
                                site on another address of it too (nothing to type)
   vault how https://site.example google you@example.com   say how you sign in where there is no password to save:
                                password, google, github, apple, microsoft, email, phone, owner (only you can), none
-  vault how [--from <file>]    what you told Vault; or save a list (one "site way [account]" a line) in one go
+  vault how [--from <file>]    what you told Vault and what agents noted; or save a list (one "site way [account]" a line)
   vault 2fa https://site.example you@example.com [off]     save its authenticator key: Vault types the codes itself
   vault codes serve            keep the authenticator keys on this Mac, for another Mac of yours (over Tailscale)
   vault codes from <Mac>       get authenticator codes from that Mac instead of keeping keys here
@@ -167,7 +168,10 @@ if (cmd === 'browser' && rest.length) {
   process.exit(asOwner(['browser', ...rest]));
 }
 
-if (OWNER.includes(cmd)) {
+// vault how where no person is (an agent's shell): a note of how the agent just got in, kept as an agent's note, with no
+// Touch ID. In your own Terminal it is your own word, which an agent's note never replaces.
+const noting = cmd === 'how' && rest[0] !== '--from' && !inTerminal();
+if (OWNER.includes(cmd) && !noting) {
   if (cmd === 'import') {
     const { importFlow } = await import('./setup.mjs');
     process.exit(await importFlow({ list: rest.includes('--list'), all: rest.includes('--all'), app: APP, run: asOwner }));
@@ -309,6 +313,7 @@ async function docsCommand([action, ...args]) {
 if (!AGENT.includes(cmd)) { console.error(`vault: no command "${cmd}". vault help lists them.`); process.exit(1); }
 const req = { cmd, caller: process.env.VAULT_CALLER || `pid ${process.ppid}` };
 for (const a of rest) { const i = a.indexOf('='); if (i > 0) req[a.slice(0, i)] = a.slice(i + 1); }
+if (noting) [req.site, req.way, req.account] = rest;
 const c = net.createConnection(SOCK, () => c.write(JSON.stringify(req) + '\n'));
 let out = ''; c.on('data', d => out += d); c.on('end', async () => { process.stdout.write(cmd === 'missing' ? await missingText(out) : cmd === 'docs' && process.stdout.isTTY ? docsText(out) : out); });
 c.on('error', e => { console.error('vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '')); process.exit(2); });
@@ -331,7 +336,7 @@ async function missingText(out) {
   if (r.error) return 'vault: ' + r.error + '\n';
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?'), plain = t => /^[\w.:\/-]+$/.test(t);
   let chrome = new Set(); try { chrome = new Set((await import('./sites.mjs')).sites().map(s => s.origin)); } catch {}   // no Chrome here: no such group
-  const rows = r.sites.map(s => ({ ...s, fix: ['saved', 'said'].includes(s.fix) || !chrome.has(s.site) ? s.fix : 'chrome' }));
+  const rows = r.sites.map(s => ({ ...s, fix: ['saved', 'account', 'said', 'noted'].includes(s.fix) || !chrome.has(s.site) ? s.fix : 'chrome' }));
   if (!rows.length) return `No site your agents asked for in the last ${r.days} days is waiting on a login.\n`;
   const WORD = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code on the phone', sso: 'company sign-in', passkey: 'passkey' };
   const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } }, host = o => { try { return new URL(o).host; } catch { return clean(o); } };
@@ -344,6 +349,7 @@ async function missingText(out) {
     ['other_way', 'No password there: signs in another way (nothing to save)', s => `vault how ${s.site} <google|github|apple|microsoft|email|phone|owner|none> [account]`],
     ['frame', 'The sign-in boxes sit in a frame, where Vault never types: yours to sign in', s => `vault how ${s.site} owner`],
     ['unknown', 'Nothing saved, and asked before Vault noted what a page offers', null, 'The next time an agent asks, each of these moves to a group above. With a password there: vault add <site>. Another way in: vault how <site> <way> [account].'],
+    ['noted', 'An agent noted how it got in there, not confirmed by you', null, 'To confirm or correct a note, say it yourself: vault how <site> <way> [account]. To remove it: vault how <site> off.'],
     ['said', 'You told Vault how you sign in there (vault how)'],
     ['saved', 'A login is saved there now: nothing to do, unless the agent wanted an account that is still missing (vault list shows what is saved)'],
   ];
@@ -353,8 +359,8 @@ async function missingText(out) {
     lines.push('', title);
     for (const s of mine) {
       const offers = (s.offers || []).map(k => WORD[k]).filter(Boolean).join(', ');
-      lines.push(`  ${clean(s.site).padEnd(36)} asked ${s.asked} time${s.asked === 1 ? '' : 's'}, last ${day(s.last)}` + (s.saved_for ? `   saved for ${s.saved_for.map(host).join(', ')}` : '')
-        + (fix === 'said' ? `   ${clean(s.how)}${s.account ? ' ' + clean(s.account) : ''}` : fix === 'account' && s.account ? `   asked for account=${clean(s.account)}` : offers && fix !== 'saved' ? `   offers ${offers}` : ''));
+      lines.push(`  ${clean(s.site).padEnd(36)} asked ${s.asked} time${s.asked === 1 ? '' : 's'}, last ${day(s.last)}` + (s.saved_for && fix === 'sister' ? `   saved for ${s.saved_for.map(host).join(', ')}` : '')
+        + (['said', 'noted'].includes(fix) ? `   ${clean(s.how)}${s.account ? ' ' + clean(s.account) : ''}` : fix === 'account' && s.account ? `   asked for account=${clean(s.account)}` : offers && fix !== 'saved' ? `   offers ${offers}` : ''));
       if (cmd && plain(s.site) && (s.saved_for || []).every(plain)) lines.push('      ' + cmd(s));
     }
     if (note) lines.push('      ' + note);

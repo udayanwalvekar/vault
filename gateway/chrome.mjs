@@ -137,7 +137,7 @@ const IN_ADDRESS = 'this form would put the password in the page address, so the
 
 async function steps(act, store, { account, check, allowHttpLocal }) {
   let at = await act('look'); const origin = at.origin;
-  const way = okScheme(origin, allowHttpLocal) && ownersWay(store.how(origin), origin); if (way) return way;   // the owner's own word on this site (vault how) comes first
+  const said = okScheme(origin, allowHttpLocal) && store.how(origin), way = said && !said.by && ownersWay(said, origin); if (way) return way;   // the owner's own word on this site (vault how) comes first
   if (!at.user && !at.pw) return { result: 'not_found', why: 'no sign-in boxes on this page', origin };
   if (!okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'not a secure (https) page', origin };
   const entries = store.find(origin, account);

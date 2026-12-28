@@ -48,8 +48,9 @@ c.on('end', () => {
   else if (cmd === 'same') console.log(`Copied ${n(r.copied, 'login')} from ${clean(r.from)} to ${clean(r.to)}: agents can now sign in on ${clean(r.to)} too. An authenticator key stays with the address it was saved for (vault 2fa adds it here).`);
   else if (cmd === 'how' && r.how) {
     if (!r.how.length) console.log('Nothing yet. Tell Vault how you sign in to a site that has no password to save:\n  vault how https://site.example google you@example.com\nThe ways: password, google, github, apple, microsoft, email, phone, owner (only you can), none (no account there).');
-    for (const h of r.how.sort((a, b) => a.origin.localeCompare(b.origin))) console.log(`${clean(h.origin)}  ${clean(h.how)}${h.account ? '  ' + clean(h.account) : ''}`);
-    if (r.how.length) console.log(`\n${n(r.how.length, 'site')}. Your agents hear this when they run vault login there. Forget one with: vault how <site> off`);
+    const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } };
+    for (const h of r.how.sort((a, b) => a.origin.localeCompare(b.origin))) console.log(`${clean(h.origin)}  ${clean(h.how)}${h.account ? '  ' + clean(h.account) : ''}${h.by === 'agent' ? `   (an agent's note, ${day(h.set)}: not confirmed by you)` : ''}`);
+    if (r.how.length) console.log(`\n${n(r.how.length, 'site')}. Your agents hear this when they run vault login there. To confirm or correct an agent's note, say it yourself: vault how <site> <way> [account]. Forget one with: vault how <site> off`);
   }
   else if (cmd === 'how') console.log([r.saved ? `Saved how you sign in to ${n(r.saved, 'site')}: your agents hear it when they run vault login there.` : '', r.forgotten ? `Forgot ${n(r.forgotten, 'site')}.` : ''].filter(Boolean).join(' ') || 'Nothing changed.');
   else if (cmd === 'remove') console.log(r.removed ? `Removed ${clean(username)} on ${clean(origin)}.` : `No saved login for ${clean(username)} on ${clean(origin)}.`);
