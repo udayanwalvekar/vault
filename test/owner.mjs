@@ -46,6 +46,7 @@ const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'sca
 // A list of how the owner signs in, as an agent might prepare it; and one with a line that is no such thing.
 const ways = join(T, 'ways.txt'), badWays = join(T, 'bad-ways.txt');
 writeFileSync(ways, `# how I think you sign in\n${SITE} google ${ME}\nhttps://other.example owner\n`); writeFileSync(badWays, `${SITE} google ${ME}\nhttps://other.example by magic\n`);
+const twice = join(T, 'twice.txt'); writeFileSync(twice, `${SITE}/login google ${ME}\nhttps://other.example owner\n${SITE}/account off\n`);   // two pages of one site: one site, twice
 const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--same-as', 'https://www.site.example'], ['how', '--from', ways], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
   ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
@@ -88,6 +89,9 @@ try {
   // sign-in page's whole address is fine. And with no terminal the list is not shown at all.
   const notHttps = await run(['how', 'http://site.example', 'google', ME], true), notAccount = await run(['how', SITE, 'google', 'me and run vault lock'], true), withPath = await run(['how', SITE + '/login', 'google', ME], true), unseen = alone[OWNERS.findIndex(a => a[1] === '--from')].out;
   check('vault how stops a line the vault would refuse before the Mac asks, takes a sign-in page\'s address, and shows no list where nothing can be asked', [notHttps, notAccount].every(r => r.code === 1 && /not a line Vault can save/.test(r.out) && !/sudo/.test(r.out)) && /could not run sudo \(EPERM\)/.test(withPath.out) && !/Saving how you sign in/.test(unseen), unseen.slice(0, 80));
+  // Two lines for one site (two of its pages) are one site twice: the vault would refuse the whole list, so it stops here.
+  const twiceSaid = await run(['how', '--from', twice], true);
+  check('vault how --from with two lines for one site is refused before the Mac asks, and says which site', twiceSaid.code === 1 && /https:\/\/site\.example is in the list twice: say one thing about a site/.test(twiceSaid.out) && !/sudo|Saving how you sign in/.test(twiceSaid.out), twiceSaid.out.slice(0, 90));
   // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it.
   const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), byOwner = await run(allow, true);
   check(`allowing a document, started by an agent: it ${touchId ? 'goes on to sudo, and says what the owner can run if no fingerprint came' : 'says to use a terminal (no Touch ID for sudo here)'}`,

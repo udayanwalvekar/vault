@@ -142,6 +142,17 @@ try {
   const stays = [...A.saw].filter(([k, v]) => k.startsWith('/jump ') && v), memo = /textbox "Memo"[^\n]*/.exec((await call('see', { tab: t })).page)?.[0];
   check('a page that moves the cursor or carries the number off, into a box or into free text: nothing of it stays anywhere', r.result === 'not_taken' && r5.result === 'not_taken' && r6.result === 'not_taken' && stays.length === 0 && memo === 'textbox "Memo"', `${r.result} ${r5.result} left in: ${stays.map(([k]) => k).join() || 'no box'}`);
 
+  // A box inside a web component, which already holds something and does not keep the number: it gets back what it
+  // held, like any other box (what it held is noted with the box itself: it is not among the page's own boxes).
+  const [, member] = await at(t, A.origin + '/part', box('Member name')), inPart = member === null ? {} : await fill(t, member, 'PAN card');
+  check('a box inside a web component that did not keep the number gets back what it held, and is not emptied', inPart.result === 'not_taken' && await held(A, '/part member') === 'Asha Rao', `${inPart.result || 'no such box in vault see'}: "${A.saw.get('/part member')}"`);
+  // A page that tries to move the cursor to another box the moment typing starts ("beforeinput"). The way the vault
+  // types gives a page no such moment (Chrome 159: that event is not sent for it), so the number goes into the box asked
+  // for and the other box never changes. No fix stands behind this check: it is here to say so if a browser changes that.
+  const [, slides] = await at(t, A.origin + '/jump', box('Slides')), slid = await fill(t, slides, 'PAN card'); await sleep(300);
+  check('a page that tries to move the cursor to another box as typing starts gets no such moment: the box asked for is filled, and the other box never changes', slid.result === 'filled' && await held(A, '/jump sl') === PAN && !A.saw.has('/jump board'), `${slid.result}; the other box changed: ${A.saw.has('/jump board')}`);
+  await fill(t, slides, undefined, { clear: 'yes' });
+
   // 10. The wrong places: every part of that page is tried, and none takes it.
   [view] = await at(t, A.origin + '/wrong'); const tries = [];
   for (const m of view.page.matchAll(/^\[(\d+)\] (\w+)(?: "([^"]*)")?/gm)) tries.push({ what: `${m[2]} ${m[3] || ''}`, r: await fill(t, Number(m[1]), 'PAN card') });
@@ -297,6 +308,18 @@ try {
     const ends = code => { const fake = join(FILES, 'sudo-' + code); writeFileSync(fake, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 }); const x = spawnSync('node', [join(ROOT, 'cli/vault.mjs'), 'docs', 'allow', A.origin, 'No such paper', '--owner-asked'], { env: { PATH: process.env.PATH, HOME: FILES, VAULT_APP: APP, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_SUDO_TEST: fake }, detached: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return x.stderr; };
     check('an allow the vault itself refused is not reported as a fingerprint that did not come; one that got no fingerprint is', !/fingerprint/.test(ends(2)) && /fingerprint, or their Allow in Vault's window, did not come/.test(ends(1)) && /the owner said no/.test(ends(3)) && /did not come/.test(ends(4)));
   } else console.log('SKIP  how an allow\'s endings reach an agent: no Touch ID for sudo on this Mac');
+  // The command itself in a terminal of its own, as the owner runs it (the shell says when it is over).
+  const inTerm = (args, more = {}) => new Promise(done => {
+    const p = spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', '/bin/sh', '-c', '"$@"; echo "<<ended $?>>"', 'sh', process.execPath, join(ROOT, 'cli/vault.mjs'), ...args], { env: { PATH: process.env.PATH, HOME: FILES, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_APP: '', ...more }, cwd: FILES, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; const late = setTimeout(() => p.kill('SIGKILL'), 30000), hear = d => { out += d; if (/<<ended \d+>>/.test(out)) p.kill('SIGKILL'); };
+    p.stdout.on('data', hear); p.stderr.on('data', hear); p.on('close', () => { clearTimeout(late); done({ code: Number(/<<ended (\d+)>>/.exec(out)?.[1] ?? -1), out: out.replace(/<<ended \d+>>/, '') }); });
+  });
+  // The owner typed the allow themselves and pressed Don't allow: one plain line (the root script's), and not the words
+  // written for an agent. An agent that started it (--owner-asked) still gets those, in a terminal or not.
+  const no3 = join(FILES, 'sudo-no'); writeFileSync(no3, '#!/bin/sh\necho "vault: Don\'t allow was pressed in Vault\'s window. Nothing was allowed." >&2\nexit 3\n', { mode: 0o755 });
+  const ownNo = await inTerm(['docs', 'allow', A.origin, 'Voter ID'], { VAULT_APP: APP, VAULT_SUDO_TEST: no3 }), agentNo = await inTerm(['docs', 'allow', A.origin, 'Voter ID', '--owner-asked'], { VAULT_APP: APP, VAULT_SUDO_TEST: no3 });
+  check('the owner who typed the allow and pressed Don\'t allow is told once, in plain words; the line written for an agent comes only when an agent started it', ownNo.code === 3 && ownNo.out.trim() === "vault: Don't allow was pressed in Vault's window. Nothing was allowed." && agentNo.code === 3 && /the owner said no to this\. Don't start it again/.test(agentNo.out), JSON.stringify([ownNo, agentNo.out.slice(0, 120)]));
+
   // A name that could draw lines of its own in that window (a line or paragraph separator, letters that can't be seen) is
   // refused when a document is filed and by the allow, and is taken out of what is printed for the window.
   const FAKE1 = 'PAN card\u2028\u2028on    https://incometax.gov.in' + '\u2028'.repeat(19) + '.', FAKE2 = '.' + '\u2028'.repeat(58) + '.', hidden = ['Pass\u200bport', 'Pass\u2029port', 'Pass\ufeffport', 'Pass\u200fport'];
@@ -321,11 +344,15 @@ try {
   const OLD1 = 'Old\u3000licence\u3164', OLD2 = 'Old\u00a0deed', FOR2 = 'Acme\u2003\u2003Ltd', renamed = JSON.parse(readFileSync(docsFile, 'utf8')).map(d => d.name === 'Old licence' ? { ...d, name: OLD1 } : d.name === 'Old deed' ? { ...d, name: OLD2, whose: FOR2 } : d);
   writeFileSync(docsFile, JSON.stringify(renamed));
   const listedOld = (await call('docs')).documents.filter(d => [OLD1, OLD2].includes(d.name)).length, openedOld = (() => { try { return JSON.parse(admin(['docs', 'open', OLD1, 'me'])); } catch (e) { return { error: String(e) }; } })();
+  const shownOld = (await inTerm(['docs'])).out, saidOld = cli(['docs', 'number', OLD1, '--stdin'], 'X1');
   const numberedOld = admin(['docs', 'number', OLD2, FOR2], 'DEED-42'), allowOld = [admin(['docs', 'allow-check', A.origin, '-', OLD1]), admin(['docs', 'allow', A.origin, '-', OLD1]), admin(['docs', 'allow', A.origin, FOR2, OLD2])];
   const removedOld = [admin(['docs', 'remove', OLD1, '-']), admin(['docs', 'remove', OLD2, FOR2])], goneOld = (await call('docs')).documents.filter(d => [OLD1, OLD2].includes(d.name)).length;
   check('a document already in the vault under a name the new rule refuses is still listed, opened, numbered and removed by the owner; it cannot be allowed, and Vault says to file it again; what is printed shows ? for what would not show', listedOld === 2 && openedOld.number === 'OLD-7781' && openedOld.files?.length === 1
     && numberedOld.startsWith('Saved the number on Old?deed for Acme??Ltd,') && allowOld.every(x => /^ERR vault: "Old\?(licence\?|deed)" was filed under a name[^\n]* File it again under a plain name \(vault docs add\)[^\n]* Nothing was allowed\n$/.test(x))
     && removedOld[0] === 'Removed Old?licence? from the vault.\n' && removedOld[1] === 'Removed Old?deed for Acme??Ltd from the vault.\n' && goneOld === 0, JSON.stringify([listedOld, openedOld.error || openedOld.number, numberedOld.slice(0, 50), allowOld[0].slice(0, 80), removedOld]));
+  // The command's own printing, for a person at a terminal, goes by the same list of characters: one helper, wherever it prints.
+  check('the vault command prints a name or a company with ? for every character that would show as blank or not at all (the same list as the vault refuses in a new name)', /(^|\n)Old\?licence\?  1 file, number saved/.test(shownOld.replace(/\r/g, '')) && /(^|\n)Old\?deed  \[Acme\?\?Ltd\]  1 file/.test(shownOld.replace(/\r/g, ''))
+    && !/[\u3000\u3164\u00a0\u2003]/.test(shownOld + saidOld) && /"Old\?licence\?" already has a number/.test(saidOld), JSON.stringify([shownOld.split('\n').filter(l => /Old/.test(l)), saidOld.slice(0, 80)]));
 
   admin(['docs', 'allow', A.origin, '-', 'Aadhaar']);   // as it was, for the checks below
   // The window's own script, as it stands in vault-root.sh: it is read out of the file, checked to be good AppleScript, and

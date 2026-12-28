@@ -95,6 +95,13 @@ async function keepUp() {
   } catch {}
 }
 
+// Everything this command prints that came from somewhere else (a name, an address, a line of a file) goes through here:
+// nothing that moves the cursor, breaks a line, reorders text, shows as blank or can't be seen reaches the terminal. The
+// same characters the vault refuses in a new document's name (UNSEEN in gateway/server.mjs), each shown as a question
+// mark. only: where a narrower set is right (an address is plain ASCII), everything outside it.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|(?! )\p{Zs}/gu;
+const clean = (t, only) => String(t ?? '').replace(only || UNSEEN, '?');
+
 // Owner commands put a Touch ID or password prompt on the owner's screen, so they run only where a person is: in a
 // terminal. An agent's usual shell has none, and used to make the Mac ask out of nowhere. A program can fake a terminal,
 // so this only stops accidents: the prompt is still what decides.
@@ -200,8 +207,8 @@ if (OWNER.includes(cmd) && !noting) {
   // agent may have handed the owner the line. So both addresses are shown and the owner types yes, before the Mac asks.
   if (cmd === 'add' && rest[1] === '--same-as') {
     if (!mayAsk(['add'])) process.exit(1);
-    const clean = t => String(t).replace(/[^\x21-\x7e]/g, '?').slice(0, 200), tty = openSync('/dev/tty', 'r+'), said = Buffer.alloc(64);
-    writeSync(tty, `Vault will then type the password saved for\n    ${clean(rest[2])}\non this address too:\n    ${clean(rest[0])}\nDo that only if both addresses belong to the same company. Type yes to go on: `);
+    const address = t => clean(t, /[^\x21-\x7e]/g).slice(0, 200), tty = openSync('/dev/tty', 'r+'), said = Buffer.alloc(64);
+    writeSync(tty, `Vault will then type the password saved for\n    ${address(rest[2])}\non this address too:\n    ${address(rest[0])}\nDo that only if both addresses belong to the same company. Type yes to go on: `);
     const ok = said.toString('utf8', 0, readSync(tty, said, 0, 64)).trim().toLowerCase() === 'yes'; closeSync(tty);
     if (!ok) { console.error('vault: stopped. Nothing was copied and nothing was asked.'); process.exit(1); }
   }
@@ -232,7 +239,7 @@ if (OWNER.includes(cmd) && !noting) {
 // vault how: how you sign in to a site that has no password of yours to save. The list is read here, as you, and shown
 // before your Mac asks: an agent may have written the file, and what it says is what your agents will be told.
 async function howCommand(rest) {
-  const { WAYS } = await import('../gateway/store.mjs'), clean = t => String(t ?? '').replace(/[^\x20-\x7e]/g, '?');
+  const { WAYS } = await import('../gateway/store.mjs'), line = t => clean(t, /[^\x20-\x7e]/g);
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + `usage: vault how                                      what you told Vault\n       vault how https://site.example <way> [account]    the ways: ${WAYS.join(', ')}\n       vault how https://site.example off                forget one\n       vault how --from <file>                           a list: one "site way [account]" a line`); return 1; };
   if (!rest.length) return asOwner(['how']);
   let entries = [rest];
@@ -243,13 +250,17 @@ async function howCommand(rest) {
     if (!entries.length || entries.length > 200) return bad('the file needs 1 to 200 lines like: https://site.example google you@example.com');
   }
   // What the vault would refuse is refused here, before the Mac asks: a site that is not https, a way it has no word for,
-  // an account that is not a username or an email address.
+  // an account that is not a username or an email address, and a site that is in the list twice (two pages of one site
+  // are one site: the vault takes one line a site, and refuses the whole list otherwise).
+  const sites = new Set();
   for (const e of entries) {
-    let ok = false; try { const u = new URL(e[0]); ok = (u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1') && !u.username && !u.password; } catch {}
-    if (!ok || e.length < 2 || e.length > 3 || ![...WAYS, 'off'].includes(e[1]) || (e[2] !== undefined && e[2] !== '-' && !/^[\w.@+-]{1,80}$/.test(e[2]))) return bad(`not a line Vault can save: ${clean(e.join(' ')).slice(0, 120)}`);
+    let ok = false, site = ''; try { const u = new URL(e[0]); site = u.origin; ok = (u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1') && !u.username && !u.password; } catch {}
+    if (!ok || e.length < 2 || e.length > 3 || ![...WAYS, 'off'].includes(e[1]) || (e[2] !== undefined && e[2] !== '-' && !/^[\w.@+-]{1,80}$/.test(e[2]))) return bad(`not a line Vault can save: ${line(e.join(' ')).slice(0, 120)}`);
+    if (sites.has(site)) return bad(`${line(site).slice(0, 120)} is in the list twice: say one thing about a site`);
+    sites.add(site);
   }
   if (!mayAsk(['how'])) return 1;   // nothing is shown where nothing can be asked
-  if (rest[0] === '--from') console.log(`Saving how you sign in to ${entries.length} site${entries.length === 1 ? '' : 's'}:\n` + entries.map(e => '  ' + clean(e.join('  '))).join('\n'));
+  if (rest[0] === '--from') console.log(`Saving how you sign in to ${entries.length} site${entries.length === 1 ? '' : 's'}:\n` + entries.map(e => '  ' + line(e.join('  '))).join('\n'));
   return asOwner(['how', ...entries.flatMap(([site, way, account]) => [site, way, account || '-'])]);
 }
 
@@ -329,8 +340,9 @@ async function docsCommand([action, ...args]) {
     const code = asOwner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
     // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
     // 3: the owner pressed Don't allow. 2: the vault itself refused, and said why (a name it does not have). Anything
-    // else: the fingerprint or the window did not come.
-    if (code === 3) console.error('vault: the owner said no to this. Don\'t start it again unless they tell you to.');
+    // else: the fingerprint or the window did not come. The words for an agent are said only when an agent started it:
+    // the owner who typed the allow and pressed Don't allow has been told that in one line already.
+    if (code === 3 && flags.asked) console.error('vault: the owner said no to this. Don\'t start it again unless they tell you to.');
     else if (code && code !== 2 && blind) console.error(`vault: nothing was allowed: the owner's fingerprint, or their Allow in Vault's window, did not come or could not be asked for. ${byHand}`);
     return code;
   }
@@ -345,8 +357,8 @@ async function docsCommand([action, ...args]) {
     if (!pos.length) return bad('--stdin needs the document\'s name');
     let number = ''; for await (const chunk of process.stdin) number += chunk;
     const r = await ask({ cmd: 'docs', action: 'number', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name: pos[0], whose, number: number.trim() }) || { error: 'vault gateway not running' + (APP ? '. Try: vault repair' : '') };
-    if (r.error) { console.error('vault: ' + r.error); return 1; }
-    console.log(`Saved the number on ${String(r.name).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?')}, sealed in the vault. From here on only the owner can change it.`);
+    if (r.error) { console.error('vault: ' + clean(r.error)); return 1; }
+    console.log(`Saved the number on ${clean(r.name)}, sealed in the vault. From here on only the owner can change it.`);
     return 0;
   }
   const [name, ...files] = pos;
@@ -370,8 +382,7 @@ async function docsCommand([action, ...args]) {
     c.on('end', () => { try { done(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { done({ error: 'no answer from the vault' }); } });
     c.on('error', e => done({ error: 'vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '') }));
   });
-  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
-  if (r.error) { console.error('vault: ' + r.error); return 1; }
+  if (r.error) { console.error('vault: ' + clean(r.error)); return 1; }
   console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"${whose !== 'me' ? ' --for "' + clean(whose) + '"' : ''}`);
   return 0;
 }
@@ -387,8 +398,7 @@ c.on('error', e => { console.error('vault gateway not running: ' + e.message + (
 // vault docs, for a person at a terminal (agents get the JSON).
 function docsText(out) {
   let r; try { r = JSON.parse(out); } catch { return out; }
-  if (r.error) return 'vault: ' + r.error + '\n';
-  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
+  if (r.error) return 'vault: ' + clean(r.error) + '\n';
   if (!r.documents.length) return 'No documents yet. Add one with: vault docs add "PAN card" scan.pdf\n';
   const lines = r.documents.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name))
     .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? '\n    agents may upload it, or have its number typed, on: ' + d.use_on.map(clean).join(', ') : ''}`);
@@ -399,8 +409,8 @@ function docsText(out) {
 // (addresses only, no password, no prompt) says which of these Chrome has a login for and Vault does not.
 async function missingText(out) {
   let r; try { r = JSON.parse(out); } catch { return out; }
-  if (r.error) return 'vault: ' + r.error + '\n';
-  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?'), plain = t => /^[\w.:\/-]+$/.test(t);
+  if (r.error) return 'vault: ' + clean(r.error) + '\n';
+  const plain = t => /^[\w.:\/-]+$/.test(t);
   let chrome = new Set(); try { chrome = new Set((await import('./sites.mjs')).sites().map(s => s.origin)); } catch {}   // no Chrome here: no such group
   // Bringing a password in from Chrome fixes only a site that takes a password in a box of its own page.
   const rows = r.sites.map(s => ({ ...s, fix: ['saved', 'account', 'said', 'noted', 'frame', 'other_way'].includes(s.fix) || !chrome.has(s.site) ? s.fix : 'chrome' }));

@@ -124,12 +124,12 @@ globalThis.vault ??= (() => {
       if (look) return 'ok';
       if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'lost';
       el.select?.();
-      const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), was = new Map([...document.querySelectorAll('input, textarea')].map(x => [x, x.value]));
+      const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), boxes = [...new Set([el, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(x => [x, x.value]));   // the box itself too: one inside a web component is not among the page's own
       const method = f && of(f, 'method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;   // says nothing about how it is sent: in the body, if the browser sends it
       if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
       if (!document.execCommand('insertText', false, value) || bare(el.value) !== bare(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly
       if (bare(el.value) === bare(value)) { numbers.add(el); return 'ok'; }
-      for (const x of new Set([el, ...document.querySelectorAll('input, textarea')])) { const old = was.get(x) ?? ''; if (x.value !== old && (x === el || bare(x.value).includes(bare(value)))) set(x, old); }
+      for (const x of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(x) ?? ''; if (x.value !== old && (x === el || bare(x.value).includes(bare(value)))) set(x, old); }
       if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method);
       return 'lost';
     },

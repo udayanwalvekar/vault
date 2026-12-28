@@ -42,8 +42,15 @@ check('two addresses of one site, and no others', sameSite('https://account.appl
 const STRANGERS = [['evil.uk.com', 'shop.uk.com'], ['a.me.uk', 'b.me.uk'], ['a.or.jp', 'b.or.jp'], ['a.id.au', 'b.id.au'], ['a.io.in', 'b.io.in'], ['a.eu.org', 'b.eu.org'], ['evil.tail1234.ts.net', 'nas.tail9999.ts.net'], ['evil.tail1234.ts.net', 'nas.tail1234.ts.net'],
   ['evil.us.auth0.com', 'acme.us.auth0.com'], ['a.app.github.dev', 'b.app.github.dev'], ['a.ngrok-free.dev', 'b.ngrok-free.dev'], ['a.ngrok.dev', 'b.ngrok.dev'], ['a.blogspot.co.uk', 'b.blogspot.co.uk'], ['a.blob.core.windows.net', 'b.blob.core.windows.net'],
   ['evil.cloudapp.azure.com', 'portal.azure.com'], ['a.ondigitalocean.app', 'b.ondigitalocean.app'], ['evil.my.salesforce.com', 'acme.my.salesforce.com'], ['a.force.com', 'b.force.com'], ['evil.okta.com', 'acme.okta.com'], ['a.on.aws', 'b.on.aws'], ['a.awsapps.com', 'b.awsapps.com']];
+// Second review: more names that strangers share (sign-in tenants, tunnels, hosting), country names with a longer or a
+// deeper shared part, and a dot at the end of the name, which is the same name.
+STRANGERS.push(['evil.b2clogin.com', 'contoso.b2clogin.com'], ['evil.ciamlogin.com', 'contoso.ciamlogin.com'], ['evil.auth.us-east-1.amazoncognito.com', 'acme.auth.us-east-1.amazoncognito.com'], ['evil.my.site.com', 'acme.my.site.com'], ['evil.typeform.com', 'acme.typeform.com'],
+  ['evil.ghost.io', 'acme.ghost.io'], ['a.devtunnels.ms', 'b.devtunnels.ms'], ['a.loca.lt', 'b.loca.lt'], ['a.googleusercontent.com', 'b.googleusercontent.com'], ['a.cloudfunctions.net', 'b.cloudfunctions.net'], ['a.elasticbeanstalk.com', 'b.elasticbeanstalk.com'],
+  ['a.bitbucket.io', 'b.bitbucket.io'], ['a.ddns.net', 'b.ddns.net'], ['a.sslip.io', 'b.sslip.io'], ['evil.oktapreview.com', 'acme.oktapreview.com'], ['evil.onelogin.com', 'acme.onelogin.com'], ['a.cloudapp.net', 'b.cloudapp.net'], ['a.gitpod.io', 'b.gitpod.io'], ['evil.retool.com', 'acme.retool.com'],
+  ['school1.vic.edu.au', 'school2.vic.edu.au'], ['a.school.nz', 'b.school.nz'], ['a.k12.ca.us', 'b.k12.ca.us'], ['met.police.uk', 'kent.police.uk'], ['a.firm.in', 'b.firm.in'], ['evil.github.io.', 'victim.github.io.'], ['evil.github.io.', 'victim.github.io'], ['x.co.uk.', 'y.co.uk.']);
 const taken = STRANGERS.filter(([a, b]) => sameSite('https://' + a, 'https://' + b) || sameSite('https://' + b, 'https://' + a)).map(p => p.join(' / '));
-check(`${STRANGERS.length} pairs of strangers' addresses under a shared name: none counts as one site (and two addresses of a three-letter name are refused, the safe side)`, taken.length === 0 && !sameSite('https://www.hp.com', 'https://support.hp.com') && sameSite('https://www.notion.so', 'https://api.notion.so') && sameSite('https://www.linkedin.com', 'https://premium.linkedin.com'), 'taken for one site: ' + (taken.join(', ') || 'none'));
+check(`${STRANGERS.length} pairs of strangers' addresses under a shared name: none counts as one site (and two addresses of a three-letter name are refused, the safe side)`, taken.length === 0 && !sameSite('https://www.hp.com', 'https://support.hp.com') && sameSite('https://www.notion.so', 'https://api.notion.so') && sameSite('https://www.linkedin.com', 'https://premium.linkedin.com')
+  && sameSite('https://www.sydney.edu.au', 'https://login.sydney.edu.au') && sameSite('https://www.bbc.co.uk.', 'https://account.bbc.co.uk') && sameSite('https://www.acme.school.nz', 'https://mail.acme.school.nz') && sameSite('https://account.apple.com.', 'https://appleid.apple.com'), 'taken for one site: ' + (taken.join(', ') || 'none'));
 
 // The fake sites: one server, told apart by the name they are asked under (each *.localhost name is its own site).
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -202,7 +209,7 @@ try {
     const got = { answer: r.in_frame ? 'in_frame' : r.result, ways: Object.keys(r.offers || {}).filter(k => k !== 'more') };
     if (!same(got, p.expect) || JSON.stringify(r).includes(MARK)) off.push(`${p.name} (${got.answer}: ${got.ways.join(' ')})`);
   }
-  check(`the 31 real pages, built as pages and read by the gateway: ${PAGES.length - off.length} of ${PAGES.length} right (26 needed), no page word in any answer`, PAGES.length - off.length >= 26, off.join('; '));
+  check(`the 31 real pages, built as pages and read by the gateway: ${PAGES.length - off.length} of ${PAGES.length} right (26 needed), no page word in any answer`, PAGES.length === 31 && PAGES.length - off.length >= 26, off.join('; '));
 
   // 6. vault how: what the owner said about a site comes first, and only the owner can say it.
   const saidHow = admin(['how', at('vercel.localhost'), 'github', 'octo-owner']);
@@ -288,6 +295,9 @@ try {
     && under('not under the account your agent asked for', at('hf.localhost')) && text.includes('asked for account=personal') && under('A login is saved there now', 'https://fixed-later.example')
     && under('Has a password box, nothing saved', at('expo.localhost')) && text.includes(`      vault add ${at('expo.localhost')}\n`) && under('No password there', at('console.localhost')) && text.includes(`vault how ${at('console.localhost')} <google|`)
     && under('The sign-in boxes sit in a frame', at('idmsa.apple.localhost')) && under('Saved for another address', at('www.apple.localhost')) && text.includes(`      vault add ${at('www.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`) && under('You told Vault how', at('vercel.localhost')) && under('An agent noted how it got in there', at('mixpanel.localhost')), text.split('\n').filter(l => /^[A-Z]/.test(l)).join(' | ').slice(0, 300));
+  // The account an agent asked for is saved since (here: under that label): the site is no longer listed as missing it.
+  admin(['add', at('hf.localhost'), 'second-owner@example.com', 'personal'], PASS); const nowSaved = ((await call('missing')).sites.find(s => s.site === at('hf.localhost')) || {});
+  check('a site listed as "not under the account your agent asked for" moves to "saved" once that very account is saved', nowSaved.fix === 'saved' && nowSaved.account === undefined, JSON.stringify(nowSaved));
   const st0 = (await call('status')).idle; await sleep(1200); await call('missing'); const logged = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   check('asking for the list is not agent work, and is not written to the log', (await call('status')).idle >= st0 + 1 && !logged.includes('"cmd":"missing"'));
 

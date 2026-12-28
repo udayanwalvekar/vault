@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from '../addon/link.mjs';
 import { newPairing } from './codes.mjs';
-import { okScheme, otherAccounts, ownersWay } from './fill.mjs';
+import { okScheme, otherAccounts, ownersWay, pasteable, sameAsLine } from './fill.mjs';
 import { savedFor } from './share.mjs';
 import { accept, frame, reader } from './ws.mjs';
 
@@ -143,7 +143,7 @@ async function steps(act, store, { account, check, allowHttpLocal }) {
   if (!at.user && !at.pw) return { result: 'not_found', why: 'no sign-in boxes on this page', origin };
   if (!okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'not a secure (https) page', origin };
   const entries = store.find(origin, account);
-  if (!entries.length) { const sisters = savedFor(store, origin); return otherAccounts(store, origin, account) || { result: 'no_login', origin, ...(sisters.length ? { saved_for: sisters } : {}), why: 'no saved login for this exact site' + (sisters.length ? '. A login is saved for another address of the same site (saved_for): if that address has a sign-in page of its own, give that page as url=' : '') }; }
+  if (!entries.length) { const sisters = savedFor(store, origin); return otherAccounts(store, origin, account) || { result: 'no_login', origin, ...(sisters.length ? { saved_for: sisters, reply: pasteable(origin) && pasteable(sisters[0]) ? sameAsLine(origin, sisters[0]) : undefined } : {}), why: 'no saved login for this exact site' + (sisters.length ? '. A login is saved for another address of the same site (saved_for): if that address has a sign-in page of its own, give that page as url=' : '') }; }
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
   const no = await check(entry); if (no) return { result: 'vault_only', origin, why: no };

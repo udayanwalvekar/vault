@@ -107,8 +107,10 @@ const listed = (l, and = 'and') => l.length > 1 ? l.slice(0, -1).join(', ') + ` 
 const others = o => Object.keys(o).filter(k => CALLED[k]);
 const says = o => listed(others(o).map(k => CALLED[k])) + (o.more ? ` (and ${o.more} more the vault has no word for: vault see shows ${o.more > 1 ? 'them' : 'it'})` : '');
 const hostOf = origin => { try { return new URL(origin).host; } catch { return 'this site'; } };
-const pasteable = origin => /^[\w.:\/-]+$/.test(origin);   // the owner pastes the line into a Terminal: only a plain address goes into one
 
+// The line for the owner when a login is saved for a sister address: the one command that makes it work here too.
+export const sameAsLine = (origin, sister) => `Vault has a login for ${hostOf(sister)} but not for ${hostOf(origin)}, and it types a password only on the exact address it was saved for. To use the same login on ${hostOf(origin)}, run this in your own Terminal: vault add ${origin} --same-as ${sister}  Run it only if both addresses belong to the same company`;
+export const pasteable = origin => /^[\w.:\/-]+$/.test(origin);   // the owner pastes the line into a Terminal: only a plain address goes into one
 // A login is saved for this site, but not under the account the agent named: say which are, not "nothing saved".
 export function otherAccounts(store, origin, account) {
   const all = account ? store.find(origin) : []; if (!all.length) return null;
@@ -164,7 +166,7 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
     + (through.length ? `. The page also offers ${says(o)}: the owner may well sign in that way, so try it first:${press} If that does not get you in, tell the owner the site` : extra.length ? `. The page also offers ${says(o)}` : '')
     + (!pasteable(origin) ? '' : (through.length ? '; ' : '. ') + (sisters.length && pasteable(sisters[0]) ? `${through.length ? 't' : 'T'}o use the same login here, the owner runs: vault add ${origin} --same-as ${sisters[0]}` : `${through.length ? 'i' : 'I'}f they use a password here, they save it with: vault add ${origin}`));
   const reply = !pasteable(origin) || through.length ? undefined
-    : sisters.length && pasteable(sisters[0]) ? `Vault has a login for ${hostOf(sisters[0])} but not for ${host}, and it types a password only on the exact address it was saved for. To use the same login on ${host}, run this in your own Terminal: vault add ${origin} --same-as ${sisters[0]}  Run it only if both addresses belong to the same company`
+    : sisters.length && pasteable(sisters[0]) ? sameAsLine(origin, sisters[0])
     : `Vault has no login for ${host}. If you sign in there with a password, save it in your own Terminal: vault add ${origin}` + (extra.length ? `  If you sign in there another way (${listed(extra.map(k => CALLED[k]), 'or')}), tell me which.` : '');
   return { result: 'no_login', origin, ...more, why, reply };
 }
@@ -550,6 +552,7 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
 // The look afterwards compares letters and digits only, without regard to capitals: real boxes add spaces, drop them and
 // put letters in capitals. A box that did not keep the number gets back what it held before, and so does any other box
 // the number reached meanwhile: nothing the vault did not change is touched, and the form is sent as it was before.
+// What the boxes held is noted first, the box itself included (one inside a web component is not among the page's own).
 // A box too short for the number is left alone and answered in the same word, so the answer says nothing of its length.
 // Kept the same as fill() in addon/page.js, which does this in the owner's Chrome.
 const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) return 'late';
@@ -567,11 +570,11 @@ const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) retu
   this.focus(); if (this.select) this.select();
   if (this.getRootNode().activeElement !== this) return 'lost';
   const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
-  const was = new Map([...document.querySelectorAll('input, textarea')].map(el => [el, el.value])), method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;
+  const boxes = [...new Set([this, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(el => [el, el.value])), method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;
   if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
   if (!document.execCommand('insertText', false, s) || bare(this.value) !== bare(s)) set(this, s);   // a box that takes no typing gets the value put in directly
   if (bare(this.value) === bare(s)) return 'ok';
-  for (const el of new Set([this, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || bare(el.value).includes(bare(s)))) set(el, old); }
+  for (const el of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || bare(el.value).includes(bare(s)))) set(el, old); }
   if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method);
   return 'lost'; }`;
 const FRAME = 'that box sits in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself';

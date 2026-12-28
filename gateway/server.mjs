@@ -489,7 +489,8 @@ const COMMANDS = {
     // Boxes in a frame come before "a login is saved": the vault never types in a frame, so a saved login fixes nothing there.
     return { days: 30, sites: [...sites.values()].map(({ missed, named, ...s }) => {
       const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : savedFor(store, s.site);
-      const fix = how && !how.by && how.how !== 'password' ? 'said' : missed === 'frame' ? 'frame' : saved ? (missed === 'account' ? 'account' : 'saved') : how?.by ? 'noted' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
+      // "Not under the account the agent asked for" holds only while that account is still missing: once it is saved, the site is fixed.
+      const fix = how && !how.by && how.how !== 'password' ? 'said' : missed === 'frame' ? 'frame' : saved ? (missed === 'account' && !(named && store.find(s.site, named).length) ? 'account' : 'saved') : how?.by ? 'noted' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
       return { ...s, fix, how: ['said', 'noted'].includes(fix) ? how.how : undefined, account: ['said', 'noted'].includes(fix) ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
     }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
   },
@@ -592,8 +593,9 @@ const halfway = (where, e) => stopped(where) || { result: 'failed', in: where, w
 const SIGNED_IN = { 'signed_in': 'the site took the password and its sign-in page is gone: reload the site in your own tab there, and check it is signed in', 'not_found': 'if the site is already signed in there, there is nothing to do' };
 function plain(where, asked, r) {
   const stop = r.result === 'vault_only' && stopped(where); if (stop) return stop;
-  const { result, account, accounts, two_step, authenticator, sent_by, how, set } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
-  // The page's own address is that browser's word too: only the site asked for, or one with a saved login, is named.
+  const { result, account, accounts, two_step, authenticator, sent_by, how, set } = r, known = r.origin === asked || set === 'by the owner' || store.index().some(e => e.origin === r.origin);
+  // The page's own address is that browser's word too: only the site asked for, one with a saved login, or one the owner
+  // spoke for (vault how) is named. For that last one the owner's word and the line for them go along whole.
   const origin = known ? r.origin : undefined, why = known || result !== 'no_login' ? r.why : 'that page went on to another site, and the vault has no login for that one. Look at the address there, and give that site\'s sign-in page as url=';
   // What the vault itself knows goes along, as at home: the owner's word on the site, a sister address with a login, that
   // the boxes sit in a frame, and the line for the owner. Never offers or refs: those are that browser's own words.
