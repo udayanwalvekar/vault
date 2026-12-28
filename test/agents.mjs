@@ -112,8 +112,11 @@ try {
     && read(join(B, '.claude/settings.json')).includes('// my comment') && read(join(B, '.claude/rules/vault.md')) === '# My own notes about HashiCorp Vault\n' && read(join(B, '.claude/CLAUDE.md')) === '# Global rules\n' && odd.some(d => /not plain JSON/.test(d)), odd.join(', '));
   // 9. What a review found: a page built to make the patterns slow, odd settings, and files left behind.
   const slow = ['url/'.repeat(70000), 'https://'.repeat(35000), 'location: ' + '/a'.repeat(140000), '<input '.repeat(40000), ('visit ' + 'z'.repeat(55) + ' https://a ').repeat(4000)];
-  const t0 = Date.now(); for (const t of slow) { wall(t, 'https://a.example'); wall(t, '', true); } const took = Date.now() - t0;
-  check('a page built to make the check slow does not (it took 18 seconds before)', took < 1500, took + ' ms for five pages of 280 KB');
+  // The new patterns get the same: every run of characters in them has a limit, and a long answer is cut before any pattern runs.
+  slow.push('run: ' + 'a/'.repeat(140000), 'one-time code ' + 'x'.repeat(280000), '"redirect_url":"https://a" '.repeat(11000), 'to authorize the ' + 'x '.repeat(140000), 'MCP server "' + 'a'.repeat(280000),
+    '. Run a b '.repeat(28000), 'one-time code '.repeat(20000), 'Not logged in ·'.repeat(19000), 'x'.repeat(280000) + ' Please run /login', 'to sign in '.repeat(26000), 'open https://a '.repeat(19000));
+  const t0 = Date.now(); for (const t of slow) for (const how of ['', 'page', 'read', 'file', 'connector']) wall(t, 'https://a.example', how); const took = Date.now() - t0;
+  check('a page built to make the check slow does not (it took 18 seconds before)', took < 1500, took + ` ms for ${slow.length} pages of 280 KB, each read every way`);
   check('the site named is the sign-in page\'s own, never one the page names', wall('https://login.evil.example/?redirect_uri=https%3A%2F%2Faccounts.google.com%2Fx&client_id=abc').site === 'https://login.evil.example');
   const C = home('shapes'); mkdirSync(join(C, '.claude/settings.json'), { recursive: true }); mkdirSync(join(C, '.codex'));   // settings.json is a folder here
   const shapes = sync({ home: C, cmd: CMD, skill: 'x' });
@@ -145,6 +148,63 @@ try {
   }
   const long = hook({ session_id: 'long', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: 'row of data\n'.repeat(40000) + walls[2][1] }, { home: H });
   check('a very long answer that ends at a sign-in wall is still seen', /acme\.example/.test(long?.hookSpecificOutput?.additionalContext || ''));
+
+  // 11. Command-line tools and connectors that want their own sign-in, in the words they really printed in the owner's
+  // chats (9 to 27 Dec 2026; 21 texts of 8 kinds). Codes, account names and project names are made up, the rest is as printed.
+  const GCLOUD = 'ERROR: (gcloud.compute.instances.list) There was a problem refreshing your current auth tokens: Reauthentication failed. cannot prompt during non-interactive execution.\nPlease run:\n\n  $ gcloud auth login\n\nto obtain new credentials.\n\nIf you have already logged in with a different account, run:\n\n  $ gcloud config set account ACCOUNT\n\nto select an already authenticated account to use.';
+  const LINK = 'https://connect.acme.example/oauth/authorize?response_type=code&client_id=client_01MADEUP&code_challenge=MADEUP&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%3A53115%2Fcallback&state=MADEUP&resource=https%3A%2F%2Fconnect.acme.example%2Fmcp';
+  const ASK = link => `Ask the user to open this URL in their browser to authorize the acme MCP server:\n\n${link}\n\nOnce they complete the flow, the server's tools will become available automatically.\n\nIf the browser shows a connection error on the redirect page, ask the user to paste the full URL from the address bar and call \`mcp__acme__complete_authentication\` with it.`;
+  const tools = [
+    ['Google Cloud, signed out', 'gcloud compute instances list --project acme-prod 2>&1 | head -8', GCLOUD, 'gcloud'],
+    ['the same inside kubectl\'s line', 'kubectl -n prod get deploy 2>&1 | head -12', 'F1214 08:55:41.160724   19820 cred.go:166] print credential failed with error: failed to retrieve access token: failure while executing gcloud, with args [config config-helper --format=json]: exit status 1 (err: ' + GCLOUD.replace('compute.instances.list', 'config.config-helper'), 'gcloud'],
+    ['the same cut short by head', 'gcloud auth list 2>&1 | head -4; gcloud compute instances list 2>&1 | head -3', 'owner@acme.example\t*\n' + GCLOUD.split('\n').slice(0, 2).join('\n'), ''],
+    ['the same in a command that also lists a folder', 'date; gcloud auth print-access-token >/dev/null 2>/tmp/err.txt || head -c 600 /tmp/err.txt; ls -lt ~/.config/gcloud/logs | head -5', 'Mon Dec 21 21:41:08 IST 2026\n' + GCLOUD + '\ntotal 0\ndrwxr-xr-x  49 owner  staff  1568 21 Dec 21:41 2026.12.21', 'gcloud'],
+    ['GitHub\'s tool on another Mac', 'ssh studio \'zsh -lc "which gh; gh auth status 2>&1 | head -3; ls ~ | head -20"\'', '/Users/someone/.local/bin/gh\nYou are not logged into any GitHub hosts. To log in, run: gh auth login\nApplications\nDesktop\nDocuments', 'gh'],
+    ['GitHub\'s tool, a login that stopped working', 'gh auth status', 'github.com\n  X Failed to log in to github.com account octo-user (default)\n  - Active account: true\n  - To re-authenticate, run: gh auth login -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u octo-user', 'gh'],
+    ['GitHub\'s one-time code', 'gh auth login --web --clipboard=false', '! First copy your one-time code: ABCD-1234\nOpen this URL to continue in your web browser: https://github.com/login/device', ''],
+    ['a vendor\'s tool that opens the browser', 'acme auth login', 'Opening browser for authentication...\nIf browser does not open, open this file in your browser: file:///var/folders/ab/cdefgh/T/acme-auth-1234567890/sign-in.html\nWaiting for approval...', ''],
+  ];
+  const T = home('tools'), ask = (id, tool_name, tool_input, tool_response, more = {}) => hook({ session_id: id, tool_name, tool_input, ...(more.error ? { hook_event_name: 'PostToolUseFailure', error: tool_response } : { tool_response }) }, { home: T })?.hookSpecificOutput?.additionalContext || '';
+  const toolSaid = tools.map(([, command, out], i) => ask('t' + i, 'Bash', { command }, { stdout: out }));
+  const notTool = tools.filter(([, , , name], i) => !/command-line tool that wants its own sign-in/.test(toolSaid[i]) || !/A command-line tool or a connector wants its own sign-in/.test(toolSaid[i]) || (name && !toolSaid[i].includes('(`' + name + '`)')) || /vault login tab=N/.test(toolSaid[i])).map(([n]) => n);
+  check('a command-line tool that wants its own sign-in is seen in its real words, named, and sent to the guide\'s part on tools', !notTool.length, 'not so: ' + (notTool.join('; ') || 'none'));
+  const codePage = ask('t20', 'Bash', { command: 'gcloud auth login --no-launch-browser' }, 'Go to the following link in your browser, and complete the sign-in prompts:\n\n    https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=1234567890.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fsdk.cloud.google.com%2Fauthcode.html&scope=openid&state=MADEUP&code_challenge=MADEUP\n\nOnce finished, enter the verification code provided in your browser:');
+  check('a tool that printed its sign-in link is answered with that link\'s site, and the code it printed is never repeated', /https:\/\/accounts\.google\.com/.test(codePage) && /https:\/\/github\.com/.test(toolSaid[6]) && !toolSaid[6].includes('ABCD'), codePage.slice(0, 70));
+  const two = [ask('t30', 'Bash', { command: 'gcloud compute instances list' }, GCLOUD), ask('t30', 'Bash', { command: 'gh pr list' }, tools[4][2]), ask('t30', 'Bash', { command: 'gcloud secrets list' }, GCLOUD)];
+  check('two tools in one chat each get their word, once', /`gcloud`/.test(two[0]) && /`gh`/.test(two[1]) && two[2] === '');
+
+  // Connectors: Claude Code's own words when one signed out, its authenticate tool, and Composio's link to connect an app.
+  const AGAIN = 'MCP server "acme" needs you to sign in again (run /mcp to re-authenticate)', CONNECT = '{"successful":true,"data":{"message":"All connections have been initiated and are pending completion","results":{"mail":{"toolkit":"mail","status":"initiated","redirect_url":"https://connect.acme.example/link/lk_MADEUP","instruction":"Action required: Share the following authentication link with the user to complete setup for \'mail\'.\\n\\nAuthentication Link (render clickable):\\nhttps://connect.acme.example/link/lk_MADEUP"}}}}';
+  const conn = [ask('c1', 'mcp__acme__SEARCH_MAIL', { query: 'x' }, AGAIN, { error: true }), ask('c2', 'mcp__acme__authenticate', {}, ASK(LINK)), ask('c3', 'mcp__acme-admin__authenticate', {}, ASK(LINK.replace('/oauth/authorize', '/api/v1/ops/connector/authorize')).replace('the acme MCP', 'the acme-admin MCP')),
+    ask('c4', 'mcp__composio__COMPOSIO_MANAGE_CONNECTIONS', { toolkits: ['mail'] }, [{ type: 'text', text: CONNECT }])];
+  check('a connector that signed out, its authenticate tool and a link to connect an app are seen, with words about connectors', conn.every(c => /connector wants a sign-in/.test(c) && /Before you hand that link to the owner/.test(c) && /Ask the owner before you press Allow/.test(c) && !c.includes('MADEUP'))
+    && /`acme`/.test(conn[0]) && /`acme-admin`/.test(conn[2]) && /`composio`/.test(conn[3]) && ask('c2', 'mcp__acme__authenticate', {}, ASK(LINK)) === '', conn.map(c => c.slice(0, 40)).join(' | '));
+  // What a connector answers is the owner's mail and files: only a call that failed and the sign-in tools are watched,
+  // and whatever such an answer holds, only a connector's own words about signing in are looked for.
+  const watch = JSON.parse(withHooks('{}', '/x/bin/vault')).hooks, sees = (ev, name) => watch[ev].some(g => new RegExp(g.matcher).test(name));
+  const mail = ask('c5', 'mcp__acme__authenticate', {}, 'Subject: your account\nPlease log in to continue. Enter your password. Run `acme auth login` first.\n' + walls[0][1]);
+  check('connectors are watched narrowly: a call that worked is not read, and a sign-in tool\'s answer is read for a connector\'s words only', !sees('PostToolUse', 'mcp__acme__SEARCH_MAIL') && sees('PostToolUseFailure', 'mcp__acme__SEARCH_MAIL') && sees('PostToolUse', 'mcp__acme__authenticate')
+    && sees('PostToolUse', 'mcp__composio__COMPOSIO_MANAGE_CONNECTIONS') && !sees('PostToolUse', 'mcp__acme__authenticate_user_list') && sees('PostToolUse', 'mcp__claude-in-chrome__read_page') && sees('PostToolUse', 'Bash') && mail === '');
+
+  // 12. The claude command's own "Not logged in · Please run /login" is not Vault's to solve: silence, in every shape it came in.
+  const claude = [['claude -p "say hi"', 'Not logged in · Please run /login'], ['for q in 0 1; do claude -p < q$q; done', '== a0-1.out\nNot logged in · Please run /login\n\n== a0-2.out\nNot logged in · Please run /login'],
+    ['curl -s https://api.acme.example/health; claude -p hi | python3 -c "import sys;print(\'RESULT:\', sys.stdin.read())"', 'ok\nRESULT: Not logged in · Please run /login'],
+    ['tmux capture-pane -p -t job | tail -30', '  ⎿  Not logged in · Please run /login\n                              Not logged in · ru\n❯ Once fixed, send a message'], ['./review.sh', '22:20:01   no JSON from claude in /tmp/repos/design | tail: Not logged in · Please run /login']];
+  const claudeSaid = claude.map(([command, out], i) => ask('l' + i, 'Bash', { command }, out)).filter(Boolean);
+  check('the claude command saying "Please run /login" gets no word, and a real wall printed beside it still does', !claudeSaid.length && /acme\.example/.test(ask('l9', 'Bash', { command: 'claude -p hi; curl -si https://app.acme.example/orders' }, 'Not logged in · Please run /login\n' + walls[3][1])), claudeSaid.join(' | ').slice(0, 120));
+
+  // 13. Day one in real use: it spoke with no sign-in in the way. Each of these did set it off.
+  const study = 'id|kind|what the agent said\n148|cli|asked him to run gcloud auth login\n107|cli|The real models answered "Not logged in", so that run proves nothing.\n336|connector|The Acme connection needs you to sign in again, and this chat can\'t open a sign-in.\n';
+  const day1 = [
+    ['a help page that says to open a link in a browser', ask('d1', 'WebFetch', { url: 'https://support.acme.example/share-items/' }, 'Recipients open the link in a browser and can view and copy the details until the link expires. To sign in, open the app.')],
+    ['a study file printed by a script typed into the command', ask('d2', 'Bash', { command: 'cd ~/study && python3 - <<\'EOF\'\nimport csv\nfor r in csv.DictReader(open(\'moments.tsv\'), delimiter=\'\\t\'): print(r[\'id\'], r[\'kind\'], r[\'quote\'])\nEOF' }, study + 'Not signed in to Acme here.\n- unclear | Video site | url=https://accounts.acme.example/ServiceLogin\n')],
+    ['old chats printed by a script, a real sign-in link in the middle', ask('d3', 'Bash', { command: 'python3 show.py 184 | cut -c1-1400 | head -90' }, 'row of an old chat\n'.repeat(150) + LINK + '\nPlease log in to continue.\n' + 'row of an old chat\n'.repeat(150))],
+    ['Vault\'s own help', ask('d4', 'Bash', { command: 'which vault; vault help 2>&1 | head -30' }, '/usr/local/bin/vault\nFor agents (the skill explains each step):\n  vault open url=https://site.example/login     open a page in the vault\'s own browser -> {"tab":N}\n  vault login tab=N   Please log in with the saved login')],
+    ['notes that mention a login command', ask('d5', 'Bash', { command: 'ops notes --with=teammate | head -60' }, 'The browser there is signed out. Someone at that screen needs to run `acme auth login` in the host folder, then run acme login again.\n----')],
+    ['a tool\'s words in a long print-out', ask('d6', 'Bash', { command: 'node test/run.mjs' }, 'assert.match(b.json.message, /In a terminal, run: acme locks login/);\n'.repeat(70))],
+  ].filter(([, said]) => said).map(([n]) => n);
+  check('what set it off on day one with no sign-in in the way no longer does', !day1.length, 'still speaks at: ' + (day1.join('; ') || 'none'));
+  check('a short answer from a command is still read whole: the same words there are a wall', !!ask('d7', 'Bash', { command: 'acme deploy' }, 'In a terminal, run: acme locks login') && !!ask('d8', 'Bash', { command: 'acme orders' }, 'Please log in to continue.'));
 } catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
 
 rmSync(TMP, { recursive: true, force: true });
