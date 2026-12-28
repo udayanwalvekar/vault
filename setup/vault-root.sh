@@ -13,6 +13,17 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
+# --- screen: begin (test/screen.mjs runs these lines as they are) ---
+# `vault update` and `vault repair` draw a live screen (cli/update.mjs), and ask for it with the word --screen. Only
+# then does this side say where it is, in lines like "@vault step download Downloading Vault 1.2.3" that the screen
+# reads. Without the word nothing here prints, so the hourly self-update and the installer see what they always saw.
+# A line that can't be written (the screen went away) never stops an update. Only plain words and variables go into
+# a mark, never a command: it must not be able to fail. It is written by a shell of its own, in brackets: written
+# from this shell, a mark that failed would stay in its memory and come out later in the update log.
+SCREEN=''
+mark() { [ -z "$SCREEN" ] || ( printf '@vault %s\n' "$*" 2>/dev/null ) || true; }
+# --- screen: end ---
+
 admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
@@ -42,6 +53,7 @@ take_lock() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   if ! mkdir "$STATE/lock" 2>/dev/null; then
     if [ -z "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+      mark end busy
       echo "Another update or repair is running; try again in a few minutes."
       [ "${1:-}" = --background ] && exit 0 || exit 1
     fi
@@ -51,7 +63,7 @@ take_lock() {
 repair() {
   local R; R=$(mktemp -d /Library/.AgentVault-repair.XXXXXX)
   cp "$APP/setup/apply.sh" "$R/apply.sh"
-  local rc=0; /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
+  local rc=0; VAULT_SCREEN=$SCREEN /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
   rm -rf "$R"; return $rc
 }
 
@@ -68,6 +80,7 @@ update() {
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
   take_lock "$mode"
+  mark step ask "Asking GitHub for the newest version"
   W=$(mktemp -d "$STATE/dl.XXXXXX")
   trap 'rm -rf "$W"; rmdir "$STATE/lock" 2>/dev/null || true' EXIT
   local proto='=https'
@@ -77,29 +90,35 @@ update() {
   fi
   get() { curl -q -fsSL --proto "$proto" --proto-redir '=https' --max-time 600 -A vault-updater -o "$2" "$1"; }
   if ! get "$RELEASES/latest/download/manifest.json" "$W/manifest.json" || ! get "$RELEASES/latest/download/manifest.sig" "$W/manifest.sig"; then
-    log "could not reach $RELEASES"; fail "could not reach $RELEASES"
+    mark end offline; log "could not reach $RELEASES"; fail "could not reach $RELEASES"
   fi
   touch "$STATE/checked"
   if ! "$APP/gateway/vaultkey" release-verify "$APP/release-keys.pub" "$W/manifest.json" "$W/manifest.sig" >/dev/null 2>&1; then
-    log "refused: the latest release is not signed by Vault's maker"; fail "the latest release is not signed by Vault's maker, so it was not installed"
+    mark end unsigned; log "refused: the latest release is not signed by Vault's maker"; fail "the latest release is not signed by Vault's maker, so it was not installed"
   fi
   local v cur
   v=$(plutil -extract version raw -o - "$W/manifest.json" 2>/dev/null || true); cur=$(cat "$APP/VERSION")
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the latest release has no proper version"
   if newer "$v" "$cur"; then
-    get "$RELEASES/download/v$v/vault-$v.tar.gz" "$W/vault-$v.tar.gz" || { log "could not download $v"; fail "could not download $v"; }
+    mark ok "Vault $v is out"
+    mark more 7
+    mark step download "Downloading Vault $v"
+    get "$RELEASES/download/v$v/vault-$v.tar.gz" "$W/vault-$v.tar.gz" || { mark end offline; log "could not download $v"; fail "could not download $v"; }
     [ "$(shasum -a 256 "$W/vault-$v.tar.gz" | awk '{print $1}')" = "$(plutil -extract sha256 raw -o - "$W/manifest.json")" ] \
-      || { log "refused $v: the download does not match its signed manifest"; fail "the download does not match its signed manifest"; }
+      || { mark end mismatch; log "refused $v: the download does not match its signed manifest"; fail "the download does not match its signed manifest"; }
+    mark ok "it matches its signed manifest"
     # The new release's own apply step runs (it is signed); it checks everything again against the pinned keys.
     mkdir "$W/x"; tar -xzf "$W/vault-$v.tar.gz" -C "$W/x" --no-same-owner setup/apply.sh
-    if /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
+    if VAULT_SCREEN=$SCREEN /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
   elif version_lt "$(chrome_version "$APP/chrome/Google Chrome.app")" "$(chrome_version "/Applications/Google Chrome.app")"; then
     # Chrome updated itself to a newer version: give the vault's browser the same fixes. (Never an older one.)
-    if repair; then log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
+    mark ok "Vault $cur is the newest; its browser gets your newer Google Chrome"
+    if repair; then mark end browser; log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
   elif [ "$mode" = --or-repair ]; then
     echo "Vault $cur is the newest; repairing it."
     repair
   else
+    mark end newest "version=$cur"
     echo "Vault $cur is the newest."
   fi
 }
@@ -191,7 +210,10 @@ case "$cmd" in
       | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-chrome.mjs" \
       | admin import
     ;;
-  update) update "${1:-}" ;;
+  update)
+    if [ "${1:-}" = --screen ]; then SCREEN=1; trap '' PIPE; shift; fi   # --screen: said by `vault update`, never by the self-update job
+    update "${1:-}"
+    ;;
   updates)
     mkdir -p "$STATE"
     case "${1:-}" in
@@ -200,7 +222,10 @@ case "$cmd" in
       *) fail "usage: vault updates on|off" ;;
     esac
     ;;
-  repair) take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair ;;
+  repair)
+    if [ "${1:-}" = --screen ]; then SCREEN=1; trap '' PIPE; fi
+    take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair
+    ;;
   uninstall)
     if [ -n "$INST" ] && [ "${1:-}" = --yes ]; then ok=DELETE   # test copies only
     else printf 'This deletes Vault and every password in it. Type DELETE to go on: ' >/dev/tty; IFS= read -r ok </dev/tty || ok=''; fi

@@ -18,7 +18,63 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root
 cd /
 umask 022
-fail() { echo "Vault: $*" >&2; exit 1; }
+
+# --- progress: begin (test/screen.mjs runs these lines as they are) ---
+# What a person reads while this runs. An update is started by the version already installed, and an older one hands
+# its terminal straight to this script, so by default these are plain lines that read well by themselves: one as each
+# part starts, one when it is done, with what was found and how long it took. Only when the caller draws a live screen
+# (VAULT_SCREEN=1, set by vault-root for the new `vault update`) do they go out as "@vault <kind> <words>" lines for
+# that screen (cli/update.mjs). Nothing here can stop the work: a line that can't be written (the reader went away)
+# is dropped, and the signal a closed pipe sends is ignored. Each line is written by a shell of its own, in brackets:
+# written from this shell, a line that failed would stay in its memory and come out later inside the next file this
+# script writes (the VERSION file, the config).
+trap '' PIPE
+SCREEN=${VAULT_SCREEN:-} STEPS=6 STEP_N=0 STEP_AT=0 STEP_OPEN='' BEGAN=$SECONDS
+CUR='' WAS=''   # the version here before this run, if there is one; WAS only when this run changes it
+say() { ( printf '%s\n' "$*" 2>/dev/null ) || true; }
+warn() { ( printf '%s\n' "$*" >&2 2>/dev/null ) || true; }
+ok() {   # ok [what was found]: the part that was running is done
+  [ -n "$STEP_OPEN" ] || return 0
+  STEP_OPEN=''
+  local took=$((SECONDS - STEP_AT)) found=${1:-}
+  if [ -n "$SCREEN" ]; then say "@vault ok $found"
+  elif [ "$took" -ge 1 ]; then say "        ${found:-done} (${took}s)"
+  else say "        ${found:-done}"; fi
+}
+step() {   # step <id> <words>: a part of the work starts (and the one before it is done)
+  ok
+  STEP_N=$((STEP_N + 1)) STEP_AT=$SECONDS STEP_OPEN=1
+  if [ -n "$SCREEN" ]; then say "@vault step $1 $2"
+  elif [ "$STEP_N" -le "$STEPS" ]; then say "$STEP_N of $STEPS  $2"
+  else say "$2"; fi
+}
+note() {   # something worth saying about the part that is running
+  if [ -n "$SCREEN" ]; then say "@vault note $*"; else say "        $*"; fi
+}
+bad() {   # the part that was running failed: the words say how
+  STEP_OPEN=''
+  if [ -n "$SCREEN" ]; then say "@vault bad $*"; else warn "        $*"; fi
+}
+finish() {   # finish <how it ended> [key=value ...]: for the screen only, which then says it in plain words
+  [ -z "$SCREEN" ] || say "@vault end $*"
+}
+fetch() {   # fetch <url> <file> <its size, or 0>: download it, saying now and then how much has arrived
+  curl -q -fsSL --proto '=https' --max-time 900 -o "$2" "$1" &
+  local pid=$! got=0 said=$SECONDS
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 0.5
+    got=$(stat -f %z "$2" 2>/dev/null || echo 0)
+    case "$got" in ''|*[!0-9]*) got=0 ;; esac
+    if [ -n "$SCREEN" ]; then say "@vault bytes $got $3"
+    elif [ $((SECONDS - said)) -ge 5 ]; then said=$SECONDS; say "        $((got / 1048576)) MB so far"; fi
+  done
+  wait "$pid"
+}
+fail() {   # fail [@why] <words>: stop, saying why. The @why word is for the screen: unsigned, mismatch, chrome
+  case "${1:-}" in @*) finish "${1#@}"; shift ;; esac
+  warn "Vault: $*"; exit 1
+}
+# --- progress: end ---
 [ "$(id -u)" = 0 ] || fail "run as root"
 
 REL='' KEYS_ARG='' INST='' RELEASES_ARG='' REPAIR=''
@@ -105,19 +161,20 @@ status_of() { VAULT_SOCK="$RUN/gateway.sock" "$1/node" "$1/cli/vault.mjs" status
 STAGE=$(mktemp -d /Library/.AgentVault-stage.XXXXXX)   # root only (mktemp makes it 700)
 trap 'rm -rf "$STAGE"' EXIT
 
-echo "1/6 checking the release"
+[ -z "$SCREEN" ] || say "@vault more $STEPS"
+step release "Checking the release"
 for f in manifest.json manifest.sig; do [ -f "$REL/$f" ] || fail "the release is missing $f"; cp "$REL/$f" "$STAGE/$f"; done
 V=$(field version "$STAGE/manifest.json" || true)
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the release has no proper version"
 TARBALL=vault-$V.tar.gz
 [ -f "$REL/$TARBALL" ] || fail "the release is missing $TARBALL"
 cp "$REL/$TARBALL" "$STAGE/$TARBALL"
-[ "$(sha "$STAGE/$TARBALL")" = "$(field sha256 "$STAGE/manifest.json")" ] || fail "the download does not match its manifest. Nothing changed."
+[ "$(sha "$STAGE/$TARBALL")" = "$(field sha256 "$STAGE/manifest.json")" ] || fail @mismatch "the download does not match its manifest. Nothing changed."
 mkdir "$STAGE/src"
 if [ -f "$CONFIG" ] && [ -f "$APP/release-keys.pub" ]; then
   # Installed: the root-owned checker and the keys pinned at install. Checked before anything is unpacked.
   "$APP/gateway/vaultkey" release-verify "$APP/release-keys.pub" "$STAGE/manifest.json" "$STAGE/manifest.sig" >/dev/null \
-    || fail "this release is not signed by Vault's maker. Nothing changed."
+    || fail @unsigned "this release is not signed by Vault's maker. Nothing changed."
   tar -xzf "$STAGE/$TARBALL" -C "$STAGE/src" --no-same-owner
   CUR=$(cat "$APP/VERSION" 2>/dev/null || echo 0.0.0)
   if newer "$V" "$CUR"; then :; elif [ -n "$REPAIR" ] && [ "$V" = "$CUR" ]; then :; else fail "$V is not newer than the installed $CUR. Nothing changed."; fi
@@ -128,22 +185,26 @@ else
   cp "$KEYS_ARG" "$STAGE/keys.pub"
   tar -xzf "$STAGE/$TARBALL" -C "$STAGE/src" --no-same-owner
   "$STAGE/src/gateway/vaultkey" release-verify "$STAGE/keys.pub" "$STAGE/manifest.json" "$STAGE/manifest.sig" >/dev/null \
-    || fail "this release is not signed by Vault's maker. Nothing changed."
+    || fail @unsigned "this release is not signed by Vault's maker. Nothing changed."
 fi
 [ -z "$(find "$STAGE/src" -type l)" ] || fail "the release contains links. Nothing changed."
 for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs cli/chrome-setup setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
   [ -f "$STAGE/src/$f" ] || fail "the release is missing $f. Nothing changed."
 done
 file "$STAGE/src/gateway/vaultkey" | grep -q 'Mach-O 64-bit executable arm64' || fail "vaultkey is not an Apple silicon program. Nothing changed."
+if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then WAS=$CUR; fi
+ok "Vault ${WAS:+$WAS to }$V, signed by its maker"
 
-echo "2/6 Node.js and Google Chrome, each with its maker's signature"
+step parts "Checking Node.js and Google Chrome"
 mkdir -p "$STAGE/app/bin" "$STAGE/app/setup" "$STAGE/app/release"
 NV=$(field node.version "$STAGE/manifest.json"); NURL=$(field node.url "$STAGE/manifest.json"); NSHA=$(field node.sha256 "$STAGE/manifest.json")
 [[ "$NURL" == https://nodejs.org/dist/* ]] || fail "the release names Node.js from somewhere other than nodejs.org"
 if [ -x "$APP/node" ] && [ "$("$APP/node" --version 2>/dev/null)" = "$NV" ]; then
   cp "$APP/node" "$STAGE/app/node"
 else
-  curl -q -fsSL --proto '=https' --max-time 900 -o "$STAGE/node.tar.gz" "$NURL" || fail "could not download Node.js. Nothing changed."
+  note "downloading Node.js $NV"
+  NSIZE=$(field node.size "$STAGE/manifest.json" || true); [[ "$NSIZE" =~ ^[0-9]+$ ]] || NSIZE=0
+  fetch "$NURL" "$STAGE/node.tar.gz" "$NSIZE" || fail "could not download Node.js. Nothing changed."
   [ "$(sha "$STAGE/node.tar.gz")" = "$NSHA" ] || fail "the Node.js download does not match. Nothing changed."
   NB=$(basename "$NURL" .tar.gz)
   tar -xzf "$STAGE/node.tar.gz" -C "$STAGE" --no-same-owner "$NB/bin/node"
@@ -164,20 +225,22 @@ google_chrome_ok() { codesign --verify --deep --strict "$1" 2>/dev/null && [ "$(
 vault_chrome_ok() {   # the vault's renamed copy: our name, our seal unbroken since, Google's signed program inside
   [ "$(bundle_id "$1")" = "$CHROME_ID" ] && codesign --verify --deep --strict "$1" 2>/dev/null && google_inside "$1"
 }
+note "checking the signature on Google Chrome (this takes a few seconds)"
 OWNC="$APP/chrome/Google Chrome.app"; KEEP_CHROME=''; FROM="$CHROME_APP"
 if [ -d "$OWNC" ] && ! version_lt "$(chrome_version "$OWNC")" "$SYSC"; then
   # The vault's own copy is as new as the one in /Applications, or newer: keep that very copy (it moves across at the
   # swap). A new copy would make macOS check Chrome again, in a "Verifying Google Chrome" window, at every update.
   if links_inside "$APP/chrome" && vault_chrome_ok "$OWNC"; then KEEP_CHROME=1
   elif links_inside "$APP/chrome" && google_chrome_ok "$OWNC"; then FROM="$OWNC"   # a copy from before the rename: rename a clone of it
-  elif version_lt "$SYSC" "$(chrome_version "$OWNC")"; then fail "the vault's own Chrome is damaged and the one in /Applications is older. Update Chrome, then run vault repair."
+  elif version_lt "$SYSC" "$(chrome_version "$OWNC")"; then fail @chrome "the vault's own Chrome is damaged and the one in /Applications is older. Update Chrome, then run vault repair."
   fi
 fi
 if [ -n "$KEEP_CHROME" ]; then
-  version_lt "$(chrome_version "$OWNC")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
-  echo "  (keeping the vault's own Chrome $(chrome_version "$OWNC"))"
+  version_lt "$(chrome_version "$OWNC")" "$MINC" && fail @chrome "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  note "keeping the vault's own Chrome $(chrome_version "$OWNC")"
 else
-  version_lt "$(chrome_version "$FROM")" "$MINC" && fail "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  version_lt "$(chrome_version "$FROM")" "$MINC" && fail @chrome "Google Chrome is older than $MINC. Update Chrome, then run this again."
+  note "making the vault's own copy of Google Chrome $(chrome_version "$FROM")"
   NEWC="$STAGE/app/chrome/Google Chrome.app"
   mkdir -p "$STAGE/app/chrome"; cp -Rc "$FROM" "$STAGE/app/chrome/"   # a copy-on-write clone: no extra disk until Chrome updates
   xattr -cr "$NEWC"                                                   # Finder and provenance tags fail the strict check
@@ -190,8 +253,9 @@ while IFS= read -r -d '' l; do   # no link may point outside the staged copy
   t=$(readlink -f "$l" 2>/dev/null || true)
   case "$t" in "$STAGE"/*) ;; *) fail "refusing a link that leaves the install: $l" ;; esac
 done < <(find "$STAGE/app" -type l -print0)
+ok "both signed by their makers"
 
-echo "3/6 the program, version $V"
+step program "Getting Vault $V ready"
 cp -R "$STAGE/src/gateway" "$STAGE/src/cli" "$STAGE/src/skill" "$STAGE/src/addon" "$STAGE/app/"
 cp "$STAGE/src/setup/apply.sh" "$STAGE/src/setup/vault-root.sh" "$STAGE/app/setup/"
 cp "$STAGE/src/setup/vault-root.sh" "$STAGE/app/bin/vault-root"
@@ -205,7 +269,7 @@ chown -R root:wheel "$STAGE/app"; chmod -R a-st,go-w "$STAGE/app"
 chmod 755 "$STAGE/app/bin/vault" "$STAGE/app/bin/vault-root" "$STAGE/app/gateway/vaultkey" "$STAGE/app/cli/chrome-setup" "$STAGE/app/node"
 chmod 600 "$STAGE/app/config"
 
-echo "4/6 the vault account and your group"
+step account "Checking the vault's hidden account"
 if ! dscl . -read "/Groups/$ACCT" PrimaryGroupID >/dev/null 2>&1; then
   ID=$(free_id) || fail "no free account number between 450 and 499"
   dscl . -create "/Groups/$ACCT"; dscl . -create "/Groups/$ACCT" PrimaryGroupID "$ID"; dscl . -create "/Groups/$ACCT" RealName "Agent Vault"
@@ -231,7 +295,7 @@ if ! dscl . -read "/Groups/$USERS_GROUP" PrimaryGroupID >/dev/null 2>&1; then
 fi
 dsmemberutil checkmembership -U "$OWNER" -G "$USERS_GROUP" 2>/dev/null | grep -q 'is a member' || dseditgroup -o edit -a "$OWNER" -t user "$USERS_GROUP"
 
-echo "5/6 put in place"
+step swap "Putting Vault $V in place and starting it"
 bootstrap_gw() {   # launchd can refuse for a moment right after a stop: try for 10 seconds
   local i; for i in $(seq 1 10); do launchctl bootstrap system "$PLIST" 2>/dev/null && return 0; sleep 1; done
   launchctl bootstrap system "$PLIST"
@@ -246,10 +310,12 @@ answers() {   # wait up to a minute for the gateway to answer, with version $1 (
   return 1
 }
 rollback() {
-  echo "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none}). Its last errors:" >&2
-  tail -5 "$DATA/gateway.err" >&2 2>/dev/null || true
+  STEPS=0   # what follows is no longer one of the six parts
+  bad "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none}). Its last errors:"
+  # The gateway's own last lines, without anything a terminal would act on (a web page's words can end up in them).
+  tail -5 "$DATA/gateway.err" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 2>/dev/null || true
   if [ -d "$STAGE/old" ]; then
-    echo "Putting the old version back." >&2
+    step back "Putting the old version back"
     stop "$LABEL"; rm -rf "$STAGE/failed"
     if [ -e "$APP" ]; then mv "$APP" "$STAGE/failed" || true; fi
     if [ -n "$KEEP_CHROME" ] && [ ! -e "$STAGE/old/chrome" ]; then   # the kept Chrome goes back with the old version
@@ -257,8 +323,8 @@ rollback() {
     fi
     mv "$STAGE/old" "$APP"
     bootstrap_gw || true
-    if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then echo "The old version is running again." >&2
-    else echo "The old version did not answer either. Run: vault repair" >&2; fi
+    if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then ok "The old version is running again."; finish kept "to=$V" "logins=${BEFORE:-}"
+    else bad "The old version did not answer either. Run: vault repair"; finish broken "to=$V"; fi
   fi
   exit 1
 }
@@ -302,11 +368,12 @@ EOF
 { chown root:wheel "$PLIST" && chmod 644 "$PLIST"; } || rollback
 bootstrap_gw || rollback
 
-echo "6/6 checking the new version answers"
+step answer "Waiting for Vault $V to answer"
 OUT=''
 answers "$V" || rollback
 AFTER=$(printf '%s' "$OUT" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
 if [ -n "$BEFORE" ] && [ "${AFTER:-0}" -lt "$BEFORE" ]; then rollback; fi
+ok "it answers: ${AFTER:-0} saved logins"
 
 # The hourly self-update check. Its plist never changes, and it is never restarted here, because an update runs
 # inside it.
@@ -325,13 +392,13 @@ if [ ! -f "$UPLIST" ]; then
 EOF
   chown root:wheel "$UPLIST"; chmod 644 "$UPLIST"
 fi
-launchctl print "system/$LABEL.update" >/dev/null 2>&1 || launchctl bootstrap system "$UPLIST" || echo "Note: the self-update job did not start; vault repair starts it."
+launchctl print "system/$LABEL.update" >/dev/null 2>&1 || launchctl bootstrap system "$UPLIST" || note "Note: the self-update job did not start; vault repair starts it."
 
 # The command, where every shell already looks, unless something else already has the name.
 L=/usr/local/bin/$LINK
 if [ -L "$L" ] && [ "$(readlink "$L")" = "$APP/bin/vault" ]; then :
-elif [ ! -e "$L" ] && [ ! -L "$L" ]; then mkdir -p /usr/local/bin && ln -s "$APP/bin/vault" "$L" || echo "Note: could not add $L; Vault's command is $APP/bin/vault"
-else echo "Note: $L is another program, so Vault's command is $APP/bin/vault"
+elif [ ! -e "$L" ] && [ ! -L "$L" ]; then mkdir -p /usr/local/bin && ln -s "$APP/bin/vault" "$L" || note "Note: could not add $L; Vault's command is $APP/bin/vault"
+else note "Note: $L is another program, so Vault's command is $APP/bin/vault"
 fi
 # The owner's agents follow the new version: the skill, and the note and check that make them use Vault by themselves
 # (cli/agents.mjs). Done as the owner, never as root, in the owner's own files; whatever happens there, the update stands.
@@ -341,4 +408,7 @@ if [ -z "$INST" ] && [ -n "${OWNER:-}" ] && [ "$OWNER" != root ] && id "$OWNER" 
     ( cd / && sudo -u "$OWNER" env HOME="$OWNER_HOME" VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync --quiet </dev/null >/dev/null 2>&1 ) || true
   fi
 fi
-echo "Vault $V is in place: ${AFTER:-0} saved logins."
+if [ -n "$WAS" ]; then finish updated "from=$WAS" "to=$V" "logins=${AFTER:-0}"
+elif [ -n "$CUR" ]; then finish repaired "version=$V" "logins=${AFTER:-0}"
+else finish installed "version=$V" "logins=${AFTER:-0}"; fi
+if [ -z "$SCREEN" ]; then say "Vault $V is in place${WAS:+ (it was $WAS)}: ${AFTER:-0} saved logins. It took $((SECONDS - BEGAN))s."; fi

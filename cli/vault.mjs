@@ -84,13 +84,17 @@ async function keepUp() {
 // so this only stops accidents: the prompt is still what decides.
 function inTerminal() { try { closeSync(openSync('/dev/tty', 'r+')); return true; } catch { return false; } }
 
-function asOwner(args, { asked = false, quiet = false } = {}) {
+// May this owner command go on to the prompt? No, and it says why, where there is no terminal.
+function mayAsk(args, asked = false) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
-  if (!asked && !inTerminal()) {
-    console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
-      + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : ''));
-    return 1;
-  }
+  if (asked || inTerminal()) return true;
+  console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
+    + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : ''));
+  return false;
+}
+
+function asOwner(args, { asked = false, quiet = false } = {}) {
+  if (!mayAsk(args, asked)) return 1;
   const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
   if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
   return quiet ? { status: r.status ?? 1, out: r.stdout || '' } : r.status ?? 1;
@@ -171,6 +175,12 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
+  // vault update and vault repair show what the updater is doing as it does it (cli/update.mjs). VAULT_SUDO_TEST is
+  // for the tests: a stand-in for sudo, which gives whoever sets it nothing they could not run themselves.
+  if ((cmd === 'update' || cmd === 'repair') && !rest.length) {
+    if (!mayAsk([cmd])) process.exit(1);
+    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: process.env.VAULT_SUDO_TEST || '/usr/bin/sudo' }));
+  }
   const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {

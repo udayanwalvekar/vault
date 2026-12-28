@@ -1,7 +1,9 @@
 #!/bin/bash
 # Builds a Vault release, signs it, checks the signature, and publishes it.
 #   tools/release.sh 0.1.0 --notes "what changed"     the real thing: signed with the maker's key (one Touch ID),
-#                                                     uploaded to GitHub Releases from a clean, pushed main
+#                                                     uploaded to GitHub Releases from a clean, pushed main. The
+#                                                     notes also go into the signed manifest, and `vault update`
+#                                                     shows them as "What's new": plain words, for the people who use it
 #   tools/release.sh 0.0.1 --test <keydir> --out <dir> a test release, signed with throwaway keys, written to <dir>
 #                                                     laid out like GitHub (<dir>/latest/download, <dir>/download/v…)
 set -euo pipefail
@@ -52,8 +54,14 @@ printf '%s\n' "$V" > "$B/pkg/VERSION"
 T=vault-$V.tar.gz
 COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 -czf "$B/$T" -C "$B/pkg" gateway cli setup skill addon release-keys.pub LICENSE VERSION
 SHA=$(shasum -a 256 "$B/$T" | awk '{print $1}')
-printf '{"name":"vault","version":"%s","commit":"%s","tarball":"%s","sha256":"%s","min_chrome":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s"}}\n' \
-  "$V" "$COMMIT" "$T" "$SHA" "$CHROME_MIN" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" > "$B/manifest.json"
+[[ "${NODE_SIZE:-0}" =~ ^[0-9]+$ ]] || fail "NODE_SIZE in tools/node.pin is not a number"
+printf '{"name":"vault","version":"%s","commit":"%s","tarball":"%s","sha256":"%s","min_chrome":"%s","node":{"version":"%s","url":"https://nodejs.org/dist/%s/node-%s-darwin-arm64.tar.gz","sha256":"%s","size":%s}}\n' \
+  "$V" "$COMMIT" "$T" "$SHA" "$CHROME_MIN" "$NODE_VERSION" "$NODE_VERSION" "$NODE_VERSION" "$NODE_SHA256" "${NODE_SIZE:-0}" > "$B/manifest.json"
+# What is new, in the signed manifest too: `vault update` shows it after the update (cli/update.mjs). plutil writes
+# the words in as proper JSON, whatever is in them. Everything that reads the manifest takes single fields by name
+# (plutil in vault-root.sh, apply.sh and install.sh), so one more field changes nothing for an older install.
+if [ -n "$NOTES" ]; then plutil -insert notes -string "$NOTES" "$B/manifest.json" || fail "could not put the notes into the manifest"; fi
+[ "$(plutil -extract version raw -o - "$B/manifest.json")" = "$V" ] && [ "$(plutil -extract sha256 raw -o - "$B/manifest.json")" = "$SHA" ] || fail "the manifest does not read back"
 [ -n "$TEST" ] || echo "Touch ID: sign Vault $V, commit ${COMMIT:0:7}, tarball ${SHA:0:12}"
 "$B/pkg/gateway/vaultkey" release-sign "$KEYDIR" "$B/manifest.json" > "$B/manifest.sig"
 "$B/pkg/gateway/vaultkey" release-verify "$B/pkg/release-keys.pub" "$B/manifest.json" "$B/manifest.sig" >/dev/null || fail "the signature does not check"

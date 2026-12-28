@@ -61,7 +61,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault remove https://site.com you@mail.com` | Deletes one login. |
 | `vault lock` | Stops every sign-in at once. Anyone can lock it, an agent too. Only you can unlock it. |
 | `vault unlock` | Opens it again. |
-| `vault update` | Updates right now. You rarely need it, since it updates itself. |
+| `vault update` | Updates right now, and shows each step as it happens and what is new at the end. You rarely need it, since it updates itself. |
 | `vault updates off` | Stops the self-updates. `vault updates on` starts them again. |
 | `vault uninstall` | Removes Vault and every password in it. |
 

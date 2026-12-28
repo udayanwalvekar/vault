@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every check that needs no administrator: build vaultkey, then encryption, release signatures, authenticator codes, codes between
-# two Macs, the Chrome sorter,
+# two Macs, the Chrome sorter, the update screen (with the real setup scripts run in a stand-in Mac),
 # and the gateway against a fake website. Uses Node from NODE (default: node on PATH; the release pins Node 26).
 # Each runs with its own folder and ports, as many at the same time as half this Mac's cores (AT_ONCE); what each said is
 # printed at the end.
@@ -24,6 +24,7 @@ run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
 run owner "$NODE" test/owner.mjs
 run agents "$NODE" test/agents.mjs
+for p in 1 2; do run "screen-$p" env PART=$p TEST_DIR="$T/s$p" "$NODE" test/screen.mjs; done
 GC="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; [ -x "$GC" ] || GC=''   # in a profile of its own, out of sight
 run update env CHROME="$GC" TEST_DIR="$T/u" "$NODE" test/update.mjs
 fail=0
