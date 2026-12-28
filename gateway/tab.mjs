@@ -138,7 +138,7 @@ export class Tab {
     const { nodes } = await this.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
     const n = nodes.find(x => x.backendDOMNodeId === backendNodeId) || nodes[0] || {}, role = (n.role && n.role.value) || '';
     let name = ((n.name && n.name.value) || '').trim();
-    if (!name) name = String(await this.inPage(backendNodeId, 'function () { return (this.getAttribute && this.getAttribute("aria-label")) || this.innerText || this.value || ""; }').catch(() => '') || '').trim();
+    if (!name) name = String(await this.inPage(backendNodeId, 'function () { return (this.getAttribute && this.getAttribute("aria-label")) || this.innerText || (this.tagName === "INPUT" && /^(submit|button|reset)$/i.test(this.type) ? this.value : "") || ""; }').catch(() => '') || '').trim();
     return { role, name: name.slice(0, 400) };
   }
   // The part of the page that has the cursor (what Enter would press), or null.

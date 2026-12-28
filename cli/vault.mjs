@@ -21,7 +21,7 @@ For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
   vault see tab=N                               the page as roles and names, each with a [ref]
   vault click tab=N ref=R | type tab=N ref=R text="..." | press tab=N key=Enter|Tab|Escape
-  vault click tab=N ref=R sure=my-tool|my-connector|sign-in-only   after gives_access: a button that lets an app or a tool into the account
+  vault click tab=N ref=R sure=my-tool|my-connector|no-access   after gives_access: a button that lets an app or a tool into the account
   vault choose tab=N ref=R option="Karnataka"   pick one choice in a dropdown (vault see lists its choices)
   vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
   vault login in=9222 url=https://site.example/login [account=...]   the same, inside another browser the owner allowed

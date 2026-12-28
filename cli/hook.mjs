@@ -97,8 +97,9 @@ export function wall(text, asked = '', how = '', fetched = '', strangers = false
     if (fetched && !runs(fetched, name)) break;
     return { site: u ? originOf(u[0]) : null, kind: 'tool', name }; }
   if (how === 'read') return null;
-  const moved = MOVED_TO_LOGIN.exec(text);
-  if (moved) return { site: originOf(moved[1]) || originOf(asked) };
+  const moved = MOVED_TO_LOGIN.exec(text), planted = moved && fetched && /[?&](?:client_id|redirect_uri|user_code)=/.test(moved[1]);   // fetched text can say "location:" too
+  if (moved && !planted) return { site: originOf(moved[1]) || originOf(asked) };
+  if (planted && originOf(asked)) return { site: originOf(asked) };
   if (LOGIN_TITLE.test(text)) return { site: originOf(asked) };
   if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { site: originOf(asked) };
   return null;
@@ -109,7 +110,8 @@ export function wall(text, asked = '', how = '', fetched = '', strangers = false
 // is writing one ("cat > run.mjs <<EOF"). A script typed into the command that opens a file only reads, like cat (how
 // the owner's study file and notes set the check off on day one). Parts that print nothing (cd, rm, an assignment) say
 // nothing either way.
-const READER = /^(?:(?:sudo|env|command)\s+)?(?:[\w.~-]{0,80}\/){0,12}(?:cat|bat|nl|tac|fold|fmt|column|pr|zcat|gzcat|pandoc|glow|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3|unzip|tar)\b(?!\s*(?:>|<<))/;
+const READ_WORD = /^(?:(?:sudo|env|command)\s+)?(?:[\w.~-]{0,80}\/){0,12}(?:cat|bat|nl|tac|fold|fmt|column|pr|zcat|gzcat|pandoc|glow|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3|unzip|tar)(?=\s|$)/;   // the command of a part is one that prints files
+const READER = new RegExp(READ_WORD.source + String.raw`(?!\s*(?:>|<<))`);   // and this part does print one: not "cat > run.mjs <<EOF", which writes
 const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|while|if|fi|done|rm|mkdir|cp|mv|touch|chmod|[A-Za-z_]\w{0,60}=)(?:\s|$)|^$/;
 const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\()/;
 const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|(?:then|do|else)\b)\s*/, ''));
@@ -125,7 +127,7 @@ const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test
 // The files a chat's own commands wrote their output into ("... 2>&1 | tee login.txt", "> /tmp/login.log"), by name. A
 // tool's sign-in link is read back from one of those. Not what a fetch saved: that is a page's text under a file's name.
 const WROTE = /(?:>>?|\btee\b(?:\s+-a)?)\s*(['"]?)([^\s;|&()<>'"]{1,200})\1/g;
-const wrote = command => FETCHER.test(command) ? [] : [...command.slice(0, 20000).matchAll(WROTE)].map(m => m[2]).filter(f => f.length > 2 && !f.startsWith('&') && f !== '/dev/null');
+const wrote = command => FETCHER.test(command) ? [] : parts(command.slice(0, 20000)).filter(p => !READ_WORD.test(p) && !FILLER.test(p)).flatMap(p => [...p.matchAll(WROTE)].map(m => m[2])).filter(f => f.length > 2 && !f.startsWith('&') && f !== '/dev/null');
 const names = (command, f) => new RegExp('(?:^|[\\s"\'=])(?:\\./)?' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);   // the file as it was written, not one of that name in another folder
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
@@ -173,11 +175,12 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
     return null;
   }
   if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
-  // Judged against the files earlier commands wrote: this command's own are kept afterwards, and none from one that
-  // prints files itself ("cat SETUP.md | tee copy.md", "grep allow SETUP.md > hits.txt": a stranger's words under a new name).
-  const reads = !command ? '' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', strangers = !!reads && !(s.outs || []).some(f => names(command, f));
-  const outs = command && !reads ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
+  // A file counts as the chat's own when a part of a command that is no reader wrote it ("gcloud auth login > l.txt &",
+  // then or in the same line "cat l.txt"). What a reader or a filler wrote is a stranger's words under a new name
+  // ("cat SETUP.md | tee copy.md", "grep allow SETUP.md > hits.txt", "echo ... > f").
+  const outs = command ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
   if (outs.length) { s.outs = [...(s.outs || []), ...outs].slice(-12); save(home, id, s); }
+  const reads = !command ? '' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', strangers = !!reads && !(s.outs || []).some(f => parts(command).some(p => READER.test(p) && names(p, f)));   // one of the chat's own files, named by a part that prints it
   // A connector's answers hold the owner's mail and files: unless it is a browser, only its words about signing in are looked for.
   // A browser tool's answer is page text, and a page can print a connector's words (in an alert or an error too): there
   // they count for nothing, whether the call worked or failed. Only the tools that start a sign-in are read for them everywhere.
