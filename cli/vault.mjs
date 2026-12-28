@@ -3,7 +3,7 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, rmdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -100,15 +100,19 @@ async function keepUp() {
 // so this only stops accidents: the prompt is still what decides.
 function inTerminal() { try { closeSync(openSync('/dev/tty', 'r+')); return true; } catch { return false; } }
 
-function asOwner(args, { asked = false, quiet = false } = {}) {
+// May this owner command go on to the prompt? No, and it says why, where there is no terminal.
+function mayAsk(args, asked = false) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
-  if (!asked && !inTerminal()) {
-    console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
-      + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : '')
-      + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you the number of a document that has none saved yet: printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
-      + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
-    return 1;
-  }
+  if (asked || inTerminal()) return true;
+  console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
+    + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : '')
+    + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you the number of a document that has none saved yet: printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
+    + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
+  return false;
+}
+
+function asOwner(args, { asked = false, quiet = false } = {}) {
+  if (!mayAsk(args, asked)) return 1;
   const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
   if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
   return quiet ? { status: r.status ?? 1, out: r.stdout || '' } : r.status ?? 1;
@@ -193,6 +197,14 @@ if (OWNER.includes(cmd) && !noting) {
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
+  // vault update and vault repair show what the updater is doing as it does it (cli/update.mjs). VAULT_SUDO_TEST is
+  // for the tests: a stand-in for sudo. It counts only where the program's folder is not root's, and an installed
+  // vault's always is, so on a real install nothing can put another program in sudo's place this way.
+  if ((cmd === 'update' || cmd === 'repair') && !rest.length) {
+    if (!mayAsk([cmd])) process.exit(1);
+    const standIn = process.env.VAULT_SUDO_TEST && (() => { try { return statSync(APP).uid !== 0; } catch { return false; } })();
+    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: standIn ? process.env.VAULT_SUDO_TEST : '/usr/bin/sudo' }));
+  }
   const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
