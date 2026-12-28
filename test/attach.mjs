@@ -105,7 +105,7 @@ try {
   const allowed = admin(['docs', 'allow', A, 'me', 'PAN card']);
   const wrongName = admin(['docs', 'allow', A, '-', 'PAN card', 'No such paper']), notSite = admin(['docs', 'allow', 'javascript:alert(1)', '-', 'PAN card']);
   const listed = (await call('docs')).documents;
-  check('the owner allows a document on one site; a wrong name or address allows nothing', /Agents can now put "PAN card" into upload boxes on/.test(allowed) && /no document called "No such paper"/.test(wrongName) && /give the site as https/.test(notSite)
+  check('the owner allows a document on one site; a wrong name or address allows nothing', /Agents can now upload "PAN card" on /.test(allowed) && /no document called "No such paper"/.test(wrongName) && /give the site as https/.test(notSite)
     && JSON.stringify(listed.find(d => d.name === 'PAN card').use_on) === JSON.stringify([A]) && !listed.find(d => d.name === 'GST certificate').use_on, allowed.slice(0, 80));
 
   // 4. One page into a one-file box, then the form is sent: the site gets the very bytes, under a plain name.

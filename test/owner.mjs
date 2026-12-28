@@ -33,7 +33,7 @@ function run(args, person, cmd = [process.execPath, CLI, ...args]) {
 
 const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
 const OWNERS = [['list'], ['add', SITE, ME], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
-  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
+  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
 const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out);

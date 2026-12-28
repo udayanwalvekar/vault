@@ -4,9 +4,9 @@
 //   TEST_DIR=<empty scratch folder> node test/numbers.mjs
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startForms } from './forms.mjs';
@@ -24,7 +24,8 @@ const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), let
 const PAN = letters(5) + digits(4) + letters(1), AADHAAR = '0' + digits(11), AADHAAR_SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
 const LICENCE = 'ZZ00 ' + digits(11), GSTIN = '00' + letters(5) + digits(4) + letters(1) + '1Z5', ECHOED = 'ZX' + digits(8);
 const bare = s => s.replace(/[^A-Za-z0-9]/g, '');
-const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
+const TYPED = { passport: 'Z' + digits(7), voter: 'ZVT' + digits(7), trade: 'TL/' + digits(6), slip: 'SLIP' + digits(6), again: 'ZVT' + digits(8) };   // what "the owner" types at the prompt
+const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
 
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
@@ -186,6 +187,30 @@ try {
   check('a locked vault types nothing, and locking empties the boxes it filled', onPage === PAN && locked.result === 'locked' && wiped === '', `${locked.result} "${wiped === '' ? '' : 'still there'}"`);
   const stopped = admin(['docs', 'allow', A.origin, '-', 'off']), off = await fill(t, pan, 'PAN card', { for: 'me' }); admin(['docs', 'allow', A.origin, '-', 'Aadhaar']);
   check('off stops it for that site', /No document goes to/.test(stopped) && off.result === 'not_allowed' && await held(A, '/tax pan') === '', off.result);
+
+  // 16b. The owner's own command, as their Terminal runs it: setup/vault-root.sh itself, in a terminal of its own, with
+  // sudo and the "am I root" questions stood in for (a test can't be root). It asks twice and shows nothing.
+  addDoc('Voter ID', 'me'); addDoc('Trade licence', 'Acme');
+  const APP = join(FILES, 'app'); mkdirSync(join(APP, 'bin'), { recursive: true }); copyFileSync(join(ROOT, 'setup/vault-root.sh'), join(APP, 'bin/vault-root'));
+  symlinkSync(process.execPath, join(APP, 'node')); symlinkSync(join(ROOT, 'cli'), join(APP, 'cli'));
+  writeFileSync(join(APP, 'config'), `ACCT=nobody\nDATA='${DIR}'\nOWNER='${userInfo().username}'\nINST=''\nSTATE='${FILES}/state'\nRUN='${DIR}'\nLABEL=test\n`);
+  // answers: [what the prompt must say, what is typed]. Each is typed only once its prompt is up, as a person would.
+  const asOwner = (args, answers) => new Promise(done => {
+    const shim = 'id() { echo 0; }; stat() { echo 0; }; sudo() { shift 2; "$@"; }; export -f id stat sudo; /bin/bash "$0" "$@"; echo "<<ended $?>>"';
+    const p = spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', '/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args], { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES });   // python: a terminal of its own that takes typing from a pipe
+    let out = '', seen = 0, busy = false; const late = setTimeout(() => p.kill('SIGKILL'), 60000);
+    const next = async () => { if (busy || !answers.length || !out.slice(seen).includes(answers[0][0])) return; busy = true; const [ask, text] = answers.shift(); seen = out.indexOf(ask, seen) + ask.length; await sleep(400); p.stdin.write(text + '\n'); busy = false; next(); };
+    const hear = d => { out += d; next(); if (/<<ended \d+>>/.test(out)) p.kill('SIGKILL'); };   // said by the shell itself once the command is over
+    p.stdout.on('data', hear); p.stderr.on('data', hear);
+    p.on('close', () => { clearTimeout(late); done({ code: Number(/<<ended (\d+)>>/.exec(out)?.[1] ?? -1), out, unasked: answers.length }); });
+  });
+  const round = await asOwner(['docs', 'number', '-'], [['Number on Passport (not shown; Enter to skip): ', TYPED.passport], ['Once more, to be sure: ', TYPED.passport], ['Number on PAN card (Acme) (not shown', ''],
+    ['x && y (not shown', TYPED.slip], ['Once more', TYPED.slip + '9'], ['not the same. Again.', ''], ['Number on Voter ID (not shown', TYPED.voter], ['Once more', TYPED.voter], ['Number on Trade licence (Acme) (not shown', TYPED.trade], ['Once more', TYPED.trade]]);
+  const one = await asOwner(['docs', 'number', '-', 'voter id'], [['Number on voter id (not shown', TYPED.again], ['Once more', TYPED.again]]);
+  const numberOf = (name, whose) => { try { return JSON.parse(admin(['docs', 'open', name, whose])).number; } catch { return 'unreadable'; } };
+  check('vault docs number, with no name, goes through every document that has no number: typed twice, Enter skips one', round.code === 0 && round.unasked === 0 && numberOf('Passport', 'me') === TYPED.passport && numberOf('Trade licence', 'Acme') === TYPED.trade
+    && admin(['docs', 'unnumbered']).trim() === `PAN card\tAcme\n${ODD}\tme` && !existsSync(join(FILES, 'ran')) && (round.out.match(/Saved the number on/g) || []).length === 3, `exit ${round.code}, prompts left ${round.unasked}: ${round.out.replace(/\s+/g, ' ').slice(-150)}`);
+  check('vault docs number "<name>" changes one, and what is typed is never shown', one.code === 0 && /Changed the number on Voter ID/.test(one.out) && numberOf('Voter ID', 'me') === TYPED.again && !Object.values(TYPED).some(x => (round.out + one.out).includes(x)), one.out.replace(/\s+/g, ' ').slice(-120));
 
   // 17. At most 30 numbers an hour.
   const log0 = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), used = replies.filter(x => /"result":"(filled|not_taken|does_not_fit)"/.test(x)).length; let n = used, last;
