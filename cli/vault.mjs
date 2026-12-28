@@ -100,7 +100,7 @@ async function keepUp() {
 // nothing that moves the cursor, breaks a line, reorders text, shows as blank or can't be seen reaches the terminal. The
 // same characters the vault refuses in a new document's name (UNSEEN in gateway/server.mjs), each shown as a question
 // mark. only: where a narrower set is right (an address is plain ASCII), everything outside it.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|(?! )\p{Zs}/gu;
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc]|(?! )\p{Zs}/gu;
 const clean = (t, only) => String(t ?? '').replace(only || UNSEEN, '?');
 
 // Owner commands put a Touch ID or password prompt on the owner's screen, so they run only where a person is: in a

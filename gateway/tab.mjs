@@ -132,6 +132,24 @@ export class Tab {
     return out;
   }
 
+  // One part of the page by its own role and name, however long the name and whatever the role (parts() lists only
+  // short names of a few roles). A part the accessibility view gives no name: the words drawn in it.
+  async named(backendNodeId) {
+    const { nodes } = await this.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
+    const n = nodes.find(x => x.backendDOMNodeId === backendNodeId) || nodes[0] || {}, role = (n.role && n.role.value) || '';
+    let name = ((n.name && n.name.value) || '').trim();
+    if (!name) name = String(await this.inPage(backendNodeId, 'function () { return (this.getAttribute && this.getAttribute("aria-label")) || this.innerText || this.value || ""; }').catch(() => '') || '').trim();
+    return { role, name: name.slice(0, 400) };
+  }
+  // The part of the page that has the cursor (what Enter would press), or null.
+  async focused() {
+    const { executionContextId } = await this.send('Page.createIsolatedWorld', { frameId: await this.mainFrameId(), worldName: 'agent-vault' });
+    const { result } = await this.send('Runtime.evaluate', { expression: 'document.activeElement', contextId: executionContextId });
+    if (!result || !result.objectId) return null;
+    const { node } = await this.send('DOM.describeNode', { objectId: result.objectId });
+    return node && node.nodeName !== 'BODY' ? node.backendNodeId : null;
+  }
+
   async attrs(backendNodeId) {
     const { node } = await this.send('DOM.describeNode', { backendNodeId });
     const a = {}; const list = node.attributes || [];

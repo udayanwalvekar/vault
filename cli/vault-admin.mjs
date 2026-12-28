@@ -28,7 +28,7 @@ const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slic
 // Names come from Chrome's files, the command line and agents: nothing that moves the cursor, breaks a line, reorders
 // text, shows as blank or can't be seen reaches your terminal, or the window Vault shows you. The same characters the
 // vault refuses in a new document's name (UNSEEN in gateway/server.mjs), each shown as a question mark.
-const clean = t => String(t ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|(?! )\p{Zs}/gu, '?');
+const clean = t => String(t ?? '').replace(/[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc]|(?! )\p{Zs}/gu, '?');
 const day = iso => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const c = net.createConnection(join(DIR, 'admin.sock'));
 c.on('error', e => { console.error('cannot reach the vault gateway: ' + e.message); process.exit(2); });

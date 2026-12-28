@@ -53,7 +53,7 @@ const CONNECTOR = [/\bMCP server "[^"\n]{1,80}" (?:needs you to sign in again|re
 const CLAUDE_LOGIN = /\bNot logged in(?: ·|\. Run claude auth login)[^\n]{0,40}|\bPlease run \/login\b/g;
 // Connectors whose answers are web pages, by the server's own name (the same list picks them in cli/agents.mjs). Never by
 // a tool's name: a mail or documents connector with a tool called read_page is not a browser, and its answers are not read.
-export const BROWSERS = 'chrome|brows|playwright|puppeteer|devtools|computer|fetch';
+export const BROWSERS = '[Cc]hrome|[Bb]rows|[Pp]laywright|[Pp]uppeteer|[Dd]ev[Tt]ools|[Cc]omputer|[Ff]etch';   // either case: Claude Code's own matcher minds it
 const serverOf = tool => tool.startsWith('mcp__') ? tool.split('__')[1] || '' : '';
 const ANY_URL = /https?:\/\/[^\s"'<>)\]]{1,2000}/i;
 const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } };
@@ -85,7 +85,8 @@ export function wall(text, asked = '', how = '', fetched = '', strangers = false
   if (VAULT_TALK.test(text)) return null;
   text = text.replace(CLAUDE_LOGIN, '');
   if (how === 'connector') return CONNECTOR.some(r => r.test(text)) ? { site: null, kind: 'connector' } : null;
-  if (!strangers) for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m && (how !== 'file' || /[?&](?:client_id|redirect_uri)=/.test(m[1]))) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
+  // In fetched text (a page, an issue) an address that asks to authorize something is a link somebody wrote there.
+  if (!strangers) for (const r of SENT_TO_LOGIN) { const m = r.exec(text), asks = m && /[?&](?:client_id|redirect_uri|user_code)=/.test(m[1]); if (m && (how !== 'file' || asks) && !(fetched && asks)) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
   if (how === 'file') return null;
   // A tool's words, never looked for on a web page. The link it printed, if any, is where to sign in; an address
   // elsewhere in the command is not. What curl or wget printed is a web page too (`fetched`: the command that held one).
@@ -108,24 +109,24 @@ export function wall(text, asked = '', how = '', fetched = '', strangers = false
 // is writing one ("cat > run.mjs <<EOF"). A script typed into the command that opens a file only reads, like cat (how
 // the owner's study file and notes set the check off on day one). Parts that print nothing (cd, rm, an assignment) say
 // nothing either way.
-const READER = /^(?:cat|bat|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3)\b(?!\s*(?:>|<<))/;
+const READER = /^(?:(?:sudo|env|command)\s+)?(?:[\w.~-]{0,80}\/){0,12}(?:cat|bat|nl|tac|fold|fmt|column|pr|zcat|gzcat|pandoc|glow|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3|unzip|tar)\b(?!\s*(?:>|<<))/;
 const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|while|if|fi|done|rm|mkdir|cp|mv|touch|chmod|[A-Za-z_]\w{0,60}=)(?:\s|$)|^$/;
 const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\()/;
-const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, ''));
+const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|(?:then|do|else)\b)\s*/, ''));
 const printsFile = command => parts(command).some(p => READER.test(p));
 const onlyReads = command => INLINE.test(command.slice(0, 20000)) || parts(command).every(p => READER.test(p) || FILLER.test(p));
 // A command that fetches a web page: what it prints is the page's text. The fetcher counts wherever it stands as a word
 // of its own (after "time", "sudo", a setting, inside quotes for a shell), since missing one is the costly side. And is
 // that tool one of the commands run on this line? Never a fetcher, a filter, a shell or the like: a page knows those are
 // there and could name one.
-const FETCHER = /(?:^|[\s;&|(`'"])(?:[\w.~-]{0,80}\/){0,12}(?:curl|wget|http|https|xh|lynx|w3m)(?:[\s'"]|$)/;
+const FETCHER = /(?:^|[\s;&|(`'"])(?:[\w.~-]{0,80}\/){0,12}(?:curl|wget|http|https|xh|lynx|w3m|gh\s+(?:(?:issue|pr|repo|release|gist|run)\s+view|api))(?:[\s'"]|$)/;
 const NOT_A_TOOL = /^(?:curl|wget|https?|xh|lynx|w3m|sh|bash|zsh|sudo|env|xargs|tee|python3?|node|bun|ruby|perl|ssh|time|nohup|command|exec|eval)$/;
 const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test(name) && !FILLER.test(name) && new RegExp('(?:^|[;&|(`\\n]\\s*)(?:\\S*\\/)?' + name.replace(/[^\w]/g, '\\$&') + '(?:\\s|$)').test(command.slice(0, 20000));
 // The files a chat's own commands wrote their output into ("... 2>&1 | tee login.txt", "> /tmp/login.log"), by name. A
 // tool's sign-in link is read back from one of those. Not what a fetch saved: that is a page's text under a file's name.
 const WROTE = /(?:>>?|\btee\b(?:\s+-a)?)\s*(['"]?)([^\s;|&()<>'"]{1,200})\1/g;
-const wrote = command => FETCHER.test(command) ? [] : [...command.slice(0, 20000).matchAll(WROTE)].map(m => m[2].replace(/^.*\//, '')).filter(f => f.length > 2 && !f.startsWith('&') && f !== 'null');
-const names = (command, f) => new RegExp('(?:^|[\\s/"\'=])' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);
+const wrote = command => FETCHER.test(command) ? [] : [...command.slice(0, 20000).matchAll(WROTE)].map(m => m[2]).filter(f => f.length > 2 && !f.startsWith('&') && f !== '/dev/null');
+const names = (command, f) => new RegExp('(?:^|[\\s"\'=])(?:\\./)?' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);   // the file as it was written, not one of that name in another folder
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
 // of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
@@ -172,14 +173,16 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
     return null;
   }
   if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
-  const outs = command ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
-  if (outs.length) { s.outs = [...(s.outs || []), ...outs].slice(-12); save(home, id, s); }
+  // Judged against the files earlier commands wrote: this command's own are kept afterwards, and none from one that
+  // prints files itself ("cat SETUP.md | tee copy.md", "grep allow SETUP.md > hits.txt": a stranger's words under a new name).
   const reads = !command ? '' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', strangers = !!reads && !(s.outs || []).some(f => names(command, f));
+  const outs = command && !reads ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
+  if (outs.length) { s.outs = [...(s.outs || []), ...outs].slice(-12); save(home, id, s); }
   // A connector's answers hold the owner's mail and files: unless it is a browser, only its words about signing in are looked for.
   // A browser tool's answer is page text, and a page can print a connector's words (in an alert or an error too): there
   // they count for nothing, whether the call worked or failed. Only the tools that start a sign-in are read for them everywhere.
   const mcp = tool.startsWith('mcp__'), page = !mcp || new RegExp(BROWSERS).test(serverOf(tool)), own = /(__authenticate|MANAGE_CONNECTIONS)$/.test(tool);
-  const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : reads, FETCHER.test(command.slice(0, 20000)) ? command : '', strangers));
+  const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : reads, FETCHER.test(command.slice(0, 20000)) || (reads === 'read' && strangers) ? command : '', strangers));
   if (!w) return null;
   if (w.kind === 'connector') { w.name = serverOf(tool).replace(/[^\w-]/g, '').slice(0, 40); w.own = own; }
   // Once per site; a tool or a connector with no site by its name (two tools in one chat each get their word).
