@@ -22,11 +22,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-<<<<<<< HEAD
-if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
-=======
-if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
->>>>>>> feat/fill
+if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));

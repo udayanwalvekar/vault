@@ -9,13 +9,8 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-<<<<<<< HEAD
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'choose', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'attach', 'fill', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', 'how', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
-=======
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'choose', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'attach', 'fill', 'download', 'downloads', 'share', 'browser'];
-const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
->>>>>>> feat/fill
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites and download files there with your saved
