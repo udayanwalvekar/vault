@@ -335,25 +335,29 @@ async function missingText(out) {
   if (!rows.length) return `No site your agents asked for in the last ${r.days} days is waiting on a login.\n`;
   const WORD = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code on the phone', sso: 'company sign-in', passkey: 'passkey' };
   const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } }, host = o => { try { return new URL(o).host; } catch { return clean(o); } };
+  // Each group: what would fix it. A line to paste under each site, or one note for the whole group.
   const GROUPS = [
     ['chrome', 'Chrome has it, Vault does not (bring them all in: vault import)'],
+    ['account', 'A login is saved there, but not under the account your agent asked for', null, 'vault list shows what is saved. If your notes for agents name that account, change the notes; if it is an account of yours that is missing, save it with vault add.'],
     ['sister', 'Saved for another address of the same site', s => `vault add ${s.site} --same-as ${s.saved_for[0]}`],
     ['password', 'Has a password box, nothing saved', s => `vault add ${s.site}`],
-    ['unknown', 'Nothing saved (asked before Vault noted what the page offers)', s => `vault add ${s.site}`],
     ['other_way', 'No password there: signs in another way (nothing to save)', s => `vault how ${s.site} <google|github|apple|microsoft|email|phone|owner|none> [account]`],
     ['frame', 'The sign-in boxes sit in a frame, where Vault never types: yours to sign in', s => `vault how ${s.site} owner`],
+    ['unknown', 'Nothing saved, and asked before Vault noted what a page offers', null, 'The next time an agent asks, each of these moves to a group above. With a password there: vault add <site>. Another way in: vault how <site> <way> [account].'],
     ['said', 'You told Vault how you sign in there (vault how)'],
-    ['saved', 'A login is saved there now, or the agent named an account that is not one of them: nothing to do'],
+    ['saved', 'A login is saved there now: nothing to do, unless the agent wanted an account that is still missing (vault list shows what is saved)'],
   ];
   const lines = [`Sites your agents asked for in the last ${r.days} days that Vault could not sign in to`];
-  for (const [fix, title, cmd] of GROUPS) {
+  for (const [fix, title, cmd, note] of GROUPS) {
     const mine = rows.filter(s => s.fix === fix); if (!mine.length) continue;
     lines.push('', title);
     for (const s of mine) {
       const offers = (s.offers || []).map(k => WORD[k]).filter(Boolean).join(', ');
-      lines.push(`  ${clean(s.site).padEnd(36)} asked ${s.asked} time${s.asked === 1 ? '' : 's'}, last ${day(s.last)}` + (s.saved_for ? `   saved for ${s.saved_for.map(host).join(', ')}` : '') + (fix === 'said' ? `   ${clean(s.how)}${s.account ? ' ' + clean(s.account) : ''}` : offers && fix !== 'saved' ? `   offers ${offers}` : ''));
+      lines.push(`  ${clean(s.site).padEnd(36)} asked ${s.asked} time${s.asked === 1 ? '' : 's'}, last ${day(s.last)}` + (s.saved_for ? `   saved for ${s.saved_for.map(host).join(', ')}` : '')
+        + (fix === 'said' ? `   ${clean(s.how)}${s.account ? ' ' + clean(s.account) : ''}` : fix === 'account' && s.account ? `   asked for account=${clean(s.account)}` : offers && fix !== 'saved' ? `   offers ${offers}` : ''));
       if (cmd && plain(s.site) && (s.saved_for || []).every(plain)) lines.push('      ' + cmd(s));
     }
+    if (note) lines.push('      ' + note);
   }
   return lines.join('\n') + '\n';
 }

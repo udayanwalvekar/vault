@@ -33,7 +33,7 @@ const saveList = (file, list) => {
 };
 
 // Names that many unrelated people put their own pages under: two addresses there are not "the same site".
-const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|appspot\.com|run\.app|blogspot\.com|wordpress\.com|azurewebsites\.net|amazonaws\.com|cloudfront\.net|onrender\.com|fly\.dev|railway\.app|deno\.dev|glitch\.me|replit\.app|repl\.co|ngrok\.io|ngrok\.app|ngrok-free\.app|trycloudflare\.com|myshopify\.com|notion\.site|webflow\.io|framer\.app|wixsite\.com|weebly\.com|surge\.sh|r2\.dev|hf\.space|streamlit\.app|lovable\.app|supabase\.co)$/;
+const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|appspot\.com|run\.app|blogspot\.com|wordpress\.com|azurewebsites\.net|amazonaws\.com|cloudfront\.net|onrender\.com|fly\.dev|railway\.app|deno\.dev|glitch\.me|replit\.app|repl\.co|ngrok\.io|ngrok\.app|ngrok-free\.app|trycloudflare\.com|myshopify\.com|notion\.site|webflow\.io|framer\.app|wixsite\.com|weebly\.com|surge\.sh|r2\.dev|hf\.space|streamlit\.app|lovable\.app|supabase\.co|itch\.io|neocities\.org|tumblr\.com|substack\.com|gitbook\.io|readthedocs\.io|carrd\.co|zendesk\.com|freshdesk\.com|atlassian\.net|sharepoint\.com|azurestaticapps\.net|codesandbox\.io|csb\.app|stackblitz\.io|replit\.dev|bubbleapps\.io|squarespace\.com|pythonanywhere\.com|duckdns\.org)$/;
 // Two addresses of one company (account.apple.com and appleid.apple.com): the same main name, worked out as the import does.
 // Never by a bare number address, where the main name means nothing.
 export function sameSite(a, b) {

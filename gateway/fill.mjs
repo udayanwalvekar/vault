@@ -47,7 +47,8 @@ const isEmailBox = f => f.type === 'email' || /email/.test(f.attrs.autocomplete 
 
 // Which ways in a sign-in page offers, read from the names of its buttons, links and words against a short fixed list.
 // What comes back holds only the vault's own words and refs to click: nothing a page wrote is passed on to an agent.
-// parts: { ref, role: 'button' | 'link' | 'text', name } (tab.parts). boxes: what the page's own boxes are.
+// parts: { ref, role: 'button' | 'link' | 'text', name } (tab.parts). Then what the page's own boxes are: a password box,
+// the ref of a box that asks who you are, of one that asks for an email, and of Google's own button; and the site's name.
 const WITH = /^(?:or )?(?:continue|sign ?in|sign ?up|log ?in|login|connect|authenticate|register|join) (?:with|using|via|through) (?:your |an? |my )?(.+)$/;
 const WAY = [['google', /^google\b/], ['apple', /^apple\b/], ['github', /^github\b/], ['microsoft', /^microsoft\b/], ['facebook', /^facebook\b/], ['x', /^(x|twitter)\b/],
   ['passkey', /^pass ?key\b/], ['sso', /^(saml )?sso\b|^single sign.?on\b|^saml\b/], ['email', /^e-?mail\b|^(magic|login|sign.?in) link\b/], ['phone', /^(phone|mobile|sms|otp|whatsapp)\b/], ['password', /^password\b/]];
@@ -55,7 +56,7 @@ const WAY = [['google', /^google\b/], ['apple', /^apple\b/], ['github', /^github
 const SAID = [['email', /\b(e-?mail|send) me an? (one.?time |login |sign.?in |magic )?(link|code)\b|\b(magic|login) link\b/], ['passkey', /\bpass ?key\b/], ['sso', /\bsso\b|\bsingle sign.?on\b/],
   ['phone', /^use (my |your )?(phone|mobile)\b|\botp (based )?(login|sign.?in)\b/]];
 const BARE = ['google', 'apple', 'github', 'microsoft'];   // a button named only "Google" counts next to sign-in boxes; a footer has such links too
-export function waysIn(parts, { password = false, name = null, email = null, google = null } = {}) {
+export function waysIn(parts, { password = false, name = null, email = null, google = null, host = '' } = {}) {
   const o = {}; let more = 0; const set = (k, v) => { if (o[k] === undefined || (o[k] === true && v !== true)) o[k] = v; };
   if (password) o.password = true;
   for (const p of parts) {
@@ -65,7 +66,7 @@ export function waysIn(parts, { password = false, name = null, email = null, goo
     const m = WITH.exec(n), k = m && WAY.find(([, re]) => re.test(m[1]))?.[0];
     if (k) set(k, k === 'password' ? true : p.ref);
     else if (m) more++;   // "Continue with <a name the vault has no word for>"
-    else if (BARE.includes(n)) { if (password || name !== null) set(n, p.ref); }
+    else if (BARE.includes(n)) { if ((password || name !== null) && !host.includes(n)) set(n, p.ref); }   // not the site's own name in its menu
     else { for (const [w, re] of SAID) if (re.test(n)) set(w, p.ref); if (/\bpassword\b/.test(n)) o.password = true; }
   }
   if (google !== null) set('google', google);   // Google's own button, in a frame of Google's
@@ -75,7 +76,7 @@ export function waysIn(parts, { password = false, name = null, email = null, goo
 }
 async function offersOf(tab, pw, fields) {
   if (tab.outside) return {};   // another browser's own words are not the vault's to pass on, and its refs mean nothing to an agent
-  try { return waysIn(await tab.parts(), { password: !!pw, name: fields.find(isNameBox)?.id ?? null, email: fields.find(f => isNameBox(f) && isEmailBox(f))?.id ?? null, google: (await tab.googleButtons())[0] ?? null }); } catch { return {}; }
+  try { return waysIn(await tab.parts(), { password: !!pw, name: fields.find(isNameBox)?.id ?? null, email: fields.find(f => isNameBox(f) && isEmailBox(f))?.id ?? null, google: (await tab.googleButtons())[0] ?? null, host: hostOf(await tab.url()) }); } catch { return {}; }
 }
 const CALLED = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code sent to a phone', sso: 'a company sign-in (SSO)', passkey: 'a passkey' };
 const THROUGH = ['google', 'apple', 'github', 'microsoft', 'facebook', 'x'];
@@ -122,19 +123,20 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
   if (!anchor && (saved || !extra.length)) return !extra.length ? { result: 'not_found', why: 'no sign-in boxes on this page' }
     : { result: 'not_found', origin, ...more, why: 'no sign-in boxes on this page, and a login is saved for this site. If the site is already signed in, there is nothing to do. If a button here opens the sign-in form, press it and run vault login again (offers: what this page shows; the numbers are refs for vault click)' };
   const also = sisters.length ? ` A login is saved for ${listed(sisters.map(hostOf))}, ${sisters.length > 1 ? 'other addresses' : 'another address'} of the same site: the vault types a password only on the exact address it was saved for, so if that address has its own sign-in page, open it and run vault login there.` : '';
-  if (!o.password && extra.length) {
-    const through = extra.filter(k => THROUGH.includes(k)).map(k => CALLED[k]);
-    return { result: 'other_way', origin, ...more, why: `this page shows no password box, and nothing is saved for ${sisters.length ? 'this address' : 'this site'}. It offers ${says(o)}.${also}`
-      + (through.length ? ` Through ${listed(through, 'or')}: press that button (the numbers in offers are refs for vault click), pick the account for this job, and stop if it asks to allow more than name and email, or to make a new account.` : '')
-      + (o.email ? ' By email: type the owner\'s email for this job, press continue, then get the code from their inbox (the guide says how); if a password box comes instead, run vault login again.' : '')
-      + (o.phone ? ' A code sent to a phone is the owner\'s to give.' : '') + (o.passkey || o.sso ? ' A passkey or a company sign-in is the owner\'s to do.' : '') + ' If you can\'t tell which one the owner uses, ask them' };
-  }
+  const through = extra.filter(k => THROUGH.includes(k)).map(k => CALLED[k]);
+  const press = ` press that button (the numbers in offers are refs for vault click), pick the account for this job, and stop if it asks to allow more than name and email, or to make a new account.`;
+  if (!o.password && extra.length) return { result: 'other_way', origin, ...more, why: `this page shows no password box, and nothing is saved for ${sisters.length ? 'this address' : 'this site'}. It offers ${says(o)}.${also}`
+    + (through.length ? ` Through ${listed(through, 'or')}:${press}` : '')
+    + (o.email ? ' By email: type the owner\'s email for this job, press continue, then get the code from their inbox (the guide says how); if a password box comes instead, run vault login again.' : '')
+    + (o.phone ? ' A code sent to a phone is the owner\'s to give.' : '') + (o.passkey || o.sso ? ' A passkey or a company sign-in is the owner\'s to do.' : '') + ' If you can\'t tell which one the owner uses, ask them' };
+  // With a button for Google or the like on the page, that is tried first: the owner often has no password on such a site.
+  // The ready line for the owner comes only when there is nothing else to try, since an agent hands a ready line straight on.
   const why = (sisters.length ? 'nothing is saved for this address.' + also.replace(/\.$/, '') : 'nothing is saved for this site')
-    + (extra.length ? `. The page also offers ${says(o)}: if the owner signs in that way, press that button (the numbers in offers are refs for vault click)` : '')
-    + (pasteable(origin) && !sisters.length ? `. If they use a password here, they save it with: vault add ${origin} <username>` : '');
-  const reply = !pasteable(origin) ? undefined
+    + (through.length ? `. The page also offers ${says(o)}: the owner may well sign in that way, so try it first:${press} If that does not get you in, tell the owner the site` : extra.length ? `. The page also offers ${says(o)}` : '')
+    + (pasteable(origin) && !sisters.length ? `${through.length ? ';' : '.'} ${through.length ? 'i' : 'I'}f they use a password here, they save it with: vault add ${origin}` : '');
+  const reply = !pasteable(origin) || through.length ? undefined
     : sisters.length && pasteable(sisters[0]) ? `Vault has a login for ${hostOf(sisters[0])} but not for ${host}, and it types a password only on the exact address it was saved for. To use the same login on ${host}, run this in your own Terminal: vault add ${origin} --same-as ${sisters[0]}`
-    : `Vault has no login for ${host}. If you sign in there with a password, save it in your own Terminal: vault add ${origin} <your username>.` + (extra.length ? ` If you sign in there another way (${listed(extra.map(k => CALLED[k]), 'or')}), tell me which, and with which account.` : '');
+    : `Vault has no login for ${host}. If you sign in there with a password, save it in your own Terminal: vault add ${origin}` + (extra.length ? `  If you sign in there another way (${listed(extra.map(k => CALLED[k]), 'or')}), tell me which.` : '');
   return { result: 'no_login', origin, ...more, why, reply };
 }
 

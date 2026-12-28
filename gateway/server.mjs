@@ -375,14 +375,15 @@ const COMMANDS = {
       let e; try { e = JSON.parse(line); } catch { continue; }
       if (e.cmd !== 'login' || typeof e.origin !== 'string' || !(Date.parse(e.ts) > since)) continue;
       if (e.result === 'signed_in') { sites.delete(e.origin); continue; }   // it has worked since
-      if (!e.missed && e.result !== 'no_login') continue;   // (lines from before 0.10 have no_login and no more)
+      if (!e.missed && e.result !== 'no_login') continue;   // (older lines say no_login and no more)
       const s = sites.get(e.origin) || { site: e.origin, asked: 0 }; sites.set(e.origin, s);
       s.asked++; s.last = e.ts; s.missed = e.missed; s.offers = typeof e.offers === 'string' ? e.offers.split(' ').slice(0, 12) : s.offers;
+      s.named = /none under account=(.{1,40})\. Run vault login/.exec(e.why || '')?.[1] ?? s.named;   // the account an agent asked for, when none is saved under it
     }
-    return { days: 30, sites: [...sites.values()].map(({ missed, ...s }) => {
+    return { days: 30, sites: [...sites.values()].map(({ missed, named, ...s }) => {
       const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : store.savedFor(s.site);
-      const fix = how && how.how !== 'password' ? 'said' : saved ? 'saved' : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
-      return { ...s, fix, how: fix === 'said' ? how.how : undefined, account: fix === 'said' ? how.account : undefined, saved_for: sisters.length ? sisters : undefined };
+      const fix = how && how.how !== 'password' ? 'said' : saved ? (missed === 'account' ? 'account' : 'saved') : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
+      return { ...s, fix, how: fix === 'said' ? how.how : undefined, account: fix === 'said' ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
     }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
   },
   // The log, for "what did agents sign in to?" It never holds a password.
