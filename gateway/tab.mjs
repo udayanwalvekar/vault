@@ -1,9 +1,20 @@
+// What a dropdown offers, for vault see, and picking one of them. Words only, each cut at 60 characters, 80 at most.
+const WORDS = `const words = o => o.text.replace(/\\s+/g, ' ').trim().slice(0, 60), open = [...this.options].filter(o => !o.disabled && words(o));`;
+const OPTIONS = `function () { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document) return null; ${WORDS}
+  return { now: this.selectedIndex >= 0 ? words(this.options[this.selectedIndex]) : '', list: open.slice(0, 80).map(words), more: Math.max(0, open.length - 80) }; }`;
+const CHOOSE = `function (want) { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document || this.disabled) return null; ${WORDS}
+  const same = (a, b) => a.toLowerCase() === b.replace(/\\s+/g, ' ').trim().slice(0, 60).toLowerCase(), o = open.find(x => same(words(x), want)) || open.find(x => same(x.value, want));
+  if (!o) return { no: open.slice(0, 80).map(words) };
+  this.focus(); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(this, o.index);
+  for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return { chosen: words(o) }; }`;
+
 // One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
 // click, type, press a key. There is deliberately no way to run code in a page.
 export class Tab {
   constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
+    this.numbered = new Set(); // boxes the vault typed a document's number into (vault fill): the same
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -60,8 +71,8 @@ export class Tab {
     // Nothing inside a text box is shown: its text child is its value (a password, if "Show password" was pressed).
     const byId = new Map(nodes.map(n => [n.nodeId, n])); const inside = new Set();
     const mark = id => { for (const c of (byId.get(id) || {}).childIds || []) { if (!inside.has(c)) { inside.add(c); mark(c); } } };
-    for (const n of nodes) if (['textbox', 'searchbox', 'combobox'].includes(n.role && n.role.value)) mark(n.nodeId);
-    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);
+    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value)) mark(n.nodeId);
+    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);   // spinbutton: a box for numbers
     const lines = [];
     const seenText = new Set();
     for (const n of nodes) {
@@ -70,12 +81,15 @@ export class Tab {
       const name = ((n.name && n.name.value) || '').trim();
       if (role === 'StaticText') { if (!name || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name ? ' "' + name + '"' : ''}`;
-      if (role === 'textbox' || role === 'searchbox') {
+      if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton') {
         // What is in a box is never shown: a page can draw a password into a plain box ("Show password").
         const isPw = this.filled.has(n.backendDOMNodeId) || await this.isPassword(n.backendDOMNodeId);
-        if (isPw) line += ' (password box: the vault fills it)';
+        if (this.numbered.has(n.backendDOMNodeId)) line += ' (filled by the vault)';
+        else if (isPw) line += ' (password box: the vault fills it)';
         else if (n.value && n.value.value) line += ' (has text)';
       }
+      // A dropdown's choices are the page's own words, not something typed: they are listed, so one can be chosen.
+      if (role === 'combobox') { const o = await this.inPage(n.backendDOMNodeId, OPTIONS).catch(() => null); if (o) line += ` (dropdown${o.now ? `, now "${o.now}"` : ''}: vault choose picks one of: ${o.list.join(' | ')}${o.more ? ` | and ${o.more} more` : ''})`; }
       lines.push(line);
       if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
     }
@@ -123,9 +137,28 @@ export class Tab {
   }
 
   async type(backendNodeId, text) {
+    if (this.numbered.has(backendNodeId)) throw new Error('the vault typed a document\'s number into that box, so it can\'t be typed over. If it is the wrong box, vault fill with clear=yes empties it');
     if (this.filled.has(backendNodeId) || await this.isPassword(backendNodeId)) throw new Error('password boxes are filled by the vault only');
     await this.send('DOM.focus', { backendNodeId });
     await this.send('Input.insertText', { text });
+  }
+
+  // Something asked of one part of the page itself (never of a frame in it), in a world the page's scripts can't see into.
+  async inPage(backendNodeId, fn, ...args) {
+    const { executionContextId } = await this.send('Page.createIsolatedWorld', { frameId: await this.mainFrameId(), worldName: 'agent-vault' });
+    const { object } = await this.send('DOM.resolveNode', { backendNodeId, executionContextId });
+    const r = await this.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: args.map(value => ({ value })), returnByValue: true });
+    return r.result.value;
+  }
+
+  // A dropdown (a <select>): picks the choice with those words, and tells the page as a person's pick would. A page often
+  // moves on at once (a "choose your state" page), so the address afterwards is the answer, as for a click.
+  async choose(backendNodeId, option) {
+    const r = await this.inPage(backendNodeId, CHOOSE, String(option));
+    if (r === null) throw new Error('that is not a dropdown of the page: vault see marks them. Other kinds of menu open with vault click');
+    if (r.no) throw new Error(`no choice "${String(option).slice(0, 60)}" in that dropdown. It has: ${r.no.join(' | ')}`);
+    await new Promise(y => setTimeout(y, 400));
+    return { chosen: r.chosen, url: await this.url() };
   }
 
   async press(key) {

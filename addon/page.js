@@ -1,8 +1,9 @@
 // What the add-on can do on a page, and all it can do: find the sign-in boxes, type into them, send the form, and say in
-// a few fixed words what the page looks like. It never reports what a page says. It runs in a world of its own, which the
-// page's own scripts can't see into, and only in the page itself, never in a frame of it.
+// a few fixed words what the page looks like; and type one value the vault sends into the box that has the cursor (a
+// document's number, vault fill). It never reports what a page says or what a box holds. It runs in a world of its own,
+// which the page's own scripts can't see into, and only in the page itself, never in a frame of it.
 globalThis.vault ??= (() => {
-  const refs = {}, typed = new Set(); let blocked = false;   // typed: the boxes the vault put something in
+  const refs = {}, typed = new Set(), numbers = new Set(); let blocked = false;   // typed: the boxes the vault put something in for a sign-in; numbers: a document's number
   const inside = el => el.shadowRoot || chrome.dom?.openOrClosedShadowRoot?.(el) || null;
   const each = function* (root) { for (const el of root.querySelectorAll('*')) { yield el; const s = el instanceof HTMLElement ? inside(el) : null; if (s) yield* each(s); } };
   const inputs = () => [...each(document)].filter(el => el instanceof HTMLInputElement && el.type !== 'hidden');
@@ -98,6 +99,36 @@ globalThis.vault ??= (() => {
       return { origin: here(), pw: pws.some(el => shows(el)), pwGone: !refs.pw?.isConnected, blocked, check: humanCheck(), codeBox: boxes.length > 0, codeGone: !refs.code?.[0]?.isConnected,
         kind: BY_APP.test(t) ? 'app' : SENT_CODE.test(t) ? 'sent' : ASKS_CODE.test(t) ? 'ask' : null, tap: SIGNING_IN.test(location.pathname) && PHONE_TAP.test(t), error: (performance.getEntriesByType('navigation')[0]?.responseStatus || 0) >= 400 };
     },
+    // A document's number, into the box that has the cursor: the agent put it there with its own tool, on a page the owner
+    // has open. One step, as for a password: the site, what the box is, whether it would cut the number, the typing and
+    // the look afterwards (letters and digits only, capitals aside: real boxes add spaces and capitals). One fixed word
+    // comes back. look: only say whether this is a box a number can go into, before the vault takes the number out at all.
+    // Kept the same as NUMBER in gateway/fill.mjs, which does this in the vault's own browser.
+    fill(origin, value, until, look) {
+      if (!(Date.now() < until)) return 'late';
+      if (here() !== origin) return 'site';
+      let el = document.activeElement; for (let s; el instanceof HTMLElement && (s = inside(el)) && s.activeElement;) el = s.activeElement;
+      if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement) return 'frame';
+      if (!el || el === document.body || el === document.documentElement) return 'cursor';
+      if (!(el instanceof HTMLInputElement)) return 'kind';
+      if (el.type === 'search' || ['searchbox', 'combobox'].includes((el.getAttribute('role') || '').toLowerCase()) || el.closest('search, [role=search]') || (el.getAttribute('enterkeyhint') || '').toLowerCase() === 'search') return 'search';
+      if (!['text', 'tel', 'number', 'password'].includes(el.type) || el.disabled || el.readOnly) return 'kind';
+      const f = el.form, attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
+      if (f) {   // sent by address: never. Says nothing about how it is sent: in the body, if the browser sends it
+        if (attr(f, 'method') === 'get' || buttonsOf(f).some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
+        if (sendsTo(el).some(o => o !== origin)) return 'elsewhere';
+        if (of(f, 'method') === 'get' && !look) Element.prototype.setAttribute.call(f, 'method', 'post');
+      }
+      if (look) return 'ok';
+      if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'short';
+      const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
+      el.select?.(); if (!document.execCommand('insertText', false, value) || bare(el.value) !== bare(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly
+      if (bare(el.value) === bare(value)) { numbers.add(el); return 'ok'; }
+      for (const x of new Set([el, ...document.querySelectorAll('input, textarea')])) if (x === el ? x.value : bare(x.value).includes(bare(value))) set(x, '');
+      return 'lost';
+    },
+    // Empties the boxes a number went into (the agent had the cursor in the wrong one).
+    unfill() { for (const el of numbers) if (el.isConnected && el.value) set(el, ''); numbers.clear(); return 'cleared'; },
     // Which page of the tab's history this is, and the one before it: for the add-on only, to tell how far the tab went.
     place() { const e = navigation.entries(), i = navigation.currentEntry?.index ?? -1; return [e[i], e[i - 1]].map(x => x ? x.key + ' ' + x.url : null); },
     // Empties what the vault typed, and once it typed a password, every password box (a page can draw its form again with
@@ -105,6 +136,6 @@ globalThis.vault ??= (() => {
     empty() { const pws = [...typed].some(el => el === refs.pw) ? inputs().filter(x => x.type === 'password') : []; for (const el of new Set([...typed, ...pws])) if (el.isConnected && el.value) set(el, ''); typed.clear();
       for (const [x, [name, was]] of switched) was === null ? Element.prototype.removeAttribute.call(x, name) : Element.prototype.setAttribute.call(x, name, was); switched.clear(); return true; },
   };
-  addEventListener('pagehide', () => page.empty());   // Chrome can bring a page back as it was left: not with the password in it
+  addEventListener('pagehide', () => { page.empty(); page.unfill(); });   // Chrome can bring a page back as it was left: not with the password or a number in it
   return page;
 })();

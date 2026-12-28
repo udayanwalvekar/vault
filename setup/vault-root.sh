@@ -13,7 +13,7 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
-admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
+admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" ${ASKED:+VAULT_ASKED=1} "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
   if launchctl print "system/$1" >/dev/null 2>&1; then
@@ -177,6 +177,28 @@ case "$cmd" in
     # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
+    # A window on the owner's own screen, as them: the site and the documents an agent asked to have allowed. Prints what
+    # the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
+    # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
+    # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
+    owner_says() {
+      [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo unseen; return 0; }   # nobody, or someone else, is at the screen
+      launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$@" 2>/dev/null <<'EOS' || echo failed
+on run argv
+	set names to ""
+	repeat with i from 3 to (count of argv)
+		set names to names & "    " & (item i of argv) & linefeed
+	end repeat
+	set what to "your document"
+	if (count of argv) > 3 then set what to "these documents of yours"
+	set msg to "An agent asks to use " & what & " on a website." & linefeed & linefeed & names & linefeed & "on    " & (item 2 of argv) & linefeed & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOS
+    }
     case "${1:-}" in
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
         [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]"
@@ -192,10 +214,58 @@ case "$cmd" in
         ;;
       open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; you_here open; admin docs open "$2" "$3" | yours write ;;
       remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; you_here remove; admin docs remove "$2" "$3" ;;
-      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may put into upload boxes on that site
+      number)   # docs number <whose|-> [name]: save or change a document's number; with no name, every document that has none yet
+        { [ $# -eq 2 ] || [ $# -eq 3 ]; } || fail "usage: vault docs number [\"PAN card\"] [--for <company>]"
+        you_here number
+        # Typed twice, so a slip is caught: nothing shows what was typed. Leaves it in $number (empty: skipped); fails if the two differ.
+        ask_number() {
+          local again
+          printf 'Number on %s (not shown; Enter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+          IFS= read -rs number </dev/tty || number=''; printf '\n' >/dev/tty
+          number=$(printf '%s' "$number" | LC_ALL=C tr -d '\000-\037\177')
+          [ -n "$number" ] || return 0
+          printf 'Once more, to be sure: ' >/dev/tty
+          IFS= read -rs again </dev/tty || again=''; printf '\n' >/dev/tty
+          [ "$number" = "$(printf '%s' "$again" | LC_ALL=C tr -d '\000-\037\177')" ] && return 0
+          number=''; echo "Those two were not the same. Again." >/dev/tty; return 1
+        }
+        if [ $# -eq 3 ]; then
+          until ask_number "$3"; do :; done
+          [ -n "$number" ] || fail "no number typed; nothing saved"
+          printf '%s' "$number" | admin docs number "$3" "$2"; number=''
+        else
+          list=$(admin docs unnumbered)
+          [ -n "$list" ] || { echo "Every document has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          while IFS=$'\t' read -r name whose <&3; do
+            until ask_number "$name$([ "$whose" = me ] || printf ' (%s)' "$whose")"; do :; done
+            [ -n "$number" ] || continue
+            printf '%s' "$number" | admin docs number "$name" "$whose" || true; number=''
+          done 3<<<"$list"
+        fi
+        ;;
+      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
-        you_here allow; shift; admin docs allow "$@" ;;
-      *) fail "usage: vault docs add | open | remove | allow" ;;
+        shift
+        # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
+        # Terminal then, and the log says an agent started it. The Touch ID prompt does not say what it is for, so after
+        # it Vault itself shows the owner the document and the site, as they will be saved, and waits for their Allow.
+        # The words in that window are Vault's, never the agent's. Typed by the owner in their own Terminal: no window.
+        if [ "$1" = --owner-asked ]; then
+          shift; ASKED=1
+          if ! { [ $# -eq 3 ] && [ "$3" = off ]; }; then   # stopping a site needs no second yes
+            saved=$(admin docs allow-check "$@") || exit 1   # the site, then each document: a name the vault doesn't have ends it here
+            what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
+            case "$(owner_says "${what[@]}")" in
+              Allow) ;;
+              "Don't allow") echo "vault: the owner pressed Don't allow in Vault's window. Nothing was allowed." >&2; exit 3 ;;
+              'timed out') echo "vault: Vault's window got no answer in two minutes. Nothing was allowed." >&2; exit 4 ;;
+              unseen) echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was allowed." >&2; exit 4 ;;
+              *) echo "vault: Vault's window could not be shown. Nothing was allowed." >&2; exit 4 ;;
+            esac
+          fi
+        else you_here allow; fi
+        admin docs allow "$@" ;;
+      *) fail "usage: vault docs add | open | number | remove | allow" ;;
     esac
     ;;
   import)

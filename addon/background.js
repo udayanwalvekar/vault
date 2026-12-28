@@ -1,6 +1,7 @@
 // The add-on's own part: keeps the line to the vault open, and carries out its few requests. A request can open a sign-in
-// page in a new tab, type into its boxes, send it and close that tab. Nothing here can read a page, run code
-// the vault sends, or touch a tab in any other way, so whoever got hold of the line could do no more than that either.
+// page in a new tab, type into its boxes, send it and close that tab; or type one value into the box that has the cursor
+// on a page that is already open (a document's number, vault fill). Nothing here can read a page, run code the vault
+// sends, or open, move, send or close a tab the add-on did not open, so whoever got hold of the line could do no more.
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from './link.mjs';
 
 const port = async () => (await chrome.storage.local.get('port')).port || PORT;   // tests use another
@@ -37,6 +38,16 @@ const REQUESTS = {
   state: ({ tab }) => inPage(tab, 'state'),
   // Is the tab still on the page the sign-in was left on, or at most one click further?
   async still({ tab }) { try { return left?.tab === tab && !!left.page && (await inPage(tab, 'place')).includes(left.page); } catch { return false; } },
+  // A document's number, into the box that has the cursor on a page the owner has open. The tab is found by its address
+  // (the page asked for, with or without what follows a ? or #) and must be the only one. It is typed into and nothing
+  // else: never opened, moved, sent or closed, and never remembered as one of the add-on's own.
+  async fill({ url, origin, value, until, clear, look }) {
+    const part = (u, whole) => { try { const x = new URL(u); return x.origin === origin ? x.origin + x.pathname + (whole ? x.search : '') : null; } catch { return null; } };
+    const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
+    let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
+    if (at.length !== 1) return at.length ? 'many' : 'none';
+    return clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, look ? '' : String(value), until, !!look);
+  },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {
     await inPage(tab, 'empty').catch(() => {}); left = close ? null : { tab, page: (await inPage(tab, 'place').catch(() => []))[0] };

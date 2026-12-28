@@ -9,18 +9,24 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
+<<<<<<< HEAD
 const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', 'how', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
+=======
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'choose', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'attach', 'fill', 'download', 'downloads', 'share', 'browser'];
+const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
+>>>>>>> feat/fill
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites and download files there with your saved
 passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed,
-and go into a site's upload box only where you allowed it.
+and go into a site's upload box, or their number into its form, only where you allowed it.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
   vault see tab=N                               the page as roles and names, each with a [ref]
   vault click tab=N ref=R | type tab=N ref=R text="..." | press tab=N key=Enter|Tab|Escape
+  vault choose tab=N ref=R option="Karnataka"   pick one choice in a dropdown (vault see lists its choices)
   vault login tab=N [account=<email|label|domain>]   the vault types the password (and an authenticator code) itself
   vault login in=9222 url=https://site.example/login [account=...]   the same, inside another browser the owner allowed
   vault tick tab=N                              tick a "verify you are human" box once
@@ -32,7 +38,12 @@ For agents (the skill explains each step):
   vault downloads [clear=ID]                    downloads and where each finished file is; clear= deletes one
   vault docs                                    the owner's documents, by name only (never a file or a number)
   vault attach tab=N ref=R doc="Passport" [page=1]   put a document into an upload box, on a site the owner allowed
+  vault fill tab=N ref=R doc="PAN card"         the vault types that document's number into a text box, on such a site
+  vault fill in=chrome url=<the page> doc="PAN card"   the same in the owner's Chrome, into the box that has the cursor
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
+  printf '%s' '<number>' | vault docs number "Passport" --stdin   save the number the owner gave you, where none is saved
+  vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it: their Mac asks
+                                                for their fingerprint (tell them first what it is for)
 
 For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
@@ -57,7 +68,10 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
                                save its number too, or replace one already there (a new one needs no Touch ID)
   vault docs open "PAN card" [--for <company>]   open it in Preview; the copies delete themselves in 30 minutes
-  vault docs allow https://site.example "PAN card" ["Passport" ...]   let agents put those into upload boxes there
+  vault docs number "PAN card" [--for <company>]   save or change its number (typed twice, never shown)
+  vault docs number            the same for every document that has no number yet, one after the other
+  vault docs allow https://site.example "PAN card" ["Passport" ...]   let agents upload those there, and have
+                               Vault type their numbers into its forms
   vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
@@ -95,7 +109,9 @@ function asOwner(args, { asked = false, quiet = false } = {}) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
   if (!asked && !inTerminal()) {
     console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
-      + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : ''));
+      + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : '')
+      + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you the number of a document that has none saved yet: printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
+      + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
     return 1;
   }
   const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
@@ -257,16 +273,20 @@ async function docsCommand([action, ...args]) {
   const usage = 'usage: vault docs                         your documents, by name\n'
     + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
     + '       vault docs open "PAN card" [--for <company>]\n'
+    + '       vault docs number ["PAN card"] [--for <company>]   (no name: every document that has no number yet)\n'
+    + '       printf \'%s\' \'<number>\' | vault docs number "PAN card" --stdin   (an agent, for a document that has none)\n'
     + '       vault docs allow https://site.example "PAN card" ["Passport" ...] [--for <company>]   (or: off)\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
-  if (!['add', 'open', 'remove', 'allow'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
+  if (!['add', 'open', 'remove', 'allow', 'number'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
   const pos = []; const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--for' || a === '--until') { if (args[i + 1] === undefined) return bad(`${a} needs a value`); flags[a.slice(2)] = args[++i]; }
     else if (a === '--number' && action === 'add') flags.number = true;
     else if (a === '--replace' && action === 'add') flags.replace = true;
+    else if (a === '--stdin' && action === 'number') flags.stdin = true;
+    else if (a === '--owner-asked' && action === 'allow') flags.asked = true;
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
@@ -275,13 +295,42 @@ async function docsCommand([action, ...args]) {
   if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
   if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
   if (action === 'allow') {
-    // The site first, then the documents agents may put into upload boxes there, or off. Yours: it asks for Touch ID.
+    // The site first, then the documents agents may use there (the scan, and the number typed), or off. Yours: it asks for Touch ID.
     const [site, ...names] = pos;
     let ok = false; try { const u = new URL(site); ok = u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch {}
     if (!ok) return bad('give the site as https://host, then the documents');
     if (flags.until !== undefined) return bad('allow takes no --until');
     if (!names.length) return bad('name the documents agents may use there, like "PAN card", or off to stop');
-    return asOwner(['docs', 'allow', site, whose, ...names]);
+    // An agent may start this when the owner's own request calls for that document on that site (--owner-asked), as with
+    // vault browser chrome: it tells them first what the fingerprint is for. The prompt is still what decides.
+    const q = s => /^[\w .,()+-]+$/.test(s) ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;   // a line someone may paste: odd names are quoted whole
+    const byHand = `The owner can run it in their own Terminal: vault docs allow ${/^[\w.:\/-]+$/.test(site) ? site : q(site)} ${names.map(q).join(' ')}${flags.for === undefined ? '' : ' --for ' + q(flags.for)}`;
+    const blind = flags.asked && !inTerminal();
+    if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
+    const code = asOwner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
+    // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
+    if (code === 3) console.error('vault: the owner said no to this. Don\'t start it again unless they tell you to.');
+    else if (code && blind) console.error(`vault: nothing was allowed: the owner's fingerprint, or their Allow in Vault's window, did not come or could not be asked for. ${byHand}`);
+    return code;
+  }
+  // The number of a document that is already there, or of each one that has none yet. Yours: it asks for Touch ID, then
+  // for the number, twice, at a prompt that shows nothing.
+  if (action === 'number') {
+    if (pos.length > 1 || flags.until !== undefined) return bad('number takes one name, or none for every document that has no number yet');
+    if (pos.length && (!pos[0].trim() || pos[0].length > 60 || pos[0] === '-')) return bad('give the document\'s name, like "PAN card"');
+    if (!flags.stdin) return asOwner(['docs', 'number', whose, ...pos]);
+    // From an agent the owner gave the number to: it comes in on standard input (never as an argument, which other
+    // programs can read), goes straight to the vault, and is taken only for a document that has no number yet.
+    if (!pos.length) return bad('--stdin needs the document\'s name');
+    let number = ''; for await (const chunk of process.stdin) number += chunk;
+    const r = await new Promise(done => {
+      const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd: 'docs', action: 'number', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name: pos[0], whose, number: number.trim() }) + '\n'));
+      let o = ''; c.on('data', d => o += d); c.on('end', () => { try { done(JSON.parse(o)); } catch { done({ error: 'no answer from the vault' }); } });
+      c.on('error', e => done({ error: 'vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '') }));
+    });
+    if (r.error) { console.error('vault: ' + r.error); return 1; }
+    console.log(`Saved the number on ${String(r.name).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?')}, sealed in the vault. From here on only the owner can change it.`);
+    return 0;
   }
   const [name, ...files] = pos;
   if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
@@ -325,7 +374,7 @@ function docsText(out) {
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (!r.documents.length) return 'No documents yet. Add one with: vault docs add "PAN card" scan.pdf\n';
   const lines = r.documents.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name))
-    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? '\n    agents may upload it on: ' + d.use_on.map(clean).join(', ') : ''}`);
+    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? '\n    agents may upload it, or have its number typed, on: ' + d.use_on.map(clean).join(', ') : ''}`);
   return lines.join('\n') + `\n\nOpen one with: vault docs open "<name>" (asks for your Touch ID or password).\n`;
 }
 

@@ -163,7 +163,19 @@ export class Store {
     for (const [i, f] of d.files.entries()) if (!page || page === i + 1) out.push({ type: f.type, page: i + 1, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
     return out;
   }
-  // The sites a document may be put into an upload box on. Owner only.
+  // A document's number, saved or changed by the owner for a document that is already there (vault docs number).
+  // byAgent: an agent put it in (it may, where there was none): remembered until the owner types the number themselves.
+  async setDocNumber(d, number, byAgent = false) {
+    await exec(['put', this.dir, DOCNAME(d.id), 'number'], number);
+    const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
+    e.number = true; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
+  }
+  // Only the number, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
+  async docNumber(d) {
+    if (this.locked) throw new Error('vault is locked');
+    return (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8');
+  }
+  // The sites a document may be uploaded on, or have its number typed on. Owner only.
   allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }
   stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; n++; } if (n) this.saveDocs(list); return n; }
   async removeDoc(d) { this.saveDocs(this.docs().filter(x => x.id !== d.id)); await this.dropDocRecords(d); }

@@ -38,6 +38,26 @@ export async function findFields(tab) {
   return out;
 }
 
+// Where a node sits: the frame and the address of the document it belongs to. null if it is not on the page.
+export async function whereIs(tab, backendNodeId) {
+  const mainFrame = await tab.mainFrameId();
+  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true });
+  let found = null;
+  const walk = (n, frameId, docUrl) => {
+    if (found) return;
+    if (n.nodeName === '#document' && n.documentURL) docUrl = n.documentURL;
+    if (n.backendNodeId === backendNodeId) {
+      const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
+      found = { docUrl, name: n.nodeName, attrs: a, main: frameId === mainFrame }; return;
+    }
+    for (const c of n.children || []) walk(c, frameId, docUrl);
+    for (const c of n.shadowRoots || []) walk(c, frameId, docUrl);
+    if (n.contentDocument) walk(n.contentDocument, n.frameId || frameId, n.contentDocument.documentURL);
+  };
+  walk(root, mainFrame, root.documentURL);
+  return found;
+}
+
 const isUserBox = f => ['text', 'email', 'tel'].includes(f.type) || /username|email/.test(f.attrs.autocomplete || '');
 const isPwBox = f => f.type === 'password';
 // A box that asks who you are (an email, a username, a phone number), told from a search box by what it calls itself.
@@ -515,4 +535,76 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
       return !still && !pwShown && (now !== before || !(await onPage(tab, boxes[0]))) ? { result: 'signed_in', origin, account: username, url: now, two_step: 'authenticator code, typed by the vault' } : null;
     }, 12000, () => guard.blocked && { result: 'refused', why: 'this form would put the code in the page address, so the vault stopped it', origin }, guard.waiting) || { result: 'not_signed_in', why: 'the site did not take the authenticator code: the saved key may be wrong (the owner can save it again with vault 2fa)', origin, account: username };
   } finally { code = null; await guard.stop(); await emptyBoxes(tab, boxes); }
+}
+
+// A document's number (vault fill): the agent points at a text box, the vault types the number there and says only
+// whether the box took it. As with a password, everything happens in one step inside the page, so nothing can move the
+// page in between: its address, what the box is, whether the box would cut the number, the typing, and the look
+// afterwards. What the box is is asked of the browser, never judged by what it holds.
+// Not a search box, not a box whose form sends its fields in the page address or to another site. A form that says nothing
+// about how it is sent would go by address if the browser sent it, so it is set to send in the body instead; a form the
+// page's own script sends is not touched by that.
+// The look afterwards compares letters and digits only, without regard to capitals: real boxes add spaces, drop them and
+// put letters in capitals. A box that did not keep the number is emptied, and so is any other box it landed in.
+// Kept the same as fill() in addon/page.js, which does this in the owner's Chrome.
+const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) return 'late';
+  if (location.origin !== origin || self.origin !== origin) return 'site';
+  if (self !== top || this.ownerDocument !== document) return 'frame';
+  if (!(this instanceof HTMLInputElement)) return 'kind';
+  if (this.type === 'search' || ['searchbox', 'combobox'].includes((this.getAttribute('role') || '').toLowerCase()) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search') return 'search';
+  if (!['text', 'tel', 'number', 'password'].includes(this.type) || this.disabled || this.readOnly) return 'kind';
+  const f = this.form;
+  if (f) { const of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f), attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
+    const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image'));
+    if (attr(f, 'method') === 'get' || bs.some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
+    if ([of('action')].concat(bs.filter(b => b.hasAttribute('formaction')).map(b => b.formAction)).some(u => { try { return new URL(u, document.baseURI).origin !== origin; } catch { return true; } })) return 'elsewhere';
+    if (of('method') === 'get' && !look) Element.prototype.setAttribute.call(f, 'method', 'post'); }
+  if (look) return 'ok';
+  if (this.type !== 'number' && this.maxLength >= 0 && this.maxLength < s.length) return 'short';
+  this.focus(); if (this.select) this.select();
+  if (this.getRootNode().activeElement !== this) return 'lost';
+  const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
+  if (!document.execCommand('insertText', false, s) || bare(this.value) !== bare(s)) set(this, s);   // a box that takes no typing gets the value put in directly
+  if (bare(this.value) === bare(s)) return 'ok';
+  for (const el of new Set([this, ...document.querySelectorAll('input, textarea')])) if (el === this ? el.value : bare(el.value).includes(bare(s))) set(el, '');
+  return 'lost'; }`;
+const FRAME = 'that box sits in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself';
+// What each word from the page means for the agent. Shared with the owner's Chrome (gateway/server.mjs).
+export const NUMBER_SAYS = {
+  site: ['wrong_page', 'the page is not on that site any more, so nothing was typed'],
+  frame: ['not_a_box', FRAME],
+  kind: ['not_a_box', 'that is not a box a number can go into. The vault types into a plain text, number, phone or password box that can be typed in'],
+  search: ['not_a_box', 'that is a search box: the vault types no document number into one'],
+  address: ['not_a_box', 'that box sits in a form that sends its fields in the page address, where they stay in the history and can be read. The vault types no document number into one'],
+  elsewhere: ['not_a_box', 'that box sits in a form that sends to another site, so nothing was typed'],
+  short: ['does_not_fit', 'the box takes fewer characters than the number has, so nothing was typed: this is probably not the box for it'],
+  lost: ['not_taken', 'the box did not keep the number, so the vault emptied it again. It may want another format (as=saved types it exactly as the owner saved it), or it is not the box for it'],
+  late: ['not_taken', 'the page was too busy to take the number in time; nothing was typed. Try once more'],
+  gone: ['wrong_page', 'the page changed while the vault looked at that box. Run vault see again, then try once more'],
+};
+const said = word => { const [result, why] = NUMBER_SAYS[word] || NUMBER_SAYS.lost; return { result, why }; };
+// Is that ref a box a number can go into? Asked before the number is taken out of the vault, so pointing at the wrong
+// thing costs nothing. null: it is. The typing step asks all of it again, in the same breath as it types.
+export async function numberBox(tab, ref, origin) {
+  const at = await whereIs(tab, ref);
+  if (!at) return { result: 'not_a_box', why: 'no such ref on this page: run vault see again and use a ref from it' };
+  if (at.name !== 'INPUT') return { result: 'not_a_box', why: at.name === 'TEXTAREA' ? 'that is a text area, for free text: the vault types no document number into one' : NUMBER_SAYS.kind[1] };
+  if (!at.main || originOf(at.docUrl) !== origin) return { result: 'not_a_box', why: FRAME };
+  const word = await inPage(tab, { id: ref, frameId: await tab.mainFrameId() }, NUMBER, '', origin, Date.now() + 30e3, true).catch(() => 'gone');
+  return word === 'ok' ? null : said(word);
+}
+export async function fillNumber(tab, ref, number, origin) {
+  const field = { id: ref, frameId: await tab.mainFrameId() };
+  let word = 'late';   // a page that goes away while it is asked holds nothing any more
+  for (let i = 0; i < 8 && word === 'late'; i++) word = await inPage(tab, field, NUMBER, number, origin, Date.now() + 30e3).catch(() => 'lost');
+  if (word !== 'ok') return said(word);
+  tab.numbered.add(ref);
+  return { result: 'filled' };
+}
+// Empties boxes the vault typed a number into: one the agent pointed at wrongly (clear=yes), or all of them (vault lock).
+export async function emptyNumbers(tab, ref) {
+  for (const id of ref === undefined ? [...tab.numbered] : [ref]) {
+    tab.numbered.delete(id);
+    if (await onPage(tab, { id, frameId: await tab.mainFrameId() })) { try { await inPage(tab, { id, frameId: await tab.mainFrameId() }, CLEAR); } catch {} }
+  }
 }
