@@ -26,9 +26,12 @@ try {
   const unpack = b => { const out = []; let i = 0; while (i < b.length) { const n = b.readUInt32BE(i); out.push(b.subarray(i + 4, i + 4 + n)); i += 4 + n; } return out; };
   const pack = parts => Buffer.concat(parts.flatMap(p => { const n = Buffer.alloc(4); n.writeUInt32BE(p.length); return [n, p]; }));
   const body = p => Buffer.from(fs.readFileSync(p, 'utf8').split('\n').filter(l => l && !l.startsWith('#')).join(''), 'base64');
-  const [lab, ml] = unpack(body(f('m.sig'))); const [, , ec2] = unpack(body(f('o.sig')));
+  const [lab, ml, ec] = unpack(body(f('m.sig'))); const [, ml2, ec2] = unpack(body(f('o.sig')));
   fs.writeFileSync(f('mixed.sig'), pack([lab, ml, ec2]).toString('base64'));
   ok('half a signature (one key right, one wrong) fails', !passes(f('keys.pub'), f('m.json'), f('mixed.sig')));
+  // And the other way round: every other bad case here has a wrong P-256 half, so this is the one that needs the ML-DSA half checked.
+  fs.writeFileSync(f('mixed2.sig'), pack([lab, ml2, ec]).toString('base64'));
+  ok('half a signature the other way (the post-quantum half wrong) fails', ml.length === ml2.length && !ml.equals(ml2) && !passes(f('keys.pub'), f('m.json'), f('mixed2.sig')));
   fs.writeFileSync(f('cut.sig'), fs.readFileSync(f('m.sig'), 'utf8').slice(0, 2000));
   ok('a cut signature fails', !passes(f('keys.pub'), f('m.json'), f('cut.sig')));
   const kb = body(f('keys.pub')); kb[kb.length - 10] ^= 1; fs.writeFileSync(f('bad.pub'), kb.toString('base64'));

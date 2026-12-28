@@ -43,14 +43,15 @@ async function vault(n, more = {}) {
 // Answers like a browser with a sign-in page open. hook may answer first: a result, { error }, null (say nothing), or a
 // promise of one of them (a slow browser).
 async function pretend(port, hook = () => undefined) {
-  const f = { typed: [], shut: [], gone: false, url: 'about:blank', n: 0, cut: false }, socks = new Set();
+  const f = { typed: [], shut: [], gone: false, url: 'about:blank', n: 0, cut: false, methods: new Set(), typers: [] }, socks = new Set();
   const srv = http.createServer((q, a) => a.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/x` })));
   srv.on('connection', s => { socks.add(s); s.on('error', () => {}); });
   f.send = o => f.sock.write(frame(typeof o === 'string' ? o : JSON.stringify(o)));
   srv.on('upgrade', (q, s) => {
     f.sock = s; for (const e of ['end', 'close']) s.on(e, () => { f.cut = true; }); s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept(q.headers['sec-websocket-key'])}\r\n\r\n`);
     s.on('data', reader({ max: 1e8, flood: Infinity, masked: true, end: () => s.destroy(), hear: async text => {
-      const m = JSON.parse(text); let r = await hook(m, f); if (r === undefined) r = usual(m); if (r !== null && !s.destroyed) f.send(r?.error ? { id: m.id, error: r.error } : { id: m.id, result: r });
+      const m = JSON.parse(text); f.methods.add(m.method); if (m.method === 'Runtime.callFunctionOn' && String(m.params?.functionDeclaration).includes('insertText')) f.typers.push(m.params.functionDeclaration);
+      let r = await hook(m, f); if (r === undefined) r = usual(m); if (r !== null && !s.destroyed) f.send(r?.error ? { id: m.id, error: r.error } : { id: m.id, result: r });
     } }));
   });
   const usual = m => {
@@ -93,6 +94,10 @@ const groups = [
   async v => {
     let { r, f } = await v.against();
     check('control: this pretend browser gets as far as a real one', r.result === 'signed_in' && f.typed.includes(PASS), `${r.result} ${r.why || ''}`);
+    // The check of where the page is and the typing are one step: the function that types looks at the site and at the
+    // cursor itself, and the browser is never sent a typing or a focus message that a page could get in between.
+    check('the password is typed by a function that itself checks the site and that the box has the cursor; no typing or focus message of its own is sent', f.typers.length > 0
+      && f.typers.every(fn => /location\.origin !== origin/.test(fn) && /activeElement/.test(fn)) && !f.methods.has('Input.insertText') && !f.methods.has('DOM.focus'), `${f.typers.length} typing functions; messages: ${[...f.methods].filter(x => /insertText|focus/i.test(x)).join(', ') || 'none of those'}`);
     const lines = v.log().trim().split('\n').map(l => JSON.parse(l)), at = lines.findIndex(l => l.result === 'typing the password');
     check('the log has a line from before the password is typed, with who asked', at >= 0 && lines[at].caller === 'test' && lines[at].origin === SITE && lines[at].in === String(v.port) && lines[at + 1]?.result === 'signed_in');
     const junk = f => { for (const m of [{ method: 'Target.detachedFromTarget' }, { method: 'Fetch.requestPaused', sessionId: 'S1' }, { method: 'Fetch.requestPaused', sessionId: 'S1', params: {} }, { method: 'Target.targetCreated', params: { targetInfo: null } }, { method: 7, params: 7 }, { id: { a: 1 } }, null, [], 'x', '{', { method: 'Page.loadEventFired', params: null }]) f.send(m); };
@@ -122,7 +127,8 @@ const groups = [
     const lock = await v.against(slow, async f => { await atBox(f); await v.call('lock'); await sleep(500); return { cut: f.cut }; });
     check('off and lock cut a sign-in half way: the password is not typed', free.f.typed.includes(PASS) && !off.f.typed.includes(PASS) && !lock.f.typed.includes(PASS), `without them: ${free.r.result}; off: ${off.r.result}; lock: ${lock.r.result}`);
     check('and the vault lets go of that browser', off.more.cut && lock.more.cut && off.r.result === 'not_allowed' && lock.r.result === 'locked' && !offTabs);
-    check('the owner\'s log says which browser was allowed and stopped', v.log().includes(`"in":"${v.port}"`) && v.log().includes(`"in":"${v.port} off"`));
+    const ownerSaid = v.log().split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(l => l.caller === 'owner' && l.cmd === 'admin browser').map(l => l.in);   // the agent's own sign-in lines carry the port too
+    check('the owner\'s log says which browser was allowed and stopped', ownerSaid.includes(String(v.port)) && ownerSaid.includes(`${v.port} off`), ownerSaid.join(', '));
   },
   async v => {
     const before = v.memory(), big = '{"method":"x","params":{"a":"' + 'x'.repeat(15 << 20) + '"}}';

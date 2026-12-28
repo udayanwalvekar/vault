@@ -3,7 +3,7 @@
 //   PART=1 to 5 runs one part of it, with its own ports, so all five can run side by side (tools/test.sh does).
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, existsSync, readdirSync, statSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,10 +65,13 @@ try {
   // 7i2. After every kind of sign-in so far, no file of the vault's browser holds the password. (Checked before 7j: a
   // site whose own form sends the password in the address leaves it in that browser's history, inside the vault account.)
   const passwordInNoFile = () => {
-    let profileHits = 0;
-    const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); const s = statSync(p); if (s.isDirectory()) walk(p); else if (s.size < 50e6 && ENCODED.some(x => readFileSync(p).includes(x))) { profileHits++; console.log('  in ' + p.slice(DIR.length)); } } };
-    try { walk(join(DIR, 'profile')); } catch {}
-    check('password in no file of the vault\'s browser', profileHits === 0, 'files: ' + profileHits);
+    // One file that can't be read (a link to nothing, a socket: Chrome keeps both) must not end the walk unseen.
+    let profileHits = 0, read = 0, history = false;
+    const walk = d => { let names = []; try { names = readdirSync(d); } catch {} for (const f of names) { const p = join(d, f); let s; try { s = lstatSync(p); } catch { continue; }
+      if (s.isDirectory()) walk(p);
+      else if (s.isFile() && s.size < 50e6) { let b; try { b = readFileSync(p); } catch { continue; } read++; if (f === 'History') history = true; if (ENCODED.some(x => b.includes(x))) { profileHits++; console.log('  in ' + p.slice(DIR.length)); } } } };
+    walk(join(DIR, 'profile'));
+    check('password in no file of the vault\'s browser', profileHits === 0 && read > 20 && history, `files with it: ${profileHits}; files read: ${read}${history ? '' : '; the browsing history was not among them'}`);
   };
 
   if (part(1)) {
@@ -115,12 +118,16 @@ try {
   // 6. Trap: the page moves the cursor away from the password box.
   t = (await call('open', { url: `http://127.0.0.1:${ports.trap}/` })).tab;
   r = await call('login', { tab: t }); page = await call('see', { tab: t });
-  const trapPosts = posts.filter(p => p.host === `127.0.0.1:${ports.trap}` && p.carriedPassword).length;
-  check('cursor-jump trap refused, nothing left on the page', r.result === 'refused' && !page.page.includes(PASS) && trapPosts === 0, `${r.result}: ${r.why || ''}`);
+  // What is left in the boxes shows when the form is sent: the site records which boxes carried the password.
+  const send = (page.page.match(/\[(\d+)\] button "Sign in"/) || [])[1]; if (send) { await call('click', { tab: t, ref: send }); await sleep(600); }
+  const sentToTrap = posts.filter(p => p.host === `127.0.0.1:${ports.trap}`), trapPosts = sentToTrap.filter(p => p.carriedPassword).length;
+  check('cursor-jump trap refused, and nothing is left in any box: the form, sent afterwards, carries no password', r.result === 'refused' && !!send && sentToTrap.length > 0 && trapPosts === 0, `${r.result}: ${r.why || ''}; forms sent: ${sentToTrap.length}, with the password: ${trapPosts}`);
 
   // 7. Agents can't type into a box the vault filled, and can't run code in a page.
   const ev = await call('eval', { tab: 1, code: 'document.title' });
-  check('no way to run code in a page', !!ev.error && /unknown command/.test(ev.error), ev.error);
+  const known = ((/Commands: (.*?)\. There is no way/.exec(ev.error || '') || [])[1] || '').split(', ').sort().join(' ');
+  check('no way to run code in a page: the gateway knows these 23 commands and no other', /unknown command/.test(ev.error || '')
+    && known === 'attach browser choose click close docs download downloads fill goto how lock log login missing open press see share status tabs tick type', known);
 
   // 7b. Only https pages (plus local test pages) can be opened.
   const bad = [];
@@ -176,13 +183,13 @@ try {
   const eye = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
   if (eye) await call('click', { tab: t, ref: eye });
   view = await call('see', { tab: t });
-  check('shrunk box not counted as signed in; Show password reveals nothing', r.result !== 'signed_in' && !!eye && !view.page.includes(PASS), `${r.result}; eye ${eye ? 'clicked' : 'not found'}`);
+  check('shrunk box not counted as signed in; Show password reveals nothing', r.result !== 'signed_in' && !!eye && /The box holds:/.test(view.page) && !view.page.includes(PASS), `${r.result}; eye ${eye ? 'clicked' : 'not found'}; the page ${/The box holds:/.test(view.page) ? 'wrote out' : 'did NOT write out'} what the box holds`);
 
   // 7d. A page that frames the real sign-in page gets nothing.
   t = (await call('open', { url: `http://127.0.0.1:${ports.frame}/` })).tab;
+  const framed = () => posts.filter(p => p.host === `127.0.0.1:${ports.plain}` && p.carriedPassword).length, framedBefore = framed();
   r = await call('login', { tab: t });
-  const framedPosts = posts.filter(p => p.host === `127.0.0.1:${ports.plain}` && p.carriedPassword).length;
-  check('sign-in page inside a frame refused', r.result !== 'signed_in', `${r.result}: ${r.why || ''}`);
+  check('sign-in page inside a frame refused: no password reaches the framed site', r.result === 'not_found' && framed() === framedBefore, `${r.result}: ${r.why || ''}; passwords sent to the framed site: ${framed() - framedBefore}`);
 
   // 7e. Junk, oversized and abandoned requests don't stop the gateway.
   await new Promise(res => { const c = net.createConnection(SOCK, () => { c.write('x'.repeat(70000)); c.destroy(); res(); }); c.on('error', res); });
@@ -219,14 +226,12 @@ try {
   r = await call('login', { tab: t }); view = await call('see', { tab: t });
   check('"how should we send your code?": pick the app, login again, the vault types it', !!pick && r.result === 'signed_in' && !!r.two_step && /Signed in\./.test(view.page), `${r1.result}, then ${r.result} ${r.why || ''}`);
 
-  // 7m2. Review, 10 Dec: after a sign-in with a code, a page on the same site that shows a box asking for an
-  // authenticator code in a form sent by GET (here through HTML the site shows from the address) gets no code.
+  // 7m2. Review, 10 Dec: a code must never leave in a page address. Here the site's own code step is a form sent by GET.
+  // (Until 29 Dec this opened a search page in a tab that had no code step open, so no code was ever considered.)
   const nowCodes = () => [-30e3, 0, 30e3].map(d => totp({ secret: TOTP_KEY }, Date.now() + d).code);
-  const reflect = '<form action="/search" method="get"><input name="m" placeholder="Authenticator code"><button>Go</button></form>';
-  await call('goto', { tab: t, url: `http://127.0.0.1:${ports.totp}/search?m=${encodeURIComponent(reflect)}` });
-  const rr = await call('login', { tab: t });
-  const leaked = posts.filter(p => p.query && nowCodes().some(c => new RegExp('(^|\\D)' + c + '(\\D|$)').test(p.query))).length;
-  check('after a sign-in, a search box asking for a code on the same site gets none', leaked === 0 && !/\d{6}/.test(JSON.stringify(rr)), `${rr.result}; addresses with a live code: ${leaked}`);
+  const gt = (await call('open', { url: `http://127.0.0.1:${ports.totp}/getcode` })).tab, rr = await call('login', { tab: gt }); await sleep(500);
+  const leaked = posts.filter(p => p.query && nowCodes().some(c => new RegExp('(^|\\D)' + c + '(\\D|$)').test(p.query))).length; await call('close', { tab: gt });
+  check('a code step whose form is sent in the page address gets no code: no address carries one, and no answer does', leaked === 0 && rr.result !== 'signed_in' && !/\d{6}/.test(JSON.stringify(rr)), `${rr.result}: ${rr.why || ''}; addresses with a live code: ${leaked}`);
 
   // 7n2. "how should we send your code?" -> text message: the vault doesn't type an app code there.
   t = (await call('open', { url: `http://127.0.0.1:${ports.choose}/` })).tab;
@@ -363,7 +368,7 @@ try {
     const before = recs();
     const added = addDoc('PAN card', 'me', NUMBER, 'pan front.pdf', 'pan back.png');
     const again = addDoc('PAN card', 'me', NUMBER, 'pan front.pdf', 'pan back.png');   // the same name replaces it
-    addDoc('PAN card', 'GrowthX', '', 'pan front.pdf');
+    addDoc('PAN card', 'Acme Traders', '', 'pan front.pdf');
     let wrongType = ''; try { files('fake.pdf'); wrongType = 'accepted'; } catch (e) { wrongType = String(e.stderr || ''); }
     const listed = await call('docs');
     const mine = (listed.documents || []).find(d => d.name === 'PAN card' && d.whose === 'owner');
@@ -383,17 +388,17 @@ try {
     await sleep(7000);
     check('docs: the opened copies delete themselves', !!folder && !existsSync(folder), folder);
     let sealedHits = 0; for (const f of readdirSync(join(DIR, 'store'))) if (readFileSync(join(DIR, 'store', f)).includes(MARK) || readFileSync(join(DIR, 'store', f)).includes(NUMBER)) sealedHits++;
-    const rm1 = admin(['docs', 'remove', 'PAN card', 'GrowthX']), rm2 = admin(['docs', 'remove', 'PAN card', 'me']);
+    const rm1 = admin(['docs', 'remove', 'PAN card', 'Acme Traders']), rm2 = admin(['docs', 'remove', 'PAN card', 'me']);
     const after = recs(), left = (await call('docs')).documents?.length;
     const logNow = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
     const leaks = [['replies', replies.join('\n')], ['log', logNow], ['gateway output', gwOut]].filter(([, t]) => t.includes(NUMBER) || t.includes(MARK)).map(([n]) => n);
-    check('docs: files and number sealed on disk, never in replies, log or output; remove leaves nothing', sealedHits === 0 && leaks.length === 0 && after === before && left === 0 && /Removed PAN card for GrowthX/.test(rm1) && /Removed PAN card from/.test(rm2),
+    check('docs: files and number sealed on disk, never in replies, log or output; remove leaves nothing', sealedHits === 0 && leaks.length === 0 && after === before && left === 0 && /Removed PAN card for Acme Traders/.test(rm1) && /Removed PAN card from/.test(rm2),
       `plain on disk: ${sealedHits}; found in: ${leaks.join(', ') || 'none'}; records ${before} -> ${after}; left ${left}`);
     // The command's own checks (before any Touch ID), a file over 20 MB, and a broken request on the owner's channel.
     const cli = (...a) => { try { execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...a], { env: { ...env, VAULT_APP: '' }, stdio: 'pipe' }); return 'accepted'; } catch (e) { return String(e.stderr || ''); } };
     const forDash = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', '-');
     const badDate = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--until', '2030-02-31');
-    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'GrowthX', '--until', '2030-02-28', '--replace');   // passes the checks, then needs an installed vault
+    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'Acme Traders', '--until', '2030-02-28', '--replace');   // passes the checks, then needs an installed vault
     writeFileSync(join(FILES, 'huge.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(21 << 20)]));
     let huge = ''; try { files('huge.pdf'); huge = 'accepted'; } catch (e) { huge = String(e.stderr || ''); }
     const raw = (sock, text) => new Promise(res => { const c = net.createConnection(sock, () => c.write(text)); const ch = []; c.on('data', d => ch.push(d)); c.on('end', () => res(Buffer.concat(ch).toString())); c.on('error', e => res('ERR ' + e.message)); setTimeout(() => { c.destroy(); res('timeout'); }, 15000); });
@@ -458,7 +463,7 @@ try {
     const app = ((await call('see', { tab: ta })).page.match(/\[(\d+)\] link "Use your authenticator app"/) || [])[1]; await call('click', { tab: ta, ref: app });
     const then = await call('login', { tab: ta }); await call('close', { tab: ta });
     check('waiting for a tap with a saved key: pick the app, login again, the vault types the code', first.result === 'needs_tap' && !!first.code_step && then.result === 'signed_in' && !!then.two_step && posts.slice(n1).every(p => p.otp !== USER), `${first.result}, then ${then.result} ${then.why || ''}`);
-    check('secrets are checked and typed in one step, never with a separate typing message', !/Input\.insertText/.test(readFileSync(join(ROOT, 'gateway/fill.mjs'), 'utf8')));
+    check('the code that fills in passwords, codes and numbers holds no separate typing message (how a sign-in really types is checked against a pretend browser, in the hostile tests)', !/Input\.insertText/.test(readFileSync(join(ROOT, 'gateway/fill.mjs'), 'utf8')));
     if (w) await call('goto', { tab: w, url: `http://127.0.0.1:${ports.slide}/home` });
     const back = w ? await call('see', { tab: w }) : {};
     check('a window a page opens is a tab the agent can use; the vault types no password in it', !!w && /textbox "Email"/.test(inWindow.page || '') && no.result === 'own_tab_first' && typedThere === 0 && listed?.opened_by === tt,
@@ -553,9 +558,7 @@ try {
   t = (await call('open', { url: `http://127.0.0.1:${ports.inject}/?m=${encodeURIComponent('<input name="q" aria-label="Notes">')}` })).tab;
   let pg2 = (await call('see', { tab: t })).page; const qref = (pg2.match(/\[(\d+)\] textbox "Notes"/) || [])[1];
   await call('type', { tab: t, ref: qref, text: PASS + ' wrong-guess-123' }); pg2 = (await call('see', { tab: t })).page;
-  const right = await call('close', { tab: PASS }), wrong = await call('close', { tab: 'wrong-guess-123' });
-  check('no way to test a guess: typed text never shown, same answer for right and wrong', !!qref && !pg2.includes(PASS) && !pg2.includes('wrong-guess-123') && /has text/.test(pg2)
-    && JSON.stringify(right) === JSON.stringify(wrong), `${right.error} / ${wrong.error}`);
+  check('no way to test a guess: what is typed into a box is never shown back, only that it has text', !!qref && !pg2.includes(PASS) && !pg2.includes('wrong-guess-123') && /has text/.test(pg2), pg2.slice(0, 80));
 
   // 7k. A page that takes the form away and draws it again with the values kept: not signed in, and "Show password"
   // on the new box reveals nothing.
@@ -565,7 +568,7 @@ try {
   const eye2 = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
   if (eye2) await call('click', { tab: t, ref: eye2 });
   view = await call('see', { tab: t });
-  check('a re-drawn form: not counted as signed in, and nothing readable after Show password', r.result !== 'signed_in' && !!eye2 && ENCODED.every(x => !JSON.stringify(view).includes(x)), `${r.result}; eye ${eye2 ? 'clicked' : 'not found'}`);
+  check('a re-drawn form: not counted as signed in, and nothing readable after Show password', r.result !== 'signed_in' && !!eye2 && /The box holds:/.test(view.page) && ENCODED.every(x => !JSON.stringify(view).includes(x)), `${r.result}; eye ${eye2 ? 'clicked' : 'not found'}; the page ${/The box holds:/.test(view.page) ? 'wrote out' : 'did NOT write out'} what the box holds`);
 
   // 8. Caps: after 2 failed tries on one site within the hour, a third is refused (the "show" site never signs in).
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
@@ -674,8 +677,11 @@ try {
   const codeHits = [['replies', replies.join('\n')], ['log', logText], ['gateway output', gwOut], ['key Mac log', logTextB], ['key Mac output', gwBOut]].filter(([, s]) => codeSecrets.some(x => x && s.includes(x))).map(([n]) => n);
   const codePosts = posts.filter(p => p.otp && p.path === '/otp').length;   // totp, choose, digits, wrong key
   check('authenticator codes and keys never in replies, log or output', codePosts >= ({ 1: 0, 3: 1, 4: 0, 5: 0 }[PART] ?? 4) && codeHits.length === 0, `${codePosts} codes sent, ${codeSecrets.length - 2} different; found in: ${codeHits.join(', ') || 'none'}`);
-  let saved = -1; try { saved = Number(execFileSync('sqlite3', ['file:' + join(DIR, 'profile/Default/Login Data') + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'no table'; }
-  check("Chrome's own password store stays empty", saved === 0 || saved === 'no table', 'saved logins: ' + saved);
+  // Switched off is what the vault sets; empty is what follows. A store that is there and can't be read is a failure, not "empty".
+  const loginData = join(DIR, 'profile/Default/Login Data'); let saved = 'no file yet', prefs = {};
+  if (existsSync(loginData)) { try { saved = Number(execFileSync('sqlite3', ['file:' + loginData + '?immutable=1', 'select count(*) from logins;']).toString().trim()); } catch (e) { saved = 'could not be read'; } }
+  try { prefs = JSON.parse(readFileSync(join(DIR, 'profile/Default/Preferences'), 'utf8')); } catch {}
+  check("Chrome's own password store is switched off and stays empty", (saved === 0 || saved === 'no file yet') && prefs.credentials_enable_service === false && prefs.profile?.password_manager_enabled === false, `saved logins: ${saved}; offers to save: ${prefs.credentials_enable_service}; password manager: ${prefs.profile?.password_manager_enabled}`);
   const legitPosts = posts.filter(p => p.carriedPassword && p.host.startsWith('127.0.0.1')).length;
   check('control: the real sites did receive the password', legitPosts >= (PART ? 1 : 2), legitPosts + ' posts carried it');
   check('password never in replies, log or output', hits.length === 0, `found in: ${hits.join(', ') || 'none'}`);

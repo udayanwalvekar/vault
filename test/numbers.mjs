@@ -24,10 +24,11 @@ const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), let
 // Made-up numbers of the real shapes, new on every run. The Aadhaar starts with 0, which no real one does.
 const PAN = letters(5) + digits(4) + letters(1), AADHAAR = '0' + digits(11), AADHAAR_SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
 const LICENCE = 'ZZ00 ' + digits(11), GSTIN = '00' + letters(5) + digits(4) + letters(1) + '1Z5', ECHOED = 'ZX' + digits(8);
+const INSURED = 'IN' + digits(10), INSURED2 = 'IN' + digits(10);   // a number kept through a new scan, and the one that replaces it
 const bare = s => s.replace(/[^A-Za-z0-9]/g, '');
 const RATION = 'RC ' + digits(9);   // a number "the owner gave the agent", which the agent saves
 const TYPED = { passport: 'Z' + digits(7), voter: 'ZVT' + digits(7), trade: 'TL/' + digits(6), slip: 'SLIP' + digits(6), again: 'ZVT' + digits(8) };   // what "the owner" types at the prompt
-const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, RATION, bare(RATION), ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
+const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, RATION, bare(RATION), INSURED, INSURED2, ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
 
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
@@ -89,7 +90,8 @@ try {
   // 4. The owner allows documents on site A only. One allow is for the scan and the number, and it says so.
   const allowed = admin(['docs', 'allow', A.origin, '-', 'PAN card', 'Aadhaar', 'Driving licence', 'Passport', 'Echo card']); admin(['docs', 'allow', A.origin, 'Acme', 'GST certificate']);
   const named = admin(['docs', 'allow', 'http://kyc.localhost:4321/start', 'me', 'Echo card']); admin(['docs', 'allow', 'http://kyc.localhost:4321', '-', 'off']);
-  check('one rule for what a site address is: the allow takes the addresses vault fill does (a name of this Mac, in tests)', /Agents can now upload "Echo card" on http:\/\/kyc\.localhost:4321,/.test(named), named.slice(0, 80));
+  const plainHttp = admin(['docs', 'allow', 'http://example.com', '-', 'Echo card']);   // a site vault fill would never type on
+  check('one rule for what a site address is: the allow takes the addresses vault fill does (a name of this Mac, in tests) and no others (a plain http site)', /Agents can now upload "Echo card" on http:\/\/kyc\.localhost:4321,/.test(named) && /give the site as https/.test(plainHttp) && !(await call('docs')).documents.some(d => (d.use_on || []).includes('http://example.com')), named.slice(0, 80) + ' | ' + plainHttp.slice(0, 60));
   check('the owner\'s allow says it covers the upload and the number, and which documents have no number yet', /Agents can now upload "PAN card".* on .*, and have Vault type their numbers into a form there\. They never get the file or the number from Vault/.test(allowed) && /No number is saved yet for "Passport"\. Save it with: vault docs number/.test(allowed), allowed.slice(0, 90));
 
   // 5. The income tax form: a PAN box of 10 that puts letters in capitals, an Aadhaar box of 12. Saved with spaces, typed without.
@@ -118,7 +120,7 @@ try {
   check('a number box and a password box pressed to "show" still show nothing of the number', /spinbutton "Bank account" \(filled by the vault\)/.test(view.page) && new RegExp(`\\[${pw}\\] [^\\n]*\\(filled by the vault\\)`).test(shown.page) && ![kv, view, shown].some(v => SECRETS.some(s => v.page.includes(s))));
   let [, spaced, short, cut, digitsOnly, fixed, mail] = await at(t, A.origin + '/boxes', box('Spaced'), box('Short'), box('Cut'), box('Digits only'), box('Fixed'), box('Email'));
   r = await fill(t, spaced, 'Aadhaar'); const asSaved = await fill(t, spaced, 'Aadhaar', { as: 'saved' });
-  check('a box that adds spaces of its own keeps it; as=saved types it as the owner saved it', r.result === 'filled' && asSaved.result === 'filled' && await held(A, '/boxes spaced') === AADHAAR_SAVED, `${r.result} ${asSaved.result}`);
+  check('a box that adds spaces of its own keeps the number, typed bare or as saved', r.result === 'filled' && asSaved.result === 'filled' && await held(A, '/boxes spaced') === AADHAAR_SAVED, `${r.result} ${asSaved.result}`);
 
   // 8. A box that would cut the number gets nothing. A box that did not keep it is emptied again.
   r = await fill(t, short, 'PAN card'); const tooShort = r, noFit = r.result === 'not_taken' && !A.saw.has('/boxes short');
@@ -226,6 +228,9 @@ try {
   // The licence form behind it: a box of 30 that takes the number in any format.
   view = await call('see', { tab: t }); r = await fill(t, refOf(view, box('Driving Licence Number')), 'Driving licence');
   check('the licence number goes into the form behind the dropdown', r.result === 'filled' && await held(A, '/licence/KA dl') === bare(LICENCE), r.result);
+  // The same box has no script of its own, so what it holds is what Vault typed: with as=saved, the space the owner saved.
+  r = await fill(t, refOf(view, box('Driving Licence Number')), 'Driving licence', { as: 'saved' });
+  check('as=saved types the number as the owner saved it, spaces and all', r.result === 'filled' && LICENCE !== bare(LICENCE) && await held(A, '/licence/KA dl') === LICENCE, r.result);
 
   // A choice that sends the tab to an address on this Mac where nothing listens: the answer names that address, as a click's does.
   [view] = await at(t, A.origin + '/leaves'); const back = await call('choose', { tab: t, ref: refOf(view, /\[(\d+)\] combobox "Go"/), option: 'Back to the tool' });
@@ -383,10 +388,25 @@ try {
   check('at most 30 numbers an hour are typed; after that nothing is', used < 30 && n === 30 && last.result === 'capped' && capped.result === 'capped' && await held(A, '/tax aadhaar') === '', `${used} before, capped at ${n}: ${last?.why}`);
 
   // 18. The agent never got a number: not in any reply, the log, or what the gateway printed. The log names the document.
+  // The owner files a new scan of a document that has a number and is allowed on a site: both stay with it, and the
+  // owner is told. (Found reading the tests, 29 Dec: the number was dropped, and where none is saved an agent may save
+  // one of its own.) A number an agent saved stays marked as the agent's; a new number typed with the scan wins.
+  addDoc('Insurance card', 'me', INSURED); admin(['docs', 'allow', A.origin, 'me', 'Insurance card']);
+  const rescan = addDoc('Insurance card', 'me'), keptDoc = (await call('docs')).documents.find(d => d.name === 'Insurance card') || {};
+  const own = cli(['docs', 'number', 'Insurance card', '--stdin'], 'IN0000000000');
+  check('a new scan of a document keeps its saved number and its sites and says so, and an agent still can\'t put a number of its own there', /^Replaced [^]*\nIt keeps the number saved for it before\. If the number is new too: vault docs number "Insurance card"\n$/.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
+    && JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number === INSURED && /Only the owner can change it/.test(own), `${rescan.slice(0, 40).trim()}; number saved: ${keptDoc.number_saved}; an agent's own number: ${own.slice(0, 50).trim()}`);
+  addDoc('Library card', 'me'); const byAgent = cli(['docs', 'number', 'Library card', '--stdin'], INSURED2), rescan2 = addDoc('Library card', 'me'), lib = (await call('docs')).documents.find(d => d.name === 'Library card') || {};
+  const renewed = addDoc('Insurance card', 'me', INSURED2), now = JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number;
+  check('a number an agent saved is still marked as the agent\'s after a new scan; a new number typed with the scan replaces the old one', /^Saved the number/.test(byAgent) && /^Replaced /.test(rescan2) && lib.number_saved === true && lib.number_saved_by === 'agent'
+    && /^Replaced .* and its number/.test(renewed) && !/keeps the number/.test(renewed) && now === INSURED2, `${lib.number_saved_by}; ${renewed.slice(0, 50).trim()}; the new number ${now === INSURED2 ? 'won' : 'LOST'}`);
+  // Filing a new scan never needed the vault open, and reading the old number to keep it must not change that.
+  await call('lock'); const whileLocked = addDoc('Library card', 'me'); admin(['unlock']);
+  check('a new scan filed while the vault is locked still goes in and keeps the number', /^Replaced [^]*keeps the number saved/.test(whileLocked) && JSON.parse(admin(['docs', 'open', 'Library card', 'me'])).number === INSURED2, whileLocked.slice(0, 60).trim());
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
   const leaks = all.filter(x => [...SECRETS, ECHOED].some(s => x.includes(s))), lines = log0.split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever holds a number, or how long one is', leaks.length === 0 && !all.some(x => /"(length|digits|characters)":\s*\d/.test(x)) && A.saw.size > 8, `leaks ${leaks.length}`);
-  check('the log has a line for each try, with the document, the site and what happened', lines.some(l => l.result === 'filled' && l.doc === 'pan CARD' && l.origin === A.origin && l.tab === t && l.caller === 'test') && lines.some(l => l.result === 'not_allowed') && lines.some(l => l.result === 'not_taken'), `${lines.length} lines`);
+  check('the log has a line for a filled, a refused and a not-taken try, with the document, the site, the tab and who asked', lines.some(l => l.result === 'filled' && l.doc === 'pan CARD' && l.origin === A.origin && l.tab === t && l.caller === 'test') && lines.some(l => l.result === 'not_allowed') && lines.some(l => l.result === 'not_taken'), `${lines.length} lines`);
 } catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
 
 const failed = results.filter(x => !x.pass).length;

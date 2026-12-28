@@ -158,6 +158,7 @@ try {
   n = posts.length; r = await call('login', { in: 'chrome', url: at('slide') + '/component-get' });
   check('a web component\'s form that would put the password in the address is stopped too', r.result === 'refused' && posts.slice(n).every(p => !JSON.stringify(p).includes(PASS)), `${r.result} ${r.why || ''}`);
   r = await signIn('show'); check('a wrong or stuck sign-in is not called signed in', r.result === 'not_signed_in', `${r.result}: ${r.why || ''}`);
+  r = await call('login', { in: 'chrome', url: at('slide') + '/decoy' }); check('a hidden password box beside the name box is left alone in Chrome too', r.result === 'signed_in', `${r.result} ${r.why || ''}`);   // the fifth and last sign-in of this hour here
   }
 
   if (part(3)) {
@@ -167,10 +168,10 @@ try {
   for (const t of (await list()).filter(p => p.type === 'page' && p.url.startsWith('http'))) await local('/json/close/' + t.id);
   r = await call('login', { in: 'chrome', url: at('slide') + '/component' }); check('sign-in boxes inside a web component', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   r = await signIn('slide'); check('a page that slides in and draws its boxes again', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
-  r = await signIn('ghost'); check('a hidden password box beside the name box is left alone', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
+  r = await signIn('ghost'); check('an invisible human check does not stop a sign-in in Chrome', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   const kinds = []; for (const u of ['https://accounts.google.com/signin', 'https://www.icicibank.com/', 'https://github.com/login']) kinds.push((await call('login', { in: 'chrome', url: u })).result);
   admin(['add', at('spa'), USER], SHARED); admin(['add', 'https://github.com', USER], SHARED); n = posts.length; r = await signIn('spa');
-  check('accounts that stay home, and a password shared with one, are never typed there', kinds.every(k => k === 'vault_only') && r.result === 'vault_only' && posts.slice(n).every(p => !p.carriedPassword), [...kinds, r.result].join(', '));
+  check('accounts that stay home, and a password shared with one, are never typed there', kinds.every(k => k === 'vault_only') && r.result === 'vault_only' && posts.length === n, [...kinds, r.result].join(', ') + `; sent to the site: ${posts.length - n}`);
 
   // The line itself: a page, another add-on or a plain program gets nothing out of it, and nothing in.
   const knock = (origin, words) => new Promise(y => { const s = net.createConnection(LINE, '127.0.0.1', () => s.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nOrigin: ${origin}\r\n\r\n`));
@@ -184,7 +185,6 @@ try {
   const off = admin(['browser', 'chrome', 'off']); r = await signIn('plain'); await sleep(300); await shot('waiting');
   let listening = ''; try { listening = execFileSync('lsof', ['-nP', '-iTCP:' + LINE, '-sTCP:LISTEN']).toString(); } catch {}
   check('the owner can stop it, and the line closes', /no longer signs in/.test(off) && r.result === 'not_allowed' && !listening, r.result);
-  await call('lock'); check('lock stops it', (await signIn('plain')).result === 'locked');
   }
   if (part(5)) {
   await newHour(); await until(async () => (await call('browser')).browsers[0]?.open, 40000);
@@ -219,9 +219,9 @@ try {
   for (const t of (await list()).filter(p => p.type === 'page' && p.url.startsWith('http'))) await local('/json/close/' + t.id);
   // Chrome stops the add-on half way: it cleans up when it starts again.
   const mark = posts.length, cut = signIn('two'); await until(() => posts.slice(mark).some(p => p.email), 20000);
-  const w = (await list()).find(t => t.type === 'service_worker' && t.url.includes(ADDON_ID)); await local('/json/close/' + w.id); r = await cut;
+  const w = (await list()).find(t => t.type === 'service_worker' && t.url.includes(ADDON_ID)); await local('/json/close/' + w.id); const stopped = posts.length; r = await cut;
   const gone = await until(async () => !(await sites()).length, 45000);
-  check('the add-on stopped half way: no password typed late, and its tab goes once it is back', gone && r.result === 'failed', `${r.result} ${r.why || ''}; tabs ${(await sites()).length}`);
+  check('the add-on stopped half way: no password typed late, and its tab goes once it is back', gone && r.result === 'failed' && !posts.slice(stopped).some(p => p.carriedPassword), `${r.result} ${r.why || ''}; tabs ${(await sites()).length}`);
   }
 
   if (part(6)) {

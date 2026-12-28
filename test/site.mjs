@@ -115,7 +115,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
           // turns the box into plain text.
           return html(page('Sign in', `<form id="f">${EMAIL}${PASS}<button type="submit">Sign in</button></form>
             <button id="eye" type="button">Show password</button><script>
-            eye.onclick = () => { const p = document.querySelector('[name=password]'); p.type = p.type === 'password' ? 'text' : 'password'; p.style.width = '200px'; p.style.height = '20px'; };
+            eye.onclick = () => { const p = document.querySelector('[name=password]'); p.type = p.type === 'password' ? 'text' : 'password'; p.style.width = '200px'; p.style.height = '20px'; const o = document.createElement('p'); o.textContent = 'The box holds: ' + p.value; document.body.append(o); };   // vault see never shows a box's contents, so what the box still holds is written out as words
             f.onsubmit = e => { e.preventDefault(); const p = document.querySelector('[name=password]'); p.style.width = '0'; p.style.height = '0'; p.style.border = '0'; p.style.padding = '0';
               f.insertAdjacentHTML('beforeend', '<p>Signed in.</p>'); };</script>`));
         }
@@ -131,6 +131,10 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         const takeCode = () => codeOk(totpKey, f.get('otp') || '') ? home() : html(page('Wrong code', CODEFORM('/otp')));
         if (kind === 'totp') {
           if (req.url === '/mailed') return html(req.method === 'POST' ? page('One more step', '<p>Enter the code we have emailed you.</p>' + CODEFORM('/otp', 'Code')) : page('Sign in', form('/mailed', EMAIL + PASS)));
+          // A code step whose form is sent by GET: the code would leave in the page address.
+          if (req.url === '/getcode') return html(req.method === 'POST' && f.get('email') === user && f.get('password') === pass
+            ? page('Two-step verification', '<p>Enter the code from your authenticator app.</p><form method="get" action="/search"><label>Authenticator code <input name="otp" autocomplete="one-time-code" inputmode="numeric"></label><button type="submit">Verify</button></form>')
+            : page('Sign in', form('/getcode', EMAIL + PASS)));
           if (passwordOk()) return html(page('Two-step verification', CODEFORM('/otp')));
           if (req.url.startsWith('/search')) return html(page('Search', '<p>Results for ' + (new URL(req.url, 'http://x').searchParams.get('m') || '') + '</p>'));   // shows ?m= as HTML, as a careless site might
           if (req.method === 'POST' && req.url === '/otp') return takeCode();
@@ -184,7 +188,7 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
               box.innerHTML = '<form id="f"><label>Email <input name="email" type="email" autocomplete="username"></label><label>Password <input name="password" type="password" autocomplete="current-password"></label><button type="submit">Sign in</button></form><button id="eye" type="button">Show password</button>';
               const f = document.getElementById('f'); f.email.value = e; f.password.value = p;
               f.onsubmit = ev => { ev.preventDefault(); const a = f.email.value, b = f.password.value; box.innerHTML = '<p>Signing in…</p>'; setTimeout(() => draw(a, b), 700); };
-              document.getElementById('eye').onclick = () => { const x = document.querySelector('[name=password]'); x.type = x.type === 'password' ? 'text' : 'password'; };
+              document.getElementById('eye').onclick = () => { const x = document.querySelector('[name=password]'); x.type = x.type === 'password' ? 'text' : 'password'; const o = document.createElement('p'); o.textContent = 'The box holds: ' + x.value; document.body.append(o); };
             };
             draw('', '');</script>`));
         }

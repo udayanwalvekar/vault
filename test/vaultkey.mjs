@@ -29,8 +29,8 @@ try {
   let plain = 0; for (const f of fs.readdirSync(dir)) { const d = fs.readFileSync(join(dir, f)); for (const s of ['with space', '你好 ü é', 'changed']) if (d.includes(Buffer.from(s))) plain++; }
   ok('no secret readable in the files', plain === 0);
   ok('files are owner-only (600)', fs.readdirSync(dir).every(f => (fs.statSync(join(dir, f)).mode & 0o777) === 0o600));
-  const kb = fs.readFileSync(join(dir, 'key.sealed')); const kb2 = Buffer.from(kb); kb2[60] ^= 1; fs.writeFileSync(join(dir, 'key.sealed'), kb2);
-  ok('damaged chip-key blob refused', fails(['get', dir, 'https://site4.example', 'me@example.com']));
+  const kb = fs.readFileSync(join(dir, 'key.sealed')); const kb2 = Buffer.from(kb); kb2[kb2.length - 5] ^= 1; fs.writeFileSync(join(dir, 'key.sealed'), kb2);   // a byte of the sealed key itself: byte 60 was a length, which only the reader of the file refuses
+  ok('a damaged sealed key is refused', fails(['get', dir, 'https://site4.example', 'me@example.com']));
   // A program in its place that quits before it is handed anything: an error for the asker, never the end of the gateway.
   const G = join(dir, 'g'), from = join(dirname(fileURLToPath(import.meta.url)), '../gateway'); fs.mkdirSync(G);
   for (const f of ['store.mjs', 'totp.mjs']) fs.copyFileSync(join(from, f), join(G, f)); fs.writeFileSync(join(G, 'vaultkey'), '#!/bin/sh\necho gone >&2; exit 3\n', { mode: 0o755 });

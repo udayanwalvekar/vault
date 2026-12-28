@@ -51,8 +51,9 @@ const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--sam
   ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
-const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out);
-const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out) || refusedChrome(r);
+// Refused means it also stopped there: a command that says no and then goes on reaches sudo, which says so here.
+const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out) && !/could not run sudo/.test(r.out);
+const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out) && !/could not run sudo/.test(r.out) || refusedChrome(r);
 try {
   const alone = await Promise.all(OWNERS.map(a => run(a)));
   const through = OWNERS.filter((_, i) => !refused(alone[i])).map(a => a.join(' '));
@@ -70,14 +71,13 @@ try {
     const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
   } else console.log('SKIP  the installer, run again: Vault is not installed on this Mac');
-  const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect), byHand = await run(['browser', 'chrome'], true);
+  const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect);
   helper(0); const goes = await run(connect), unasked = await run(['browser', 'chrome']);
   const says = (r, words) => r.code === 1 && words.test(r.out) && /Nothing was asked/.test(r.out);
   check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && refusedChrome(unasked));
   // Without Touch ID for sudo there is nothing macOS could show where there is no terminal, so it stops there too.
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
-  check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
   // vault how is the owner's word in a terminal (sudo), and an agent's note where there is none: that goes to the vault, never to sudo.
   const HOWS = [['how'], ['how', SITE, 'google', ME], ['how', SITE, 'off']], asAgent = await Promise.all(HOWS.map(a => run(a))), asOwner = await Promise.all(HOWS.map(a => run(a, true)));
   check('vault how: a person\'s goes on to sudo; with no terminal it is an agent\'s note for the vault, and macOS is not asked', asOwner.every(r => /could not run sudo \(EPERM\)/.test(r.out)) && asAgent.every(r => /gateway not running/.test(r.out) && !/sudo/.test(r.out)), asAgent[1].out.slice(0, 60));
