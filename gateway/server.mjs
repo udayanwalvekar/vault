@@ -731,7 +731,7 @@ let docsQueue = Promise.resolve();   // one document action at a time, so two sa
 // fresh: a name that is being given now (filing a document). Otherwise it names a document that is already there.
 function docNames(head, fresh = false) {
   const name = String(head.name ?? '').trim(), whose = docWhose(head.whose);
-  if (!(fresh ? docName : oldName)(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' + (fresh ? ': plain letters, with no wide or double spaces and nothing that can\'t be seen' : '') };
+  if (!(fresh ? docName : oldName)(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' + (fresh ? ': a plain name, with no wide or double spaces and nothing that can\'t be seen' : '') };
   if (whose !== undefined && whose !== '' && !(fresh ? docFor(whose) : whose.trim() && whose.length <= 40 && !OLD_CONTROL.test(whose) && !['owner', '-', 'me'].includes(whose.toLowerCase()))) return { error: 'give --for a company or person name of up to 40 characters' };
   return { name, whose };
 }
