@@ -41,12 +41,12 @@ const REQUESTS = {
   // A document's number, into the box that has the cursor on a page the owner has open. The tab is found by its address
   // (the page asked for, with or without what follows a ? or #) and must be the only one. It is typed into and nothing
   // else: never opened, moved, sent or closed, and never remembered as one of the add-on's own.
-  async fill({ url, origin, value, until, clear }) {
+  async fill({ url, origin, value, until, clear, look }) {
     const part = (u, whole) => { try { const x = new URL(u); return x.origin === origin ? x.origin + x.pathname + (whole ? x.search : '') : null; } catch { return null; } };
     const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
     if (at.length !== 1) return at.length ? 'many' : 'none';
-    return clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, String(value), until);
+    return clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, look ? '' : String(value), until, !!look);
   },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {

@@ -102,8 +102,9 @@ globalThis.vault ??= (() => {
     // A document's number, into the box that has the cursor: the agent put it there with its own tool, on a page the owner
     // has open. One step, as for a password: the site, what the box is, whether it would cut the number, the typing and
     // the look afterwards (letters and digits only, capitals aside: real boxes add spaces and capitals). One fixed word
-    // comes back. Kept the same as NUMBER in gateway/fill.mjs, which does this in the vault's own browser.
-    fill(origin, value, until) {
+    // comes back. look: only say whether this is a box a number can go into, before the vault takes the number out at all.
+    // Kept the same as NUMBER in gateway/fill.mjs, which does this in the vault's own browser.
+    fill(origin, value, until, look) {
       if (!(Date.now() < until)) return 'late';
       if (here() !== origin) return 'site';
       let el = document.activeElement; for (let s; el instanceof HTMLElement && (s = inside(el)) && s.activeElement;) el = s.activeElement;
@@ -116,8 +117,9 @@ globalThis.vault ??= (() => {
       if (f) {   // sent by address: never. Says nothing about how it is sent: in the body, if the browser sends it
         if (attr(f, 'method') === 'get' || buttonsOf(f).some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
         if (sendsTo(el).some(o => o !== origin)) return 'elsewhere';
-        if (of(f, 'method') === 'get') Element.prototype.setAttribute.call(f, 'method', 'post');
+        if (of(f, 'method') === 'get' && !look) Element.prototype.setAttribute.call(f, 'method', 'post');
       }
+      if (look) return 'ok';
       if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'short';
       const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
       el.select?.(); if (!document.execCommand('insertText', false, value) || bare(el.value) !== bare(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly

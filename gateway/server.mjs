@@ -276,7 +276,7 @@ async function chromeReady() {   // null when the add-on is on the line, else wh
 }
 async function inChrome(args, who) {
   let said; try { said = await chromeFill(chrome, args); } catch { return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : { result: 'no_browser', ...who, why: CHROME_GONE }; }
-  if (said === 'ok') return { result: 'filled' };
+  if (said === 'ok') return args.look ? null : { result: 'filled' };
   if (said === 'cleared') return { result: 'cleared', ...who };
   const [result, why] = Object.hasOwn(CHROME_SAYS, said) ? CHROME_SAYS[said] : ['failed', 'the owner\'s Chrome did not do that step; look at the page there, then try again'];
   return { result, why };
@@ -434,7 +434,8 @@ const COMMANDS = {
       if (t?.busy) throw new Error(BUSY);   // a sign-in began on this tab while this waited its turn
       if (t) t.busy = true;
       try {
-        const no = far ? await chromeReady() : await numberBox(t, Number(ref), origin); if (no) return { ...no, ...who };   // before the number is taken out: a wrong box costs nothing
+        // Before the number is taken out: is there such a box? A wrong one costs nothing, and the number stays where it is.
+        const no = far ? await chromeReady() || await inChrome({ url: href, origin, look: true }, who) : await numberBox(t, Number(ref), origin); if (no) return { ...no, ...who };
         let number = await store.docNumber(d); if (as !== 'saved') number = number.replace(/[^A-Za-z0-9]/g, '');
         if (!number) return { result: 'no_number', ...who, why: `what is saved as the number on "${d.name}" has no letter or digit in it`, reply: `Nothing was typed: the number saved on "${d.name}" has no letter or digit in it. To save it again, run this in your own Terminal: vault docs number ${shq(d.name)}${forWhom(d)}  Then tell me to carry on.` };
         numberUses.push(Date.now());
