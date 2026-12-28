@@ -394,12 +394,15 @@ try {
   addDoc('Insurance card', 'me', INSURED); admin(['docs', 'allow', A.origin, 'me', 'Insurance card']);
   const rescan = addDoc('Insurance card', 'me'), keptDoc = (await call('docs')).documents.find(d => d.name === 'Insurance card') || {};
   const own = cli(['docs', 'number', 'Insurance card', '--stdin'], 'IN0000000000');
-  check('a new scan of a document keeps its saved number and its sites and says so, and an agent still can\'t put a number of its own there', /^Replaced .*It keeps the number saved for it before\. If the number is new too: vault docs number "Insurance card"/.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
+  check('a new scan of a document keeps its saved number and its sites and says so, and an agent still can\'t put a number of its own there', /^Replaced [^]*\nIt keeps the number saved for it before\. If the number is new too: vault docs number "Insurance card"\n$/.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
     && JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number === INSURED && /Only the owner can change it/.test(own), `${rescan.slice(0, 40).trim()}; number saved: ${keptDoc.number_saved}; an agent's own number: ${own.slice(0, 50).trim()}`);
   addDoc('Library card', 'me'); const byAgent = cli(['docs', 'number', 'Library card', '--stdin'], INSURED2), rescan2 = addDoc('Library card', 'me'), lib = (await call('docs')).documents.find(d => d.name === 'Library card') || {};
   const renewed = addDoc('Insurance card', 'me', INSURED2), now = JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number;
   check('a number an agent saved is still marked as the agent\'s after a new scan; a new number typed with the scan replaces the old one', /^Saved the number/.test(byAgent) && /^Replaced /.test(rescan2) && lib.number_saved === true && lib.number_saved_by === 'agent'
     && /^Replaced .* and its number/.test(renewed) && !/keeps the number/.test(renewed) && now === INSURED2, `${lib.number_saved_by}; ${renewed.slice(0, 50).trim()}; the new number ${now === INSURED2 ? 'won' : 'LOST'}`);
+  // Filing a new scan never needed the vault open, and reading the old number to keep it must not change that.
+  await call('lock'); const whileLocked = addDoc('Library card', 'me'); admin(['unlock']);
+  check('a new scan filed while the vault is locked still goes in and keeps the number', /^Replaced [^]*keeps the number saved/.test(whileLocked) && JSON.parse(admin(['docs', 'open', 'Library card', 'me'])).number === INSURED2, whileLocked.slice(0, 60).trim());
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
   const leaks = all.filter(x => [...SECRETS, ECHOED].some(s => x.includes(s))), lines = log0.split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever holds a number, or how long one is', leaks.length === 0 && !all.some(x => /"(length|digits|characters)":\s*\d/.test(x)) && A.saw.size > 8, `leaks ${leaks.length}`);
