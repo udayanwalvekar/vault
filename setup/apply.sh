@@ -333,7 +333,8 @@ answers() {   # wait up to a minute for the gateway to answer, with version $1 (
 # a closed window and a polite stop are not acted on, by this script or by anything it runs. They work again
 # afterwards. Someone who presses Ctrl-C meanwhile is told why nothing stops: by the screen if there is one, and at
 # a plain terminal by a small watcher (bash cannot do both, hold a signal off and hear it, so Vault's own Node.js
-# does the hearing). The watcher only prints; it ends when the part does, or by itself.
+# does the hearing). The watcher only prints (from the start of the line, over the ^C the terminal shows); it ends
+# when the part does, or by itself.
 guard() {
   trap '' INT HUP TERM QUIT
   if [ -n "$SCREEN" ]; then say "@vault hold on"
@@ -341,7 +342,7 @@ guard() {
     : > "$STAGE/guarded"
     "$STAGE/app/node" -e '
       const fs = require("fs"), flag = process.argv[1], script = Number(process.argv[2]); let said = false;
-      const say = () => { if (said) return; said = true; try { fs.writeSync(1, "        finishing this part first, so Vault is not left half changed\n"); } catch (e) {} };
+      const say = () => { if (said) return; said = true; try { fs.writeSync(1, "\r        finishing this part first, so Vault is not left half changed\n"); } catch (e) {} };
       ["SIGINT", "SIGHUP", "SIGTERM"].forEach(s => process.on(s, say));
       setInterval(() => { let on = fs.existsSync(flag); try { process.kill(script, 0); } catch (e) { on = false; } if (!on) process.exit(0); }, 200);
       setTimeout(() => process.exit(0), 300000);

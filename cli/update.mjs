@@ -375,7 +375,8 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
     // once, under the running part, and carries on to the real ending.
     const onSignal = {}; for (const sig of Object.keys(SIGNALS)) onSignal[sig] = () => {
       if (stopped) return;
-      if (story.held && code === null) { if (!story.wait) { story.wait = HELD; if (screen) redraw(); else tell('    ', HELD); } return; }
+      // (On a terminal the plain line starts with a return, so it lands over the ^C the terminal shows.)
+      if (story.held && code === null) { if (!story.wait) { story.wait = HELD; if (screen) redraw(); else tell(out.isTTY ? '\r    ' : '    ', HELD); } return; }
       stopped = sig; if (sig === 'SIGINT' && child && code === null) setTimeout(finish, 1500); else finish();
     };
     for (const sig of Object.keys(SIGNALS)) process.on(sig, onSignal[sig]);
