@@ -106,7 +106,7 @@ function mayAsk(args, asked = false) {
   if (asked || inTerminal()) return true;
   console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
     + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it signs in, or says why not (no_login, which_account, other_way, owner_only).' : '')
-    + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet: printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
+    + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
     + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
   return false;
 }

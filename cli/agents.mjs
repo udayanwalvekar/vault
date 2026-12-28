@@ -20,7 +20,7 @@ export const note = (cmd = '/usr/local/bin/vault') => `# Vault: sign-ins and the
 
 Vault is installed on this Mac. It signs you in to websites with the owner's saved passwords and authenticator codes, and you never see them. Use it by yourself, before you ask the owner for anything.
 
-When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. A tool that only says to run its login command, and a connector (an MCP server) that says it needs authentication or gives you a link to authorize it, are sign-ins too. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper), or its number typed (a PAN, an Aadhaar, passport or licence number): Vault types it, so you don't, and you don't ask the owner for it.
+When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. A tool that only says to run its login command, and a connector (an MCP server) that signed out, whose own \`authenticate\` tool gives you its link, are sign-ins too. Also when a form the owner asked you to fill wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper), or its number typed (a PAN, an Aadhaar, passport or licence number). Vault types it: you never type it, look for it or ask for it in chat.
 
 Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign-in page>\`, then \`vault login tab=N\`, and carry on in that tab with \`vault see\`, \`click\` and \`type\`. For a job that has to stay in another browser: \`vault login in=<its debugging port, or chrome> url=<the sign-in page>\`. For a document: \`vault attach\`; for its number: \`vault fill\`, in Vault's browser or in the owner's own Chrome.
 
@@ -51,7 +51,8 @@ const odd = f => { try { return !statSync(f).isFile(); } catch { return false; }
 // Only browser-like tools, web fetches and the shell are looked at: that is where sign-in walls turn up.
 // Connectors (MCP servers) sign out too, but their answers hold the owner's mail and files. So of those only two things
 // are looked at: a call that failed, and the tools that start a sign-in (`authenticate`, Composio's connections tool).
-const TOOLS = `Bash|WebFetch|mcp__.*(${BROWSERS}).*`;
+// A connector is a browser by its server's name (the part before the second "__"), never by the name of one of its tools.
+const TOOLS = `Bash|WebFetch|mcp__(?:_?[^_])*_?(?:${BROWSERS})(?:_?[^_])*__.*`;
 const WATCH = { PostToolUse: TOOLS + '|mcp__.*(__authenticate|MANAGE_CONNECTIONS)$', PostToolUseFailure: 'Bash|WebFetch|mcp__.*' };
 const ours = h => typeof h?.command === 'string' && /^\S+\/bin\/vault hook post$/.test(h.command);   // the whole command, so nothing of the owner's that mentions it
 // A tool call that ends badly is a different event, and a tool that says "not logged in" usually ends badly.
