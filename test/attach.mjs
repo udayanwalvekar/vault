@@ -103,7 +103,7 @@ try {
 
   // 3. The owner allows the tax card on site A only.
   const allowed = admin(['docs', 'allow', A, 'me', 'PAN card']);
-  const wrongName = admin(['docs', 'allow', A, '-', 'PAN card', 'No such paper']), notSite = admin(['docs', 'allow', 'javascript:alert(1)', '-', 'PAN card']);
+  const wrongName = admin(['docs', 'allow', A, '-', 'GST certificate', 'No such paper']), notSite = admin(['docs', 'allow', 'javascript:alert(1)', '-', 'PAN card']);
   const listed = (await call('docs')).documents;
   check('the owner allows a document on one site; a wrong name or address allows nothing', /Agents can now upload "PAN card" on /.test(allowed) && /no document called "No such paper"/.test(wrongName) && /give the site as https/.test(notSite)
     && JSON.stringify(listed.find(d => d.name === 'PAN card').use_on) === JSON.stringify([A]) && !listed.find(d => d.name === 'GST certificate').use_on, allowed.slice(0, 80));
@@ -185,7 +185,8 @@ try {
 
   // 11. The agent never got a byte of a document: not in any reply, the log, or what the gateway printed.
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
-  const leaks = [...replies, log, gwOut].filter(x => x.includes(MARK) || x.includes('ABCDE1234F'));
+  const B64 = [pdf, png, paper].flatMap(b => [0, 1, 2].map(skip => b.subarray(skip, skip + 60).toString('base64').slice(4, 44)));   // the file's first bytes as an answer would carry them, at any of the three offsets
+  const leaks = [...replies, log, gwOut].filter(x => x.includes(MARK) || x.includes('ABCDE1234F') || B64.some(s => x.includes(s)));
   const logged = log.split('\n').filter(l => l.includes('"cmd":"attach"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever carries a byte of a document or its old file name', leaks.length === 0 && logged.some(l => l.result === 'attached' && l.doc === 'PAN card' && l.origin === A), `leaks ${leaks.length}, attach lines ${logged.length}`);
   // 12. A document whose second file cannot be written (a full disk): the first one is not left lying there.

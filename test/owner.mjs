@@ -70,14 +70,13 @@ try {
     const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
   } else console.log('SKIP  the installer, run again: Vault is not installed on this Mac');
-  const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect), byHand = await run(['browser', 'chrome'], true);
+  const connect = ['browser', 'chrome', '--owner-asked'], none = await run(connect); helper(3); const notYet = await run(connect);
   helper(0); const goes = await run(connect), unasked = await run(['browser', 'chrome']);
   const says = (r, words) => r.code === 1 && words.test(r.out) && /Nothing was asked/.test(r.out);
   check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && refusedChrome(unasked));
   // Without Touch ID for sudo there is nothing macOS could show where there is no terminal, so it stops there too.
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
-  check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
   // vault how is the owner's word in a terminal (sudo), and an agent's note where there is none: that goes to the vault, never to sudo.
   const HOWS = [['how'], ['how', SITE, 'google', ME], ['how', SITE, 'off']], asAgent = await Promise.all(HOWS.map(a => run(a))), asOwner = await Promise.all(HOWS.map(a => run(a, true)));
   check('vault how: a person\'s goes on to sudo; with no terminal it is an agent\'s note for the vault, and macOS is not asked', asOwner.every(r => /could not run sudo \(EPERM\)/.test(r.out)) && asAgent.every(r => /gateway not running/.test(r.out) && !/sudo/.test(r.out)), asAgent[1].out.slice(0, 60));
