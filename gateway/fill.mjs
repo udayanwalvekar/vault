@@ -100,16 +100,16 @@ export function otherAccounts(store, origin, account) {
 export function ownersWay(way, origin, offers) {
   if (!way || way.how === 'password') return null;
   const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return 'an earlier day'; } };
-  const noted = way.by === 'agent', set = noted ? `noted by an agent on ${day(way.set)}, not confirmed by the owner` : 'by the owner';
+  const noted = way.by === 'agent', set = noted ? `noted by an agent on ${day(way.set)}, not confirmed by the owner` : 'by the owner', said = noted ? set : 'set by the owner';
   const host = hostOf(origin), { how, account } = way, base = { origin, how, account, set }, ref = typeof offers?.[how] === 'number' ? offers[how] : undefined;
   const check = noted ? '. If that does not fit this page or this job, go by offers, or ask the owner' : '';
   if (how === 'owner') return { result: 'owner_only', ...base, why: `the owner signs in to ${host} themselves (set by the owner): it wants something only they have, such as a passkey or a code on their own devices. Tell them the site and what the job needs`,
     reply: `Signing in to ${host} is yours: you told Vault to leave it to you. Tell me when you are signed in there, and in which browser.` };
   if (how === 'none') return { result: 'no_login', ...base, why: `the owner has no account on ${host} and does not want one made (set by the owner). Do the job without signing in if you can, or tell the owner what it needs` };
   if (how === 'phone') return { result: 'other_way', ...base, why: `the owner signs in to ${host} with a code sent to their phone (set by the owner). Start the sign-in on the page, then ask the owner for the code, naming the site` };
-  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (${set}). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : 'Find the email box (vault see)'}: type that address, press continue, then get the code or the link from that inbox (the guide says how)${check}` };
+  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (${said}). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : 'Find the email box (vault see)'}: type that address, press continue, then get the code or the link from that inbox (the guide says how)${check}` };
   const P = CALLED[how];
-  return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} through ${P}${account ? ' as ' + account : ''} (${set}). ${ref ? `Press that button (ref ${ref})` : offers ? `This page shows no ${P} button the vault can name: look with vault see, or open the site's sign-in page. If the site is already signed in, there is nothing to do` : `Press the ${P} button there`}. If ${P} asks for a sign-in, run vault login there${account ? ' with account=' + account : ''}. If it shows another account, switch to that one: do not carry on as the wrong one${check}` };
+  return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} through ${P}${account ? ' as ' + account : ''} (${said}). ${ref ? `Press that button (ref ${ref})` : offers ? `This page shows no ${P} button the vault can name: look with vault see, or open the site's sign-in page. If the site is already signed in, there is nothing to do` : `Press the ${P} button there`}. If ${P} asks for a sign-in, run vault login there${account ? ' with account=' + account : ''}. If it shows another account, switch to that one: do not carry on as the wrong one${check}` };
 }
 
 // Nothing can be typed here. Says why as exactly as the vault can: a login is saved but not under that account; the boxes
