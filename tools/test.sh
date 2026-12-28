@@ -14,6 +14,7 @@ AT_ONCE=${AT_ONCE:-$(( $(sysctl -n hw.ncpu) / 2 ))}   # more than this and a bus
 run() { while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do sleep 0.3; done; local n=$1; shift; names+=("$n"); ( "$@" ) > "$T/$n.log" 2>&1 & pids+=($!); }
 for p in 1 2 3 4 5; do run "gateway-$p" env PART=$p TEST_DIR="$T/g$p" "$NODE" test/run.mjs "$@"; done
 run hostile env TEST_DIR="$T/h" "$NODE" test/hostile.mjs
+run attach env TEST_DIR="$T/d" "$NODE" test/attach.mjs
 for p in 1 2 3 4 5 6; do run "chrome-$p" env PART=$p TEST_DIR="$T/a$p" "$NODE" test/chrome.mjs; done
 run outside env TEST_DIR="$T/o" "$NODE" test/outside.mjs
 run vaultkey env TEST_DIR="$T/k" "$NODE" test/vaultkey.mjs
@@ -22,6 +23,7 @@ run totp "$NODE" test/totp.mjs
 run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
 run owner "$NODE" test/owner.mjs
+run agents "$NODE" test/agents.mjs
 GC="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; [ -x "$GC" ] || GC=''   # in a profile of its own, out of sight
 run update env CHROME="$GC" TEST_DIR="$T/u" "$NODE" test/update.mjs
 fail=0

@@ -18,7 +18,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
@@ -62,6 +62,9 @@ c.on('end', () => {
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
   else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"${a2 && a2 !== 'me' && a2 !== '-' ? ' --for "' + clean(a2) + '"' : ''}`);
+  else if (cmd === 'docs' && action === 'allow') console.log(r.documents
+    ? `Agents can now put ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} into upload boxes on ${clean(r.allowed)}. They never get the file itself. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
+    : r.stopped ? `No document goes to ${clean(r.origin)} any more (${n(r.stopped, 'document')} stopped).` : `No document was allowed on ${clean(r.origin)}.`);
   else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
   process.exit(0);
@@ -71,6 +74,7 @@ c.on('connect', async () => {
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
+    : cmd === 'docs' && action === 'allow' ? (a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) })
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }

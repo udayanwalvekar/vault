@@ -132,7 +132,8 @@ export class Store {
     const id = randomBytes(8).toString('hex');
     for (const [i, f] of files.entries()) await exec(['put', this.dir, DOCNAME(id), 'file ' + i], f.data);
     if (number) await exec(['put', this.dir, DOCNAME(id), 'number'], number);
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString() };
+    // Sites the owner allowed this document on (vault docs allow) stay with it when the owner replaces its files.
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(old?.sites?.length ? { sites: old.sites } : {}) };
     this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
@@ -143,6 +144,16 @@ export class Store {
     const number = d.number ? (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8') : '';
     return { files, number };
   }
+  // Only the files, for the gateway to hand to its own browser (vault attach). page: 1-based, or all of them.
+  async docFiles(d, page) {
+    if (this.locked) throw new Error('vault is locked');
+    const out = [];
+    for (const [i, f] of d.files.entries()) if (!page || page === i + 1) out.push({ type: f.type, page: i + 1, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
+    return out;
+  }
+  // The sites a document may be put into an upload box on. Owner only.
+  allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }
+  stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; n++; } if (n) this.saveDocs(list); return n; }
   async removeDoc(d) { this.saveDocs(this.docs().filter(x => x.id !== d.id)); await this.dropDocRecords(d); }
   async dropDocRecords(d) {
     for (const i of d.files.keys()) { try { await exec(['del', this.dir, DOCNAME(d.id), 'file ' + i]); } catch {} }

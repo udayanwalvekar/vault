@@ -3,18 +3,19 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'download', 'downloads', 'share', 'browser'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'docs', 'attach', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
 const HELP = `Vault ${VERSION}: your agents sign in to websites and download files there with your saved
-passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed.
+passwords and authenticator codes, without ever seeing them. Your important documents live in Vault too, sealed,
+and go into a site's upload box only where you allowed it.
 
 For agents (the skill explains each step):
   vault open url=https://site.example/login     open a page in the vault's own browser -> {"tab":N}
@@ -28,6 +29,7 @@ For agents (the skill explains each step):
   vault download tab=N ref=R | url=https://...  download a file in the vault's browser (signed in as the owner)
   vault downloads [clear=ID]                    downloads and where each finished file is; clear= deletes one
   vault docs                                    the owner's documents, by name only (never a file or a number)
+  vault attach tab=N ref=R doc="Passport" [page=1]   put a document into an upload box, on a site the owner allowed
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
 
 For you, in your own Terminal (each asks for your Mac password or Touch ID):
@@ -48,8 +50,11 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
                                save its number too, or replace one already there (a new one needs no Touch ID)
   vault docs open "PAN card" [--for <company>]   open it in Preview; the copies delete themselves in 30 minutes
+  vault docs allow https://site.example "PAN card" ["Passport" ...]   let agents put those into upload boxes there
+  vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
   vault unlock                 open the vault after someone ran "vault lock"
+  vault nudges [on|off]        whether Vault reminds your agents to use it at a login page (no password needed)
   vault update                 update now (it also updates itself once a day)
   vault updates on|off         turn self-updates on or off
   vault repair                 put the installed version back in place (if the vault stops answering)
@@ -58,19 +63,12 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
 const [cmd, ...rest] = process.argv.slice(2);
 const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-// Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote),
-// and the first command after an update says so once.
-function keepUp() {
+// Your agents' copy of the skill follows the installed version (only a copy Vault put there, never one you wrote), and
+// so do the note and the check that remind them to use Vault (cli/agents.mjs). The first command after an update says
+// so once.
+async function keepUp() {
   if (asRoot || !APP) return;
-  try {
-    const want = readFileSync(join(APP, 'skill/SKILL.md'), 'utf8');
-    for (const base of ['.claude/skills', '.codex/skills']) {
-      const dir = join(homedir(), base, 'vault');
-      if (!existsSync(join(dir, '.from-vault'))) continue;
-      let have = ''; try { have = readFileSync(join(dir, 'SKILL.md'), 'utf8'); } catch {}
-      if (have !== want) writeFileSync(join(dir, 'SKILL.md'), want);
-    }
-  } catch {}
+  try { (await import('./agents.mjs')).sync({ app: APP }); } catch {}
   try {
     const f = join(homedir(), '.config/vault/seen-version');
     const seen = existsSync(f) ? readFileSync(f, 'utf8').trim() : '';
@@ -100,7 +98,15 @@ function asOwner(args, { asked = false, quiet = false } = {}) {
 
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
-keepUp();
+// Claude Code's check (set up by cli/agents.mjs): it answers on stdout and never fails.
+if (cmd === 'hook') { if (!asRoot && rest[0] === 'post') await (await import('./hook.mjs')).run(); process.exit(0); }
+// vault nudges on | off: whether Vault reminds your agents to use it. Your own files, so no password.
+if (cmd === 'nudges') {
+  if (asRoot) { console.error('vault: run vault nudges as yourself, not with sudo'); process.exit(1); }
+  if (rest.length > 1 || ![undefined, 'on', 'off'].includes(rest[0])) { console.error('usage: vault nudges [on|off]'); process.exit(1); }
+  console.log((await import('./agents.mjs')).nudges(rest[0], { app: APP })); process.exit(0);
+}
+await keepUp();
 
 if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 // vault share <site> <port|off> is the owner's; vault share and vault share tab=N are for agents.
@@ -165,12 +171,17 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
+  const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
+    try { agents.sync({ app: APP, nudges: false }); } catch {}   // its note and check leave Claude Code and Codex
     for (const base of ['.claude/skills', '.codex/skills']) {
       const dir = join(homedir(), base, 'vault'); if (existsSync(join(dir, '.from-vault'))) rmSync(dir, { recursive: true, force: true });
     }
-    rmSync(join(homedir(), '.config/vault/seen-version'), { force: true });
+    // What Vault kept for itself there. The owner's own notes.md stays, and so the folder, unless it is empty.
+    const conf = join(homedir(), '.config/vault');
+    for (const f of ['seen-version', 'nudges-off', 'chats']) rmSync(join(conf, f), { recursive: true, force: true });
+    try { rmdirSync(conf); } catch {}
   }
   process.exit(code);
 }
@@ -214,9 +225,10 @@ async function docsCommand([action, ...args]) {
   const usage = 'usage: vault docs                         your documents, by name\n'
     + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
     + '       vault docs open "PAN card" [--for <company>]\n'
+    + '       vault docs allow https://site.example "PAN card" ["Passport" ...] [--for <company>]   (or: off)\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
-  if (!['add', 'open', 'remove'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
+  if (!['add', 'open', 'remove', 'allow'].includes(action)) return bad(action ? `no "docs ${action}"` : '');
   const pos = []; const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -226,12 +238,21 @@ async function docsCommand([action, ...args]) {
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
-  const [name, ...files] = pos;
-  if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
   let whose = flags.for === undefined ? (action === 'add' ? 'me' : '-') : flags.for.trim();
   if (flags.for !== undefined && ['-', 'owner'].includes(whose.toLowerCase())) return bad('--for takes a company or person name, or me for yours');
   if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
   if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
+  if (action === 'allow') {
+    // The site first, then the documents agents may put into upload boxes there, or off. Yours: it asks for Touch ID.
+    const [site, ...names] = pos;
+    let ok = false; try { const u = new URL(site); ok = u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch {}
+    if (!ok) return bad('give the site as https://host, then the documents');
+    if (flags.until !== undefined) return bad('allow takes no --until');
+    if (!names.length) return bad('name the documents agents may use there, like "PAN card", or off to stop');
+    return asOwner(['docs', 'allow', site, whose, ...names]);
+  }
+  const [name, ...files] = pos;
+  if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
   if (action !== 'add') return files.length ? bad('open and remove take only the name') : asOwner(['docs', action, name, whose]);
   if (!files.length) return bad('give at least one file: a PDF or a picture');
   const until = flags.until ?? '-';
@@ -271,6 +292,6 @@ function docsText(out) {
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (!r.documents.length) return 'No documents yet. Add one with: vault docs add "PAN card" scan.pdf\n';
   const lines = r.documents.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name))
-    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}`);
+    .map(d => `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? ', number saved' : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? '\n    agents may upload it on: ' + d.use_on.map(clean).join(', ') : ''}`);
   return lines.join('\n') + `\n\nOpen one with: vault docs open "<name>" (asks for your Touch ID or password).\n`;
 }

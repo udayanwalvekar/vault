@@ -174,7 +174,10 @@ case "$cmd" in
         ;;
       open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; you_here open; admin docs open "$2" "$3" | yours write ;;
       remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; you_here remove; admin docs remove "$2" "$3" ;;
-      *) fail "usage: vault docs add | open | remove" ;;
+      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may put into upload boxes on that site
+        [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
+        you_here allow; shift; admin docs allow "$@" ;;
+      *) fail "usage: vault docs add | open | remove | allow" ;;
     esac
     ;;
   import)

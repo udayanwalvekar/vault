@@ -7,7 +7,8 @@ Give your AI agents the ability to use passwords, 2FA & important docs without l
 - Works with Claude Code and Codex.
 - Types your authenticator app (2FA) codes too.
 - Imports your Chrome passwords in one go.
-- Keeps your passport, licence and more. Agents can check when they expire.
+- Keeps your passport, licence and more. Agents upload them where you allow, unseen.
+- Reminds your agents to use it, so they stop asking you to log in.
 - Downloads files for your agents from sites they're signed in to.
 - Seals your passwords, codes and documents with post-quantum encryption (ML-KEM plus P-256).
 - Keeps it all on your Mac. No cloud.
@@ -28,12 +29,13 @@ What your Mac will ask you:
 
 ## What it does
 
-Vault does four things:
+Vault does five things:
 
 1. **Your agents sign in by themselves.** When Claude Code or Codex hits a login page, it asks Vault. Vault types the password and the agent carries on with the job. If the site then wants a code from an authenticator app, Vault types that too, once you've saved the site's key with `vault 2fa`. On a site you use "Continue with Google" for, the agent presses that button and picks your account; Vault signs in to Google first, in its own browser. The keys can also live on a second Mac of yours instead, which hands this one only the codes, over Tailscale (`vault codes`). No more stopping to ask you for a password, and no more pasting one into a chat.
 2. **They never see the password.** Vault runs in its own hidden account on your Mac, with its own browser. It types a password only on the exact site it was saved for, and the agent's tab is paused while it types. The agent can read the page, click and type, but it can't run code in the page or look inside the password box. (If you let Vault sign in inside another browser too, that wall isn't there: see `vault browser` below.)
 3. **Your Chrome passwords come in with one question.** Vault sorts them first. Well-known banks, email, cloud, admin panels, social, shopping and government sites stay out, and you can add any of those by hand. The lists can't know every site, so `vault import --list` shows where each one goes before you say yes.
-4. **Your important documents live there too.** Scans of your ID card, passport, driving licence or tax card, and company papers, sealed like your passwords. `vault docs open "Passport"` opens one in Preview, and the copies delete themselves after 30 minutes. Agents see only which documents you have and when they expire, never a file or a number.
+4. **Your important documents live there too, and agents can hand them in for you.** Scans of your ID card, passport, driving licence or tax card, and company papers, sealed like your passwords. `vault docs open "Passport"` opens one in Preview, and the copies delete themselves after 30 minutes. When a form wants one uploaded, your agent puts it into the upload box on a site you allowed for that document (`vault docs allow`), without ever getting the file. Agents see only which documents you have, when they expire and where you allowed each one.
+5. **Your agents use it without being told.** A skill alone waits to be thought of, and an agent that meets a login page in the middle of a job mostly asks you to sign in instead. So Vault puts a short note in front of every Claude Code and Codex chat, and one small check into Claude Code, which speaks up when a page or a tool wants a sign-in. `vault nudges off` takes them out.
 
 It updates itself once a day, and only to a release I signed with my fingerprint. Your passwords are sealed with keys that never leave your Mac's chip (post-quantum ML-KEM plus P-256), so a copy of the vault opens on no other Mac.
 
@@ -54,6 +56,8 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault docs open "PAN card"` | Opens it in Preview, with its number if you saved one. The copies delete themselves after 30 minutes. |
 | `vault docs` | Your documents by name, whose, and when they expire. Anyone can see this list, agents too. |
 | `vault docs remove "PAN card"` | Deletes one document. |
+| `vault docs allow https://site.com "PAN card"` | Lets your agents put that document into upload boxes on that one site, when a form there asks for it. Name more than one document if the form wants several. They never get the file, but the site does, and what it shows back an agent on it can read. Put `off` instead of the names to stop it for that site. |
+| `vault nudges off` | Stops Vault reminding your agents to use it: its note and its check leave Claude Code and Codex, the skill stays. `vault nudges on` puts them back. No password needed: these are your own files. |
 | `vault remove https://site.com you@mail.com` | Deletes one login. |
 | `vault lock` | Stops every sign-in at once. Anyone can lock it, an agent too. Only you can unlock it. |
 | `vault unlock` | Opens it again. |
@@ -61,7 +65,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault updates off` | Stops the self-updates. `vault updates on` starts them again. |
 | `vault uninstall` | Removes Vault and every password in it. |
 
-The commands above are yours. Each asks for your Mac password or Touch ID, and (except connecting Chrome when you asked your agent to) needs a terminal, which an agent's usual shell doesn't have, so an agent doesn't make your Mac ask by accident. A few ask for nothing, and agents can run them too: `vault docs`, adding a new document, `vault downloads`, `vault lock` and `vault import --list`. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
+The commands above are yours. Each asks for your Mac password or Touch ID (`vault nudges` doesn't), and (except connecting Chrome when you asked your agent to) needs a terminal, which an agent's usual shell doesn't have, so an agent doesn't make your Mac ask by accident. A few ask for nothing, and agents can run them too: `vault docs`, adding a new document, `vault downloads`, `vault lock` and `vault import --list`. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
 
 ## Why I built it
 
