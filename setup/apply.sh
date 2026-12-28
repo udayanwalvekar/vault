@@ -51,9 +51,9 @@ step() {   # step <id> <words>: a part of the work starts (and the one before it
 note() {   # something worth saying about the part that is running
   if [ -n "$SCREEN" ]; then say "@vault note $*"; else say "        $*"; fi
 }
-bad() {   # the part that was running failed: the words say how
+bad() {   # the part that was running failed: the words say how (in plain lines, with the other errors: no indent)
   STEP_OPEN=''
-  if [ -n "$SCREEN" ]; then say "@vault bad $*"; else warn "        $*"; fi
+  if [ -n "$SCREEN" ]; then say "@vault bad $*"; else warn "$*"; fi
 }
 finish() {   # finish <how it ended> [key=value ...]: for the screen only, which then says it in plain words
   [ -z "$SCREEN" ] || say "@vault end $*"
@@ -311,7 +311,8 @@ answers() {   # wait up to a minute for the gateway to answer, with version $1 (
 }
 rollback() {
   STEPS=0   # what follows is no longer one of the six parts
-  bad "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none}). Its last errors:"
+  bad "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none})"
+  warn "Its last errors:"
   # The gateway's own last lines, without anything a terminal would act on (a web page's words can end up in them).
   tail -5 "$DATA/gateway.err" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 2>/dev/null || true
   if [ -d "$STAGE/old" ]; then

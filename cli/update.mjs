@@ -305,15 +305,17 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
 
   let screen = live ? new Live(out) : null, tick = 0, timer = null, lastNote = '', lastBytes = 0;
   const secs = s => { const t = (s.t1 - s.t0) / 1000; return t >= 1 ? ` (${took(t)})` : ''; };
+  // A plain line: whole into a pipe or a file, broken at spaces on a terminal (NO_COLOR), so it never runs past the window.
+  const tell = (indent, text) => { for (const l of out.isTTY ? wrap(text, Math.max(20, cols() - 1 - indent.length)) : [text]) put(indent + l); };
   const story = new Story({
     on: e => {   // with no screen: one plain line as each thing happens
       if (screen) return;
-      if (e.type === 'step') { put(e.step.words); lastNote = ''; lastBytes = Date.now(); }
-      else if (e.type === 'ok') put(`    ${e.step.found || 'done'}${secs(e.step)}`);
-      else if (e.type === 'bad') put(`    failed${e.step.found ? ': ' + e.step.found : ''}${secs(e.step)}`);
-      else if (e.type === 'note') { if (e.words !== lastNote) put('    ' + e.words); lastNote = e.words; }
+      if (e.type === 'step') { tell('', e.step.words); lastNote = ''; lastBytes = Date.now(); }
+      else if (e.type === 'ok') tell('    ', `${e.step.found || 'done'}${secs(e.step)}`);
+      else if (e.type === 'bad') tell('    ', `failed${secs(e.step)}${e.step.found ? ': ' + e.step.found : ''}`);
+      else if (e.type === 'note') { if (e.words !== lastNote) tell('    ', e.words); lastNote = e.words; }
       else if (e.type === 'bytes') { if (Date.now() - lastBytes >= 5000) { lastBytes = Date.now(); put(`    ${size(e.step.bytes.got)}${e.step.bytes.total > 0 ? ' of ' + size(e.step.bytes.total) : ''} so far`); } }
-      else if (e.type === 'err') put('    ' + e.words);
+      else if (e.type === 'err') tell('    ', e.words);
     },
   });
   const redraw = () => {
@@ -343,7 +345,7 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
           // The one-line endings (the newest already, another one running) need no list above them.
           const list = ['newest', 'busy'].includes(story.how) && !stopped && story.steps.length <= 1 ? [] : frame(story, { cols: cols(), whole: true });
           screen.wipe(); say([...list, ...(list.length ? [[]] : []), ...closing(end, { cols: cols(), notes, to })]);
-        } else say(closing(end, { cols: live ? cols() : 1000, notes, to }));
+        } else say(closing(end, { cols: out.isTTY ? cols() : 1000, notes, to }));
         // Said here, so the next command need not say "Vault updated to ..." again.
         if (to) { try { mkdirSync(join(home, '.config/vault'), { recursive: true }); writeFileSync(join(home, '.config/vault/seen-version'), to + '\n'); } catch {} }
       } catch {}
