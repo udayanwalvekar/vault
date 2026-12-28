@@ -165,7 +165,7 @@ export class Story {
   get total() { return this.more === null ? null : this.steps.length + this.more; }
 }
 
-export const took = s => { s = Math.max(0, Math.floor(s)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
+const took = s => { s = Math.max(0, Math.floor(s)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
 const size = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 const logins = n => /^\d+$/.test(n || '') ? `${n} saved login${n === '1' ? '' : 's'}` : '';
 const ver = v => VERSION.test(v || '') ? v : '';
@@ -195,7 +195,6 @@ export function ending(story, { cmd, version, stopped = '' }) {
   switch (story.how) {
     case 'updated': if (!failed) return good(`Updated Vault ${[ver(f.from) || here, ver(f.to)].filter(Boolean).join(' → ')}`, logins(f.logins), secs); break;
     case 'repaired': if (!failed) return good(`Vault ${ver(f.version) || here} is back in place`, logins(f.logins), secs); break;
-    case 'installed': if (!failed) return good(`Vault ${ver(f.version) || here} is installed`, logins(f.logins), secs); break;
     case 'browser': if (!failed) return good(`Vault ${ver(f.version) || here} is the newest; its browser now has your newer Google Chrome`, logins(f.logins), secs); break;
     case 'newest': if (!failed) return good(`Vault ${ver(f.version) || here} is the newest`, 'nothing to do'); break;
     case 'busy': return bad('Another update or repair is running', 'Nothing was changed by this one. Try again in a few minutes.');
@@ -203,7 +202,10 @@ export function ending(story, { cmd, version, stopped = '' }) {
     case 'unsigned': return bad("The release is not signed by Vault's maker, so it was not installed", 'Nothing changed. Vault only installs a release signed with both of its maker\'s keys.');
     case 'mismatch': return bad('The download does not match its signed manifest, so it was not installed', `Nothing changed. Run ${ran} again in a while.`);
     case 'chrome': return bad('Google Chrome on this Mac is too old for this Vault', `Nothing changed. Update Chrome (Chrome menu > About Google Chrome), then run ${ran} again.`);
-    case 'kept': return bad(`The update${ver(f.to) ? ' to ' + ver(f.to) : ''} failed, so Vault put ${here ? 'version ' + here : 'the old version'} back`, `It is running again${logins(f.logins) ? ', with your ' + logins(f.logins) : ''}. The lines above say what went wrong.`);
+    case 'kept': return bad(`The update${ver(f.to) ? ' to ' + ver(f.to) : ''} failed, so Vault put ${here ? 'version ' + here : 'the old version'} back`,
+      // The count is what the old version answers with now. Fewer than before the update: said, never passed over.
+      logins(f.before) && logins(f.logins) && Number(f.logins) < Number(f.before) ? `It is running again, but it answers with ${logins(f.logins)}: there were ${f.before} before the update. Run vault list to see what is there. The lines above say what went wrong.`
+        : `It is running again${logins(f.logins) ? ', with your ' + logins(f.logins) : ''}. The lines above say what went wrong.`);
     case 'broken': return bad(`The update${ver(f.to) ? ' to ' + ver(f.to) : ''} failed, and the old version did not start again`, 'Run: vault repair');
   }
   if (!failed) return good(story.steps.length ? 'Done' : `${ran} finished`, story.steps.length ? secs : '');
@@ -313,7 +315,8 @@ const SIGNALS = { SIGINT: [130, 'Ctrl-C'], SIGTERM: [143, 'it was told to stop']
 // Runs the root side and shows it. Resolves to the exit code for `vault`.
 //   app: the installed program's folder. cmd: update | repair. version: the one installed now.
 //   sudo: what runs the root side (tests put a stand-in here).
-export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.stdout, errOut = process.stderr, home = homedir() }) {
+export function run({ app, cmd, version, sudo = '/usr/bin/sudo' }) {
+  const out = process.stdout, errOut = process.stderr;
   const live = watching() && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
   const cols = () => out.columns || 80;   // a terminal with no size set counts as 80
   const put = text => { try { out.write(text + '\n'); } catch {} };
@@ -351,7 +354,7 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
       if (ended) return; ended = true;
       clearInterval(timer);
       for (const sig of Object.keys(SIGNALS)) process.off(sig, onSignal[sig]);
-      process.off('exit', giveBack); if (out.off) out.off('resize', redraw);
+      process.off('exit', giveBack); out.off('resize', redraw);
       const status = stopped ? SIGNALS[stopped][0] : code ?? 1;
       try {
         story.close(status);
@@ -364,7 +367,7 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
           screen.wipe(); say([...list, ...(list.length ? [[]] : []), ...closing(end, { cols: cols(), notes, to })]);
         } else say(closing(end, { cols: out.isTTY ? cols() : 1000, notes, to }));
         // Said here, so the next command need not say "Vault updated to ..." again.
-        if (to) { try { mkdirSync(join(home, '.config/vault'), { recursive: true }); writeFileSync(join(home, '.config/vault/seen-version'), to + '\n'); } catch {} }
+        if (to) { try { mkdirSync(join(homedir(), '.config/vault'), { recursive: true }); writeFileSync(join(homedir(), '.config/vault/seen-version'), to + '\n'); } catch {} }
       } catch {}
       giveBack();
       resolve(status);
@@ -383,10 +386,11 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
     process.on('exit', giveBack);
 
     const gone = e => { if (ended) return; ended = true; clearInterval(timer); giveBack(); errOut.write(`vault: could not run sudo (${e.code || e.message}). Nothing changed.\n`); resolve(1); };
+    // Some failures to start come as an error at once (not allowed to run it), the rest as an event.
     try { child = spawn(sudo, [join(app, 'bin/vault-root'), cmd, '--screen'], { stdio: ['inherit', 'pipe', 'pipe'] }); } catch (e) { return gone(e); }
     child.on('error', gone);
 
-    const first = () => { if (screen && !timer) { timer = setInterval(() => { tick++; redraw(); }, 100); if (out.on) out.on('resize', redraw); } };
+    const first = () => { if (screen && !timer) { timer = setInterval(() => { tick++; redraw(); }, 100); out.on('resize', redraw); } };
     const o = lines(l => { try { story.out(l); first(); redraw(); } catch {} });
     const e = lines(l => { try { story.err(l); first(); redraw(); } catch {} });
     child.stdout.on('data', d => o.push(d)); child.stdout.on('end', () => o.end()); child.stdout.on('error', () => {});

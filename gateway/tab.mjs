@@ -1,9 +1,12 @@
-// What a dropdown offers, for vault see, and picking one of them. Words only, each cut at 60 characters, 80 at most.
+// What a dropdown offers, for vault see, and picking one of them. Words only, each shown cut at 60 characters, 80 at most.
 const WORDS = `const words = o => o.text.replace(/\\s+/g, ' ').trim().slice(0, 60), open = [...this.options].filter(o => !o.disabled && words(o));`;
 const OPTIONS = `function () { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document) return null; ${WORDS}
   return { now: this.selectedIndex >= 0 ? words(this.options[this.selectedIndex]) : '', list: open.slice(0, 80).map(words), more: Math.max(0, open.length - 80) }; }`;
 const CHOOSE = `function (want) { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document || this.disabled) return null; ${WORDS}
-  const same = (a, b) => a.toLowerCase() === b.replace(/\\s+/g, ' ').trim().slice(0, 60).toLowerCase(), o = open.find(x => same(words(x), want)) || open.find(x => same(x.value, want));
+  // The whole label first. vault see shows a label cut at 60 characters: that is taken too, unless two choices begin the same.
+  const whole = o => o.text.replace(/\\s+/g, ' ').trim(), w = want.replace(/\\s+/g, ' ').trim().toLowerCase(), cut = open.filter(x => words(x).toLowerCase() === w);
+  if (!open.some(x => whole(x).toLowerCase() === w) && cut.length > 1) return { many: cut.slice(0, 10).map(x => whole(x).slice(0, 200)) };
+  const o = open.find(x => whole(x).toLowerCase() === w) || cut[0] || open.find(x => x.value.toLowerCase() === w);
   if (!o) return { no: open.slice(0, 80).map(words) };
   this.focus(); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(this, o.index);
   for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return { chosen: words(o) }; }`;
@@ -67,8 +70,7 @@ export class Tab {
   // Where the tab is, as the agent is told. A sign-in that returns to an address on this Mac where nothing listens ends
   // on Chrome's own error page: then the address the tab was sent to is told instead, because a tool that takes a pasted
   // address (Claude Code's complete_authentication) needs it whole. Only an address on this Mac, and never in a tab where
-  // the vault stopped a request itself: that request's address is the one that carried the password (the first version
-  // named every address that failed to load, and the GET-form check found the password in `see`).
+  // the vault stopped a request itself: that request's address is the one that carried the password.
   // Nothing that decides where a password goes reads this: that is url().
   async where() {
     const { frameTree: { frame } } = await this.send('Page.getFrameTree');
@@ -171,8 +173,9 @@ export class Tab {
     const r = await this.inPage(backendNodeId, CHOOSE, String(option));
     if (r === null) throw new Error('that is not a dropdown of the page: vault see marks them. Other kinds of menu open with vault click');
     if (r.no) throw new Error(`no choice "${String(option).slice(0, 60)}" in that dropdown. It has: ${r.no.join(' | ')}`);
+    if (r.many) throw new Error(`more than one choice begins with those words. Give one of them whole: ${r.many.join(' | ')}`);
     await new Promise(y => setTimeout(y, 400));
-    return { chosen: r.chosen, url: await this.url() };
+    return { chosen: r.chosen, ...await this.where() };
   }
 
   async press(key) {

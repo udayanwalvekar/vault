@@ -9,7 +9,9 @@
 //      a failed update put back, repair, the hourly self-update, and 0.9.0's own updater running the new release;
 //   D. the real `vault update` in a terminal (test/pty.c), every way it can end, at 80 columns and in a narrow window.
 // Every run of the real command is walled off from the real sudo, in a home of its own. Exits non-zero if a check fails.
-// PART=1 runs A, B and C; PART=2 runs D (tools/test.sh runs the two side by side). ONLY=A|B|C|D runs one kind.
+//   E. the two real setup scripts with a gateway that takes the call and never answers: every look at the gateway has a
+//      time limit of the script's own, so an update that cannot be interrupted always ends.
+// PART=1 runs A, B and C; PART=2 runs D; PART=3 runs E (tools/test.sh runs the three side by side). ONLY=A|B|C|D|E runs one kind.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +20,7 @@ import { clean, closing, ending, fit, frame, HELD, lines, parse, Story, whatsNew
 import { makeWorld, moved, NOTES, NO_SUDO, ROOT } from './screen-world.mjs';
 
 const DIR = process.env.TEST_DIR; if (!DIR || !DIR.startsWith('/')) { console.error('set TEST_DIR to the whole path of an empty scratch folder'); process.exit(2); }
-const kinds = process.env.ONLY ? [process.env.ONLY] : process.env.PART === '1' ? ['A', 'B', 'C'] : process.env.PART === '2' ? ['D'] : ['A', 'B', 'C', 'D'];
+const kinds = process.env.ONLY ? [process.env.ONLY] : process.env.PART === '1' ? ['A', 'B', 'C'] : process.env.PART === '2' ? ['D'] : process.env.PART === '3' ? ['E'] : ['A', 'B', 'C', 'D', 'E'];
 let bad = 0;
 const check = (name, ok, more = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && more ? '\n      ' + String(more).split('\n').join('\n      ') : ''}`); if (!ok) bad++; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -120,6 +122,7 @@ function reader() {
     [ends('mismatch', 1), /^bad: The download does not match its signed manifest, so it was not installed \| Nothing changed\./],
     [ends('chrome', 1), /^bad: Google Chrome on this Mac is too old for this Vault \| Nothing changed\. Update Chrome/],
     [ends('kept', 1, { to: '0.9.1', logins: '214' }), /^bad: The update to 0\.9\.1 failed, so Vault put version 0\.9\.0 back \| It is running again, with your 214 saved logins\./],
+    [ends('kept', 1, { to: '0.9.1', logins: '200', before: '214' }), /^bad: The update to 0\.9\.1 failed, so Vault put version 0\.9\.0 back \| It is running again, but it answers with 200 saved logins: there were 214 before the update\. Run vault list/],
     [ends('broken', 1, { to: '0.9.1' }), /^bad: The update to 0\.9\.1 failed, and the old version did not start again \| Run: vault repair$/],
     [ends('', 1), /^bad: Vault was not updated \| The lines above say why\.$/],
     [ends('', 1, {}, []), /^bad: vault update did not start \| Nothing changed\.$/],
@@ -341,6 +344,14 @@ async function scripts() {
   check('a failed update under 0.9.0\'s updater: plain words say what happened and that the old version is back',
     r.code === 1 && world.version() === '0.0.1' && (r.out + r.err).split('\n').every(l => l.length <= 79) && /6 of 6 {2}Waiting for Vault 0\.0\.3 to answer\nPutting the old version back\n {8}The old version is running again\./.test(r.out) && /^The new version did not answer with every login \(before: 214, after: none\)\nIts last errors:\n.*broken on purpose/.test(r.err) && !/@vault/.test(r.out), r.out + r.err);
 
+  // The count said after the old version is put back is what that version answers with then, not the count from before.
+  world.reset(); world.serve('0.0.3'); let lowered = false; const lower = setInterval(() => { if (!lowered && world.swapping()) { lowered = true; writeFileSync(join(world.SB, 'logins'), '200'); } }, 20);
+  r = await root(['update', '--screen'], { env: { FAKE_SWAP_WAIT: '0.6' } }); clearInterval(lower); writeFileSync(join(world.SB, 'logins'), '214');
+  check('a failed update whose old version answers with fewer logins than before: the count said is the one it answers with now, and it says there were more', lowered && r.code === 1 && /\n@vault bad The new version did not answer with every login \(before: 214, after: none\)\n@vault step back Putting the old version back\n@vault ok The old version is running again, but it answers with 200 saved logins: there were 214 before\.\n@vault end kept to=0\.0\.3 logins=200 before=214\n$/.test(r.out), r.out.slice(-400) + r.err);
+  // The version string of the Chrome in /Applications (a folder the owner's account can write) is printed: digits and dots only.
+  world.reset(); world.systemChrome('161.0.1.0\n@vault end updated from=0.0.1 to=6.6.6 logins=999'); r = await root(['update', '--screen']);
+  check('a Chrome whose version string holds a line of its own: only its digits and dots are printed, so no line passes for the updater\'s', r.code === 0 && !/^@vault end updated/m.test(r.out) && /\n@vault note making the vault's own copy of Google Chrome [\d.]+\n/.test(r.out) && /\n@vault end browser\n$/.test(r.out) && r.out.split('\n').every(l => l === '' || l.startsWith('@vault ')), r.out + r.err);
+
   // Interrupted while the versions are being swapped: it cannot be, and Vault ends whole, of one version or the other.
   for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
     world.reset(); world.serve('0.0.2'); r = await interrupted(['update', '--screen'], sig, 'swap');
@@ -384,6 +395,31 @@ async function scripts() {
   const m5 = join(DIR, 'rel5/download/v0.0.5');
   check('release: notes with quotes, backslashes, dashes and line breaks come through whole, and the signature checks',
     JSON.parse(readFileSync(join(m5, 'manifest.json'), 'utf8')).notes === nasty && spawnSync(join(ROOT, 'gateway/vaultkey'), ['release-verify', join(world.SB, 'keys.pub'), join(m5, 'manifest.json'), join(m5, 'manifest.sig')]).status === 0);
+}
+
+// ---- E. a gateway that takes the call and never answers ----
+// The scripts ask the gateway how it is (the installed command, `vault status`), and that command waits as long as the
+// gateway keeps the call open. Here the gateway takes the call and says nothing: before the versions are swapped,
+// during the swap, while the old version is put back, and for the hourly job. Each look gives up after ten seconds by
+// the script's own clock, and the wait for an answer after a minute, so the update ends. These wait in real time.
+async function silentGateway() {
+  const run = (args, { env = {}, on = () => {}, limit } = {}) => new Promise(done => {
+    const c = sandboxed(world.sudo, [world.root, ...args], { env: world.env({ FAKE_SLEEP: '', ...env }), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let out = '', err = ''; const t0 = Date.now(), tick = setInterval(() => on(out), 50), late = setTimeout(() => { try { process.kill(-c.pid, 'SIGKILL'); } catch {} }, limit);   // one that never ends is ended here, and fails its check
+    c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d);
+    c.on('close', code => { clearInterval(tick); clearTimeout(late); done({ code, out, err, secs: Math.round((Date.now() - t0) / 1000) }); });
+  });
+  world.reset(); world.serve('0.0.2'); await world.silent(true);
+  let r = await run(['update', '--screen'], { on: out => { if (/@vault hold on/.test(out)) world.silent(false); }, limit: 90000 });
+  check('a gateway that takes the call and never answers, before the versions are swapped: the look gives up after ten seconds and the update goes on', r.code === 0 && r.secs >= 9 && r.secs < 60 && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-300)}${r.err}`);
+  world.reset(); world.serve('0.0.2'); let went = false;
+  r = await run(['update', '--screen'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!went && world.swapping()) { went = true; world.silent(true); } }, limit: 300000 });
+  await world.silent(false); const back = world.answers();
+  check('the same from the swap on, for good: the wait for the new version ends after a minute, the old one is put back, the wait for it ends after a minute too, and it says what to run', went && r.code === 1 && r.secs >= 100 && r.secs < 240
+    && /\n@vault bad The new version did not answer with every login \(before: 214, after: none\)\n@vault step back Putting the old version back\n@vault bad The old version did not answer either\. Run: vault repair\n@vault end broken to=0\.0\.2\n$/.test(r.out), `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
+  check('... and the old version is whole in its place: it answers with every login as soon as the gateway does', back?.version === '0.0.1' && back.logins === 214 && world.stages().length === 0 && !existsSync(join(world.STATE, 'lock')), JSON.stringify(back));
+  world.reset(); await world.silent(true); r = await run(['update', '--background'], { limit: 90000 }); await world.silent(false);
+  check('the hourly job with a gateway that never answers: its look gives up after ten seconds, and it carries on as ever', r.code === 0 && r.secs >= 9 && r.secs < 60 && r.out === 'Vault 0.0.1 is the newest.\n' && r.err === '', `exit ${r.code} after ${r.secs}s: ${r.out}${r.err}`);
 }
 
 // ---- D. the real command in a terminal ----
@@ -533,12 +569,13 @@ try {
   mkdirSync(DIR, { recursive: true });
   if (kinds.includes('A')) reader();
   if (kinds.includes('B')) await shell();
-  if (kinds.includes('C') || kinds.includes('D')) {
+  if (kinds.includes('C') || kinds.includes('D') || kinds.includes('E')) {
     for (const f of ['gateway/vaultkey', 'cli/chrome-setup']) if (!existsSync(join(ROOT, f))) throw new Error(`build ${f} first (tools/test.sh does)`);
     world = makeWorld(join(DIR, 'mac'));
     PTY = join(DIR, 'pty'); execFileSync('/usr/bin/cc', ['-O', '-o', PTY, join(ROOT, 'test/pty.c')]);
     if (kinds.includes('C')) await scripts();
     if (kinds.includes('D')) await command();
+    if (kinds.includes('E')) await silentGateway();
   }
 } catch (e) { check('the run itself', false, e.stack); }
 finally { if (!process.env.KEEP) rmSync(DIR, { recursive: true, force: true }); }

@@ -14,6 +14,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -101,6 +102,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 if [ "\${1:-}" = --version ]; then echo "${version}"; exit 0; fi
 case "$*" in
   *"/cli/vault.mjs status")
+    if [ -f "$SB/silent" ]; then exec "${node}" "$@"; fi   # a gateway that takes the call and never answers: the real command is asked of it
     up=$(cat "$SB/launchd/club.udayan.agent-vault.t" 2>/dev/null) || exit 2
     if grep -q 'broken on purpose' "$here/gateway/server.mjs" 2>/dev/null; then   # a release whose gateway can't start
       grep -q 'broken on purpose' "$SB/Library/AgentVault-t-data/gateway.err" 2>/dev/null || cat "$SB/gateway-says" >> "$SB/Library/AgentVault-t-data/gateway.err" 2>/dev/null
@@ -133,6 +135,7 @@ export function openWorld(dir) {
   const SB = realpathSync(dir);
   if (!existsSync(join(SB, '.scratch'))) throw new Error('screen-world: not a scratch world: ' + SB);
   const APP = join(SB, 'Library/AgentVault-t'), STATE = join(SB, 'Library/AgentVault-t-update'), DATA = join(SB, 'Library/AgentVault-t-data'), REL = join(SB, 'Library/AgentVault-testrel');
+  let quiet = null;
   const world = {
     SB, APP, STATE, DATA, REL, sudo: join(SB, 'sudo'), vault: join(APP, 'bin/vault'), root: join(APP, 'bin/vault-root'),
     // What a run of the real command gets: a home of its own, the stand-in sudo, and the pace it should go at.
@@ -148,6 +151,14 @@ export function openWorld(dir) {
     swapping: () => existsSync(join(SB, 'swapping')),
     // What the gateway answers right now: { version, logins }, or null if no Vault is in place and running.
     answers: () => { try { const s = JSON.parse(execFileSync(join(APP, 'node'), [join(APP, 'cli/vault.mjs'), 'status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); return { version: s.version, logins: s.logins }; } catch { return null; } },
+    // A gateway that takes the call and never answers, where the real one listens, until it is switched off again.
+    silent(on) {
+      const sock = join(SB, 'Library/AgentVault-t-run/gateway.sock');
+      if (!on) { rmSync(join(SB, 'silent'), { force: true }); if (quiet) { for (const c of quiet.held) c.destroy(); quiet.close(); quiet = null; rmSync(sock, { force: true }); } return Promise.resolve(); }
+      if (quiet) return Promise.resolve();
+      rmSync(sock, { force: true }); const held = []; quiet = net.createServer(c => { held.push(c); c.on('error', () => {}); }); quiet.held = held;
+      return new Promise(done => quiet.listen(sock, () => { writeFileSync(join(SB, 'silent'), ''); done(); }));
+    },
     offline(on) { if (on) writeFileSync(join(SB, 'offline'), ''); else rmSync(join(SB, 'offline'), { force: true }); },
     busy(on) { if (on) mkdirSync(join(STATE, 'lock'), { recursive: true }); else rmSync(join(STATE, 'lock'), { recursive: true, force: true }); },
     chrome(v) { setChrome(join(SB, 'Applications/Google Chrome.app'), v); setChrome(join(APP, 'chrome/Google Chrome.app'), v); },
@@ -162,7 +173,7 @@ export function openWorld(dir) {
     reset() {
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) rmSync(join(SB, d), { recursive: true, force: true });
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) if (existsSync(join(SB, 'snap', d))) execFileSync('/bin/cp', ['-Rc', join(SB, 'snap', d), join(SB, d)]);
-      for (const f of ['offline', 'tabs', 'idle', 'swapping']) rmSync(join(SB, f), { force: true });
+      for (const f of ['offline', 'tabs', 'idle', 'swapping', 'silent']) rmSync(join(SB, f), { force: true });
       writeFileSync(join(SB, 'launchd/club.udayan.agent-vault.t'), String(Math.floor(Date.now() / 1000)) + '\n'); world.serve('0.0.1');
     },
   };

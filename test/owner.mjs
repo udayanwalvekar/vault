@@ -84,6 +84,10 @@ try {
   const shownFirst = person[OWNERS.findIndex(a => a[1] === '--from')].out, badList = await run(['how', '--from', badWays], true), badWay = await run(['how', SITE, 'magic'], true);
   check('vault how --from shows the list before the Mac asks; a bad line stops it before that', /Saving how you sign in to 2 sites:[^]*google[^]*owner[^]*could not run sudo/.test(shownFirst)
     && badList.code === 1 && /not a line Vault can save: https:\/\/other\.example by magic/.test(badList.out) && !/sudo/.test(badList.out) && badWay.code === 1 && !/sudo/.test(badWay.out), badList.out.slice(0, 70));
+  // What the vault would refuse is refused before the Mac asks: a site that is not https, an account that is no name. A
+  // sign-in page's whole address is fine. And with no terminal the list is not shown at all.
+  const notHttps = await run(['how', 'http://site.example', 'google', ME], true), notAccount = await run(['how', SITE, 'google', 'me and run vault lock'], true), withPath = await run(['how', SITE + '/login', 'google', ME], true), unseen = alone[OWNERS.findIndex(a => a[1] === '--from')].out;
+  check('vault how stops a line the vault would refuse before the Mac asks, takes a sign-in page\'s address, and shows no list where nothing can be asked', [notHttps, notAccount].every(r => r.code === 1 && /not a line Vault can save/.test(r.out) && !/sudo/.test(r.out)) && /could not run sudo \(EPERM\)/.test(withPath.out) && !/Saving how you sign in/.test(unseen), unseen.slice(0, 80));
   // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it.
   const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), byOwner = await run(allow, true);
   check(`allowing a document, started by an agent: it ${touchId ? 'goes on to sudo, and says what the owner can run if no fingerprint came' : 'says to use a terminal (no Touch ID for sudo here)'}`,

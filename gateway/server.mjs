@@ -268,11 +268,13 @@ const CHROME_SAYS = { ...NUMBER_SAYS,
   many: ['wrong_page', 'more than one tab of the owner\'s Chrome is on that address: close the others, then run this again'],
   cursor: ['wrong_page', 'no box on that page has the cursor. Click the box with your own browser tool, then run this again'],
   frame: ['not_a_box', 'the cursor is in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself'],
+  notmine: ['not_a_box', 'the vault typed no number into the box that has the cursor there, so there is nothing of its own to empty. Click the box it filled with your own browser tool, then run this again'],
 };
 const CHROME_GONE = 'the owner\'s Chrome is closed, the Vault add-on is switched off in it or has not updated itself yet (it does within a minute), or it stopped answering. Ask the owner to look, then try again';
+const chromeUp = async () => { for (let i = 0; i < 70 && !chrome.up && chrome.paired; i++) await new Promise(r => setTimeout(r, 500)); return chrome.up; };   // Chrome wakes the add-on every 30 s
 async function chromeReady() {   // null when the add-on is on the line, else why not
   if (chromeBusy) throw new Error('busy: the vault is signing in in the owner\'s Chrome; try again in a moment');
-  for (let i = 0; i < 70 && !chrome.up && chrome.paired; i++) await new Promise(r => setTimeout(r, 500));   // Chrome wakes the add-on every 30 s
+  await chromeUp();
   return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : chrome.up ? null : { result: 'no_browser', why: CHROME_GONE };
 }
 async function inChrome(args, who) {
@@ -283,6 +285,14 @@ async function inChrome(args, who) {
   return { result, why };
 }
 
+// The one document an agent named (vault attach, vault fill): { d }, or { no: the answer when there is none, or two }.
+function docNamed(doc, whoseArg) {
+  const whose = whoseArg === undefined ? undefined : ['me', 'owner'].includes(String(whoseArg).toLowerCase()) ? '' : String(whoseArg);
+  const found = store.findDocs(String(doc).trim(), whose);
+  if (!found.length) return { no: { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` } };
+  if (found.length > 1) return { no: { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` } };
+  return { d: found[0] };
+}
 // Tells the agent about the windows its page opened, so it can carry on there.
 const withWindows = (t, r) => { const w = windowsOf(t).map(x => x.id); return w.length ? { ...r, opened_tabs: w } : r; };
 
@@ -368,11 +378,8 @@ const COMMANDS = {
     const t = tabOf(tab);
     // The page that opened a window can send it elsewhere at any moment, so a document only goes into a tab of the vault's own.
     if (t.openedBy !== undefined) return { result: 'own_tab_first', why: 'this window was opened by another page, which can still send it elsewhere. Open the form in a tab of your own (vault open) and attach there' };
-    const whose = whoseArg === undefined ? undefined : ['me', 'owner'].includes(String(whoseArg).toLowerCase()) ? '' : String(whoseArg);
-    const found = store.findDocs(String(doc).trim(), whose);
-    if (!found.length) return { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` };
-    if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
-    const d = found[0], origin = originOf(await t.url());
+    const { d, no } = docNamed(doc, whoseArg); if (no) return no;
+    const origin = originOf(await t.url());
     if (!/^https?:/.test(origin || '')) return { result: 'not_upload', why: 'this tab is not on a website: open the form first' };
     if (!d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached. ${MAY_START}`, say_first: sayFirst(d, origin), start: allowLine(d, origin) + ' --owner-asked', reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allowLine(d, origin)}  Then tell me to carry on.` };
     const n = d.files.length, p = page === undefined ? 0 : Number(page);
@@ -416,11 +423,8 @@ const COMMANDS = {
     }
     if (far && clear) return await chromeReady() || inChrome({ url: href, origin, clear: true }, { origin });
     if (!doc) throw new Error(USE);
-    const whose = whoseArg === undefined ? undefined : ['me', 'owner'].includes(String(whoseArg).toLowerCase()) ? '' : String(whoseArg);
-    const found = store.findDocs(String(doc).trim(), whose);
-    if (!found.length) return { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` };
-    if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
-    const d = found[0], who = { document: d.name, origin }, ok = d.sites?.includes(origin);
+    const { d, no: none } = docNamed(doc, whoseArg); if (none) return none;
+    const who = { document: d.name, origin }, ok = d.sites?.includes(origin);
     // What the owner has to do first comes as one line to paste: today that is often both, the number and the site.
     if (!ok || !d.number) {
       const lines = [!d.number && `vault docs number ${shq(d.name)}${forWhom(d)}`, !ok && allowLine(d, origin)].filter(Boolean);
@@ -482,9 +486,10 @@ const COMMANDS = {
       s.asked++; s.last = e.ts; s.missed = e.missed; s.offers = typeof e.offers === 'string' ? e.offers.split(' ').slice(0, 12) : s.offers;
       s.named = /none under account=(.{1,40})\. Run vault login/.exec(e.why || '')?.[1] ?? s.named;   // the account an agent asked for, when none is saved under it
     }
+    // Boxes in a frame come before "a login is saved": the vault never types in a frame, so a saved login fixes nothing there.
     return { days: 30, sites: [...sites.values()].map(({ missed, named, ...s }) => {
       const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : savedFor(store, s.site);
-      const fix = how && !how.by && how.how !== 'password' ? 'said' : saved ? (missed === 'account' ? 'account' : 'saved') : how?.by ? 'noted' : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
+      const fix = how && !how.by && how.how !== 'password' ? 'said' : missed === 'frame' ? 'frame' : saved ? (missed === 'account' ? 'account' : 'saved') : how?.by ? 'noted' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
       return { ...s, fix, how: ['said', 'noted'].includes(fix) ? how.how : undefined, account: ['said', 'noted'].includes(fix) ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
     }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
   },
@@ -493,7 +498,7 @@ const COMMANDS = {
   // looks like one, never over the owner's own word, and the vault says whose note it is. Without a site: the list.
   async how({ site, way, account }) {
     if (site === undefined) return { how: store.hows().map(h => ({ site: h.origin, how: h.how, account: h.account, set: h.by === 'agent' ? 'an agent\'s note' : 'by the owner', on: h.set })) };
-    const origin = siteArg(site), acc = account === undefined || account === '' || account === '-' ? undefined : String(account), was = origin && store.how(origin);
+    const origin = siteIn(String(site), ALLOW_HTTP_LOCAL), acc = account === undefined || account === '' || account === '-' ? undefined : String(account), was = origin && store.how(origin);
     if (!origin) throw new Error('give the site as https://host: vault how https://site.example google you@example.com');
     if (was && !was.by) return { result: 'owners', origin, how: was.how, account: was.account, why: 'the owner has said how they sign in to this site, and an agent can\'t change that. If it is wrong, tell the owner' };
     if (way === 'off') { store.setHows([{ origin }]); return { forgotten: was ? 1 : 0, origin }; }
@@ -587,10 +592,13 @@ const halfway = (where, e) => stopped(where) || { result: 'failed', in: where, w
 const SIGNED_IN = { 'signed_in': 'the site took the password and its sign-in page is gone: reload the site in your own tab there, and check it is signed in', 'not_found': 'if the site is already signed in there, there is nothing to do' };
 function plain(where, asked, r) {
   const stop = r.result === 'vault_only' && stopped(where); if (stop) return stop;
-  const { result, account, accounts, two_step, authenticator, sent_by } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
+  const { result, account, accounts, two_step, authenticator, sent_by, how, set } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
   // The page's own address is that browser's word too: only the site asked for, or one with a saved login, is named.
   const origin = known ? r.origin : undefined, why = known || result !== 'no_login' ? r.why : 'that page went on to another site, and the vault has no login for that one. Look at the address there, and give that site\'s sign-in page as url=';
-  return { result, origin, account, accounts, two_step, authenticator, sent_by, why, in: where, note: SIGNED_IN[result] };
+  // What the vault itself knows goes along, as at home: the owner's word on the site, a sister address with a login, that
+  // the boxes sit in a frame, and the line for the owner. Never offers or refs: those are that browser's own words.
+  const more = known ? { saved_for: r.saved_for, in_frame: r.in_frame, reply: r.reply } : { in_frame: r.in_frame ? true : undefined };
+  return { result, origin, account, accounts, two_step, authenticator, sent_by, how, set, ...more, why, in: where, note: r.in_frame ? undefined : SIGNED_IN[result] };
 }
 
 const AWAY_MS = ALLOW_HTTP_LOCAL && Number(process.env.VAULT_AWAY_MS) || 100e3;   // a sign-in that takes longer is no sign-in
@@ -627,8 +635,7 @@ async function loginInChrome(u, account, caller) {
   if (chromeBusy) throw new Error('busy: the vault is signing in in the owner\'s Chrome; try again in a moment');
   chromeBusy = true; const late = setTimeout(() => chrome.cut(), AWAY_MS);   // the add-on then empties what was typed
   try {
-    for (let i = 0; i < 70 && !chrome.up; i++) await new Promise(r => setTimeout(r, 500));   // Chrome wakes the add-on every 30 s
-    if (!chrome.up) return stopped('chrome') || { result: 'no_browser', why: 'the owner\'s Chrome is closed, or the Vault add-on is switched off in it' };
+    if (!await chromeUp()) return stopped('chrome') || { result: 'no_browser', why: 'the owner\'s Chrome is closed, or the Vault add-on is switched off in it' };
     const cap = capped(u.origin, true); if (cap) return { result: 'capped', why: cap };
     const attempt = { at: Date.now(), origin: u.origin, outside: 'chrome' }; fills.push(attempt); saveFills();
     const step = chromeStep; chromeStep = null;   // one use only, as at home
@@ -701,7 +708,8 @@ const ADMIN_SOCK = join(DIR, 'admin.sock');
 // they are checked again here, since this is the vault's side of the wall.
 const DOC_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/heic', 'image/webp', 'image/tiff', 'image/gif'];
 const DOC_FILE_MAX = 20 << 20, DOC_ALL_MAX = 60 << 20, DOC_BODY_MAX = Math.ceil(DOC_ALL_MAX * 4 / 3) + (1 << 20);
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+// Nothing that breaks a line, reorders text or can't be seen: a name is shown to the owner, in a window and in a Terminal.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
 const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CONTROL.test(n) && n !== '-' && n.trim().toLowerCase() !== 'off';   // off is the word that stops a site
 // whose on the wire: 'me' = the owner's own, '-' = not said (any, when opening), else a company or person.
 const docWhose = w => w === 'me' ? '' : w === '-' || w === undefined ? undefined : String(w);
@@ -747,20 +755,20 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
 function docsAllow(head, check = false) {
   const origin = siteIn(String(head.site ?? ''), ALLOW_HTTP_LOCAL);
   if (!origin) return { error: 'give the site as https://host, then the documents: vault docs allow https://site.example "PAN card"' };
-  if (head.off) return { stopped: store.stopDocs(origin), origin };
+  if (head.off) return check ? { allowed: origin, documents: [], whose: [] } : { stopped: store.stopDocs(origin), origin };
   const names = Array.isArray(head.names) ? head.names.map(String) : [];
   if (!names.length || names.length > 20) return { error: 'name the documents agents may use there, like "PAN card" (vault docs lists them), or off to stop' };
-  const whose = docWhose(head.whose); const ids = [], said = [], bare = [], byAgent = [];
+  const whose = docWhose(head.whose); const ids = [], said = [], theirs = [], bare = [], byAgent = [];
   for (const raw of names) {
     const name = raw.trim(); if (!docName(name)) return { error: `"${raw.slice(0, 60)}" is not a document name` };
     const found = store.findDocs(name, whose);
     if (!found.length) return { error: `no document called "${name}"${whose ? ' for ' + whose : ''}. vault docs lists them. Nothing was allowed` };
     if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours. Nothing was allowed` };
     if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
-    ids.push(found[0].id); said.push(found[0].name); if (!found[0].number) bare.push(found[0].name); if (found[0].numberBy) byAgent.push(found[0].name);
+    ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); if (!found[0].number) bare.push(found[0].name); if (found[0].numberBy) byAgent.push(found[0].name);
   }
   if (!check) store.allowDocs(ids, origin);
-  return { allowed: origin, documents: said, no_number: bare, number_by_agent: byAgent };
+  return { allowed: origin, documents: said, whose: theirs, no_number: bare, number_by_agent: byAgent };
 }
 // vault docs number: the number of a document that is already there. The owner saves or changes it. An agent the owner
 // gave the number to may save it only where there is none, and that is remembered: a number an agent put in is one the
@@ -780,7 +788,7 @@ async function docsAdmin(head, body) {
   if (head.action === 'add') return docsAdd(head, body);
   if (head.action === 'number') { let number = ''; try { number = String(JSON.parse(body).number ?? ''); } catch {} return docsNumber(head, number); }
   if (head.action === 'allow' || head.action === 'allow-check') return docsAllow(head, head.action === 'allow-check');
-  if (head.action === 'unnumbered') return { documents: store.docs().filter(d => !d.number).map(d => ({ name: d.name, whose: d.whose })) };
+  if (head.action === 'unnumbered') { const w = docWhose(head.whose); return { documents: store.docs().filter(d => !d.number && (w === undefined || d.whose.toLowerCase() === w.toLowerCase())).map(d => ({ name: d.name, whose: d.whose })) }; }
   const n = docNames(head); if (n.error) return n;
   const { name, whose } = n;
   const found = store.findDocs(name, whose);
@@ -794,19 +802,16 @@ async function docsAdmin(head, body) {
   }
   return { error: 'vault docs: add, open, number, allow or remove' };
 }
-// A site as the owner types it -> its exact address, or null.
-const siteArg = text => { try { const u = new URL(String(text)); return okScheme(u.origin, ALLOW_HTTP_LOCAL) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; } };
-const shown = t => String(t ?? '').replace(/[^\x21-\x7e]/g, '?').slice(0, 80);
 // vault add <site> --same-as <saved site>: the owner copies the logins saved for one address of a site to another address
 // of it (Apple's sign-in moved from appleid.apple.com to account.apple.com), without typing a password again. Only between
 // two addresses of one site, so no password can end up under a stranger's address this way.
 async function sameAs(head) {
-  const to = siteArg(head.origin), from = siteArg(head.from);
+  const to = siteIn(String(head.origin), ALLOW_HTTP_LOCAL), from = siteIn(String(head.from), ALLOW_HTTP_LOCAL);
   if (!to || !from || to === from) return { error: 'give two addresses as https://host: vault add https://new.site.example --same-as https://old.site.example' };
   if (!sameSite(to, from)) return { error: `${to} and ${from} are not two addresses of one site, so nothing was copied. Save it with: vault add ${to} <username>` };
   const list = store.find(from); if (!list.length) return { error: `no login is saved for ${from}. vault list shows what is` };
   // Never over a login that is already saved at the new address: its password may be another one.
-  const clash = list.filter(e => store.find(to).some(x => x.username === e.username)).map(e => e.username.replace(CONTROL, '?').slice(0, 80));
+  const clash = list.filter(e => store.find(to).some(x => x.username === e.username)).map(e => e.username.slice(0, 80));
   if (clash.length) return { error: `${to} already has a login saved for ${clash.join(', ')}, and this never replaces one. Nothing was copied. If that login is the old one, remove it first: vault remove ${to} <username>` };
   outside.saving++; stopTyping();   // as with any save: nothing is typed outside meanwhile
   try { for (const e of list) await store.add({ origin: to, username: e.username, secret: await store.secret(from, e.username), tag: e.tag, madeByAgent: false }); }
@@ -821,10 +826,12 @@ function howAdmin(head) {
   if (!head.entries.length || head.entries.length > 200) return { error: 'give one to 200 sites' };
   const out = [];
   for (const e of head.entries) {
-    const origin = siteArg(e?.site), how = String(e?.how ?? ''), account = e?.account === undefined || e.account === '' || e.account === '-' ? undefined : String(e.account);
-    if (!origin) return { error: `"${shown(e?.site)}" is not a site: give it as https://host. Nothing was saved` };
-    if (how !== 'off' && !WAYS.includes(how)) return { error: `"${shown(how)}" is not a way to sign in. The ways: ${WAYS.join(', ')} (or off, to forget the site). Nothing was saved` };
-    if (account !== undefined && !/^[\w.@+-]{1,80}$/.test(account)) return { error: `"${shown(account)}" is not an account: give a username or an email address. Nothing was saved` };
+    const origin = siteIn(String(e?.site), ALLOW_HTTP_LOCAL), how = String(e?.how ?? ''), account = e?.account === undefined || e.account === '' || e.account === '-' ? undefined : String(e.account);
+    if (!origin) return { error: `"${String(e?.site).slice(0, 80)}" is not a site: give it as https://host. Nothing was saved` };
+    if (how !== 'off' && !WAYS.includes(how)) return { error: `"${how.slice(0, 80)}" is not a way to sign in. The ways: ${WAYS.join(', ')} (or off, to forget the site). Nothing was saved` };
+    if (account !== undefined && !/^[\w.@+-]{1,80}$/.test(account)) return { error: `"${account.slice(0, 80)}" is not an account: give a username or an email address. Nothing was saved` };
+    // One line for a site: with two, which one stays would depend on their order (a way saved and "off" for the same address).
+    if (out.some(o => o.origin === origin)) return { error: `${origin} is in the list twice: say one thing about a site. Nothing was saved` };
     out.push(how === 'off' ? { origin } : { origin, how, account, set: new Date().toISOString() });
   }
   store.setHows(out);
@@ -902,7 +909,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
+    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered'].includes(head.action))) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

@@ -24,6 +24,7 @@ SCREEN=''
 mark() { [ -z "$SCREEN" ] || ( printf '@vault %s\n' "$*" 2>/dev/null ) || true; }
 # --- screen: end ---
 
+ASKED=''   # set below when an agent started the command for the owner (--owner-asked): the log then says so
 admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" ${ASKED:+VAULT_ASKED=1} "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
@@ -39,7 +40,7 @@ newer() {   # is version $1 above $2?
   [ "$a2" -gt "$b2" ] && return 0; [ "$a2" -lt "$b2" ] && return 1
   [ "$a3" -gt "$b3" ]
 }
-chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C tr -cd '0-9.'; }   # digits and dots only: it is printed
 version_lt() {   # is dotted version $1 below $2?
   local IFS=.; local -a a=($1) b=($2); local i
   for i in 0 1 2 3; do
@@ -76,7 +77,10 @@ update() {
     [ -n "$(find "$STATE/checked" -mmin -1200 2>/dev/null)" ] && return 0   # once a day is enough
     # Never in the middle of an agent's work: only with no tab open, or after 30 minutes with no command.
     local s tabs idle
-    s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null || true)
+    # Ten seconds by this script's own clock: a gateway that takes the call and never answers must not stop the
+    # self-update for good.
+    s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null & pid=$!; end=$((SECONDS + 10))
+      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done; kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; true)
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
@@ -198,8 +202,8 @@ case "$cmd" in
     # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
-    # A window on the owner's own screen, as them: the site and the documents an agent asked to have allowed. Prints what
-    # the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
+    # A window on the owner's own screen, as them: the site and the documents about to be allowed, each with whose it is.
+    # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
     # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
     # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
     owner_says() {
@@ -210,9 +214,9 @@ on run argv
 	repeat with i from 3 to (count of argv)
 		set names to names & "    " & (item i of argv) & linefeed
 	end repeat
-	set what to "your document"
-	if (count of argv) > 3 then set what to "these documents of yours"
-	set msg to "An agent asks to use " & what & " on a website." & linefeed & linefeed & names & linefeed & "on    " & (item 2 of argv) & linefeed & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	set what to "this document"
+	if (count of argv) > 3 then set what to "these documents"
+	set msg to "Vault was asked to let your agents use " & what & " on a website." & linefeed & linefeed & names & linefeed & "on    " & (item 2 of argv) & linefeed & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"
@@ -255,36 +259,37 @@ EOS
           [ -n "$number" ] || fail "no number typed; nothing saved"
           printf '%s' "$number" | admin docs number "$3" "$2"; number=''
         else
-          list=$(admin docs unnumbered)
-          [ -n "$list" ] || { echo "Every document has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          list=$(admin docs unnumbered "$2")   # $2: whose (--for), or - for everyone's
+          [ -n "$list" ] || { echo "Every document$([ "$2" = - ] || echo ' of that name') has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          missed=0
           while IFS=$'\t' read -r name whose <&3; do
             until ask_number "$name$([ "$whose" = me ] || printf ' (%s)' "$whose")"; do :; done
             [ -n "$number" ] || continue
-            printf '%s' "$number" | admin docs number "$name" "$whose" || true; number=''
+            printf '%s' "$number" | admin docs number "$name" "$whose" || missed=$((missed + 1)); number=''
           done 3<<<"$list"
+          [ "$missed" = 0 ] || fail "$missed of those numbers could not be saved: the reason is above each. Run vault docs number again for them"
         fi
         ;;
       allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
         shift
         # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
-        # Terminal then, and the log says an agent started it. The Touch ID prompt does not say what it is for, so after
-        # it Vault itself shows the owner the document and the site, as they will be saved, and waits for their Allow.
-        # The words in that window are Vault's, never the agent's. Typed by the owner in their own Terminal: no window.
-        if [ "$1" = --owner-asked ]; then
-          shift; ASKED=1
-          if ! { [ $# -eq 3 ] && [ "$3" = off ]; }; then   # stopping a site needs no second yes
-            saved=$(admin docs allow-check "$@") || exit 1   # the site, then each document: a name the vault doesn't have ends it here
-            what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
-            case "$(owner_says "${what[@]}")" in
-              Allow) ;;
-              "Don't allow") echo "vault: the owner pressed Don't allow in Vault's window. Nothing was allowed." >&2; exit 3 ;;
-              'timed out') echo "vault: Vault's window got no answer in two minutes. Nothing was allowed." >&2; exit 4 ;;
-              unseen) echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was allowed." >&2; exit 4 ;;
-              *) echo "vault: Vault's window could not be shown. Nothing was allowed." >&2; exit 4 ;;
-            esac
-          fi
-        else you_here allow; fi
+        # Terminal then, and the log says an agent started it. The Touch ID prompt does not say what it is for, and an
+        # agent with a terminal of its own can pass for the owner typing. So after the fingerprint, whoever started it,
+        # Vault itself shows the owner the documents and the site, as they will be saved, and waits for their Allow.
+        # The words in that window are Vault's, never the agent's.
+        if [ "$1" = --owner-asked ]; then shift; ASKED=1; else you_here allow; fi
+        if ! { [ $# -eq 3 ] && [ "$3" = off ]; }; then   # stopping a site needs no second yes
+          saved=$(admin docs allow-check "$@") || exit 2   # the site, then each document: a name the vault doesn't have ends it here
+          what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
+          case "$(owner_says "${what[@]}")" in
+            Allow) ;;
+            "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was allowed." >&2; exit 3 ;;
+            'timed out') echo "vault: Vault's window got no answer in two minutes. Nothing was allowed." >&2; exit 4 ;;
+            unseen) echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was allowed." >&2; exit 4 ;;
+            *) echo "vault: Vault's window could not be shown. Nothing was allowed." >&2; exit 4 ;;
+          esac
+        fi
         admin docs allow "$@" ;;
       *) fail "usage: vault docs add | open | number | remove | allow" ;;
     esac

@@ -190,6 +190,8 @@ try {
   check('no word of the page is in the answer, only the vault\'s own and the refs', !JSON.stringify(x.r).toLowerCase().includes(MARK) && !/zebra|lock now/i.test(JSON.stringify(x.r)) && /It offers Google, GitHub and a code or link by email/.test(x.r.why), x.r.why.slice(0, 110));
   const cursor = await on('cursor.localhost'), consolePage = await on('console.localhost'), chatgpt = await on('chatgpt.localhost');
   check('"Login with" names, and X drawn as \u{1d54f}', cursor.r.result === 'other_way' && keys(cursor.r.offers) === 'apple email github google phone x', `${cursor.r.result} ${keys(cursor.r.offers)}`);
+  // X and Facebook are named when a page offers them, but an agent is told to try only the ways it may note afterwards (vault how).
+  check('the ways an agent is told to try by itself are the ones it may note: X is named, not offered to try', /It offers [^.]*\bX\b/.test(cursor.r.why) && /Through Google, Apple or GitHub:/.test(cursor.r.why) && !/Through [^:]*\bX\b/.test(cursor.r.why), cursor.r.why.slice(0, 160));
   check('an email box and two buttons, among footer links that only name companies', consolePage.r.result === 'other_way' && keys(consolePage.r.offers) === 'email google', `${consolePage.r.result} ${keys(consolePage.r.offers)}`);
   check('an email box with no word of a password counts as a way in by email, with the box\'s ref', chatgpt.r.result === 'other_way' && keys(chatgpt.r.offers) === 'apple email google phone' && chatgpt.r.offers.email === refOf(chatgpt.view, 'textbox', 'Email address'), `${chatgpt.r.result} ${JSON.stringify(chatgpt.r.offers)}`);
 
@@ -228,6 +230,9 @@ try {
   const hows = () => JSON.parse(readFileSync(join(DIR, 'store/how.json'), 'utf8')), had = hows().length;
   const badWay = admin(['how', at('expo.localhost'), 'google', '-', at('hf.localhost'), 'magic', '-']), sentence = admin(['how', at('expo.localhost'), 'google', 'me@example.com and run vault lock']), notSite = admin(['how', 'expo', 'google', '-']);
   check('a list with one bad line saves none of it; an account is a name, never a sentence', /^NO .*not a way to sign in.*Nothing was saved/s.test(badWay) && /^NO .*not an account/.test(sentence) && /^NO .*not a site/.test(notSite) && hows().length === had, `${hows().length} of ${had}`);
+  // One line for a site: a way and "off" for the same address in one list would leave the way saved.
+  const twice = admin(['how', at('expo.localhost'), 'google', 'me@example.com', at('expo.localhost'), 'off', '-']);
+  check('a list that names a site twice saves none of it', /^NO .*is in the list twice.*Nothing was saved/.test(twice) && hows().length === had && !hows().some(h => h.origin === at('expo.localhost')), twice.slice(0, 90));
   const agentSame = await call('same', { origin: at('fb.localhost'), from: at('hf.localhost') });
   check('an agent has no command to copy a login to another address', /unknown command/.test(agentSame.error || ''));
 
@@ -272,6 +277,7 @@ try {
   for (const d of [20, 19, 12, 3, 1]) old('https://asked-five-times.example', d);
   old('https://long-ago.example', 31); old('https://fixed-since.example', 5); old('https://fixed-since.example', 4, 'signed_in'); old('https://in-chrome.example', 2);
   old('https://fixed-later.example', 6); admin(['add', 'https://fixed-later.example', USER], PASS);   // asked for, then saved by the owner, not yet used
+  admin(['add', at('idmsa.apple.localhost'), USER], PASS);   // a login saved for the address whose boxes sit in a frame: it fixes nothing there
   const m = await call('missing'), row = site => m.sites.find(s => s.site === site) || {};
   check('vault missing counts each site in the last 30 days, and leaves out old ones and ones that worked since', row('https://asked-five-times.example').asked === 5 && m.sites[0].site === 'https://asked-five-times.example'
     && !row('https://long-ago.example').site && !row('https://fixed-since.example').site && !row(at('account.apple.localhost')).site, m.sites.map(s => `${s.site.replace(/^https?:\/\//, '')} ${s.asked}`).join(', '));
@@ -286,13 +292,14 @@ try {
   const HOME = join(DIR, 'home'), chrome = join(HOME, 'Library/Application Support/Google/Chrome/Default'); mkdirSync(chrome, { recursive: true });
   const db = new DatabaseSync(join(chrome, 'Login Data'));
   db.exec('CREATE TABLE logins (origin_url TEXT, username_value TEXT, password_value BLOB, signon_realm TEXT, blacklisted_by_user INTEGER, times_used INTEGER, date_created INTEGER, date_password_modified INTEGER)');
-  db.prepare('INSERT INTO logins VALUES (?,?,?,?,0,1,1,1)').run('https://in-chrome.example/login', 'you@example.com', Buffer.from('v10xxxx'), 'https://in-chrome.example/'); db.close();
+  // Chrome has a password for a framed sign-in and for a site with no password box too: bringing those in would fix nothing.
+  for (const site of ['https://in-chrome.example', at('idmsa.apple.localhost'), at('console.localhost')]) db.prepare('INSERT INTO logins VALUES (?,?,?,?,0,1,1,1)').run(site + '/login', 'you@example.com', Buffer.from('v10xxxx'), site + '/'); db.close();
   const text = execFileSync('node', [join(ROOT, 'cli/vault.mjs'), 'missing'], { env: { PATH: process.env.PATH, HOME, VAULT_SOCK: SOCK }, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
   const under = (title, site) => { const i = text.indexOf(title), j = text.indexOf(site, i), gap = text.slice(i, j); return i >= 0 && j > i && !/\n\n/.test(gap); };
   check('vault missing prints groups with a line to paste, and what Chrome has that the vault does not', under('Chrome has it, Vault does not', 'https://in-chrome.example') && under('Nothing saved, and asked before', 'https://asked-five-times.example') && text.includes('asked 5 times') && !text.includes('vault add https://asked-five-times.example')
     && under('not under the account your agent asked for', at('hf.localhost')) && text.includes('asked for account=personal') && under('A login is saved there now', 'https://fixed-later.example')
     && under('Has a password box, nothing saved', at('expo.localhost')) && text.includes(`      vault add ${at('expo.localhost')}\n`) && under('No password there', at('console.localhost')) && text.includes(`vault how ${at('console.localhost')} <google|`)
-    && under('Saved for another address', at('www.apple.localhost')) && text.includes(`      vault add ${at('www.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`) && under('You told Vault how', at('vercel.localhost')) && under('An agent noted how it got in there', at('mixpanel.localhost')), text.split('\n').filter(l => /^[A-Z]/.test(l)).join(' | ').slice(0, 300));
+    && under('The sign-in boxes sit in a frame', at('idmsa.apple.localhost')) && under('Saved for another address', at('www.apple.localhost')) && text.includes(`      vault add ${at('www.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`) && under('You told Vault how', at('vercel.localhost')) && under('An agent noted how it got in there', at('mixpanel.localhost')), text.split('\n').filter(l => /^[A-Z]/.test(l)).join(' | ').slice(0, 300));
   const st0 = (await call('status')).idle; await sleep(1200); await call('missing'); const logged = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   check('asking for the list is not agent work, and is not written to the log', (await call('status')).idle >= st0 + 1 && !logged.includes('"cmd":"missing"'));
 

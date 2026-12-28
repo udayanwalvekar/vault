@@ -26,7 +26,7 @@ run codes env TEST_DIR="$T/c" "$NODE" test/codes.mjs
 run sites "$NODE" test/sites.mjs
 run owner "$NODE" test/owner.mjs
 run agents "$NODE" test/agents.mjs
-for p in 1 2; do run "screen-$p" env PART=$p TEST_DIR="$T/s$p" "$NODE" test/screen.mjs; done
+for p in 1 2 3; do run "screen-$p" env PART=$p TEST_DIR="$T/s$p" "$NODE" test/screen.mjs; done
 GC="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; [ -x "$GC" ] || GC=''   # in a profile of its own, out of sight
 run update env CHROME="$GC" TEST_DIR="$T/u" "$NODE" test/update.mjs
 fail=0

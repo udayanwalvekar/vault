@@ -110,6 +110,17 @@ try {
   admin(['remove', 'https://accounts.google.com', USER]); admin(['add', at('spa'), USER], PASS); r = await signIn('spa');
   check('once it is not, the site works again', r.result === 'signed_in', r.result);
 
+  // What the vault itself knows about a site is said there too, as at home: the owner's word on the site, with the line for
+  // them. And nothing in the words sends the agent to vault see, which does not work in that browser.
+  admin(['how', at('show'), 'owner', '-', at('redraw'), 'email', 'inbox@example.com']);
+  const theirs = await signIn('show'), byMail = await signIn('redraw'); admin(['how', at('show'), 'off', '-', at('redraw'), 'off', '-']);
+  // Two addresses of one site (names of this Mac): a login saved for one is named at the other, with the line for the owner.
+  const sister = `http://www.shop.localhost:${ports.plain}`, here = `http://account.shop.localhost:${ports.plain}`; admin(['add', sister, USER], PASS);
+  const other = await call('login', { in: OUT, url: here + '/' }); admin(['remove', sister, USER]);
+  check('in another browser too, the answer carries the owner\'s word on the site and the line for them, and never points at vault see', theirs.result === 'owner_only' && theirs.how === 'owner' && theirs.set === 'by the owner' && /^Signing in to .* is yours/.test(theirs.reply || '') && theirs.in === OUT
+    && byMail.result === 'other_way' && byMail.how === 'email' && byMail.account === 'inbox@example.com' && /Find the email box there with your own browser tool/.test(byMail.why) && !/vault see/.test(byMail.why + theirs.why)
+    && other.result === 'no_login' && JSON.stringify(other.saved_for) === JSON.stringify([sister]) && (other.reply || '').includes(`vault add ${here} --same-as ${sister}`), `${theirs.result} ${theirs.how}; ${byMail.result}: ${(byMail.why || '').slice(0, 120)}`);
+
   // The password is right, and the page asks how to check it is you: not called signed in, and the tab stays to finish.
   r = await signIn('choose'); const asks = r.result; const pick = (await (await local('/json/list')).json()).find(p => p.url.startsWith(at('choose')));
   if (pick) { const ws = new WebSocket(pick.webSocketDebuggerUrl); await new Promise(y => { ws.onopen = y; }); ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `[...document.querySelectorAll('a, button')].find(x => /authenticator/i.test(x.innerText)).click()`, userGesture: true } })); await sleep(1500); ws.close(); }

@@ -126,7 +126,9 @@ GOOGLE_TEAM=EQHXZ8M8AV
 NODE_TEAM=HX7739G8FX
 
 team_of() { codesign -dv "$1" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}'; }
-chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+# Digits and dots only: /Applications is writable by your account, and this string is printed (a line break in it could
+# pass for a line of this script's own).
+chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C tr -cd '0-9.'; }
 version_lt() {   # is dotted version $1 below $2? (any number of parts)
   local IFS=.; local -a a=($1) b=($2); local i
   for i in 0 1 2 3; do
@@ -164,7 +166,15 @@ stop() {
     for _ in $(seq 1 30); do launchctl print "system/$1" >/dev/null 2>&1 || break; sleep 0.5; done
   fi
 }
-status_of() { VAULT_SOCK="$RUN/gateway.sock" "$1/node" "$1/cli/vault.mjs" status 2>/dev/null || true; }
+status_of() {   # what the gateway answers to "status", or nothing
+  # It gets ten seconds by this script's own clock and is then stopped, whatever the gateway does: one that takes the
+  # call and never answers must not hold up a part that cannot be interrupted (the command itself would wait for ever).
+  VAULT_SOCK="$RUN/gateway.sock" "$1/node" "$1/cli/vault.mjs" status 2>/dev/null &
+  local pid=$! end=$((SECONDS + 10))
+  while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
+  kill -9 "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
 
 STAGE=$(mktemp -d /Library/.AgentVault-stage.XXXXXX)   # root only (mktemp makes it 700)
 leave() {   # on every way out: the stage folder goes, but never with the only copy of a working Vault in it
@@ -319,7 +329,8 @@ bootstrap_gw() {   # launchd can refuse for a moment right after a stop: try for
   launchctl bootstrap system "$PLIST"
 }
 answers() {   # wait up to a minute for the gateway to answer, with version $1 (or any version if empty)
-  local i; for i in $(seq 1 60); do
+  local i end=$((SECONDS + 60)); for i in $(seq 1 60); do
+    [ "$SECONDS" -lt "$end" ] || break   # by the clock too: a gateway that never answers takes ten seconds a try
     OUT=$(status_of "$APP")
     if [ -n "$1" ]; then printf '%s' "$OUT" | grep -q "\"version\":\"$1\"" && return 0
     else printf '%s' "$OUT" | grep -q '"logins":' && return 0; fi
@@ -374,7 +385,11 @@ rollback() {
   if [ -d "$STAGE/old" ]; then
     step back "Putting the old version back"
     put_back
-    if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then ok "The old version is running again."; finish kept "to=$V" "logins=${BEFORE:-}"
+    if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then
+      # What it answers with now, not what was there before: if that is fewer, say so.
+      NOW=$(printf '%s' "$OUT" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
+      if [ -n "$BEFORE" ] && [ "${NOW:-0}" -lt "$BEFORE" ]; then ok "The old version is running again, but it answers with ${NOW:-0} saved logins: there were $BEFORE before."; finish kept "to=$V" "logins=${NOW:-0}" "before=$BEFORE"
+      else ok "The old version is running again."; finish kept "to=$V" "logins=${NOW:-}"; fi
     else bad "The old version did not answer either. Run: vault repair"; finish broken "to=$V"; fi
   fi
   exit 1
@@ -462,6 +477,5 @@ if [ -z "$INST" ] && [ -n "${OWNER:-}" ] && [ "$OWNER" != root ] && id "$OWNER" 
   fi
 fi
 if [ -n "$WAS" ]; then finish updated "from=$WAS" "to=$V" "logins=${AFTER:-0}"
-elif [ -n "$CUR" ]; then finish repaired "version=$V" "logins=${AFTER:-0}"
-else finish installed "version=$V" "logins=${AFTER:-0}"; fi
+elif [ -n "$CUR" ]; then finish repaired "version=$V" "logins=${AFTER:-0}"; fi
 if [ -z "$SCREEN" ]; then say "Vault $V is in place${WAS:+ (it was $WAS)}: ${AFTER:-0} saved logins. It took $((SECONDS - BEGAN))s."; fi

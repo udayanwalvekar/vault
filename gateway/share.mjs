@@ -8,6 +8,7 @@ import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { groupOf, GROUP_INFO } from '../cli/sites.mjs';
+import { okScheme } from './fill.mjs';
 
 // Never handed over, whatever the owner's settings: money, government, and accounts that can reset all the others.
 // Google also signs you out everywhere when its sign-in turns up in a second browser.
@@ -31,9 +32,9 @@ export function siteCookies(cookies, origin) {
   });
 }
 
-// "https://www.site.example/" as people paste it -> the exact site, or null.
+// "https://www.site.example/" as people paste it -> the exact site, or null. The one rule for what a site address is.
 export function siteIn(text, allowLocal) {
-  try { const u = new URL(text); return (u.protocol === 'https:' || (allowLocal && u.protocol === 'http:' && u.hostname === '127.0.0.1')) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
+  try { const u = new URL(text); return okScheme(u.origin, allowLocal) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
 }
 // Names that many unrelated people put their own pages under: two addresses there are not "the same site".
 const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|appspot\.com|run\.app|blogspot\.[a-z.]+|wordpress\.com|azurewebsites\.net|amazonaws\.com|cloudfront\.net|onrender\.com|fly\.dev|railway\.app|deno\.dev|glitch\.me|replit\.app|repl\.co|ngrok\.io|ngrok\.app|ngrok\.dev|ngrok-free\.app|ngrok-free\.dev|trycloudflare\.com|myshopify\.com|notion\.site|webflow\.io|framer\.app|wixsite\.com|weebly\.com|surge\.sh|r2\.dev|hf\.space|streamlit\.app|lovable\.app|supabase\.co|itch\.io|neocities\.org|tumblr\.com|substack\.com|gitbook\.io|readthedocs\.io|carrd\.co|zendesk\.com|freshdesk\.com|atlassian\.net|sharepoint\.com|azurestaticapps\.net|codesandbox\.io|csb\.app|stackblitz\.io|replit\.dev|bubbleapps\.io|squarespace\.com|pythonanywhere\.com|duckdns\.org|ts\.net|auth0\.com|okta\.com|github\.dev|windows\.net|azure\.com|ondigitalocean\.app|salesforce\.com|force\.com|on\.aws|awsapps\.com)$/;

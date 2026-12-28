@@ -105,15 +105,18 @@ function mayAsk(args, asked = false) {
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
   if (asked || inTerminal()) return true;
   console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
-    + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it answers no_login, which_account, or signs in.' : '')
+    + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it signs in, or says why not (no_login, which_account, other_way, owner_only).' : '')
     + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you the number of a document that has none saved yet: printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
     + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
   return false;
 }
 
+// VAULT_SUDO_TEST is for the tests: a stand-in for sudo. It counts only where the program's folder is not root's, and an
+// installed vault's always is, so on a real install nothing can put another program in sudo's place this way.
+const SUDO = process.env.VAULT_SUDO_TEST && (() => { try { return statSync(APP).uid !== 0; } catch { return false; } })() ? process.env.VAULT_SUDO_TEST : '/usr/bin/sudo';
 function asOwner(args, { asked = false, quiet = false } = {}) {
   if (!mayAsk(args, asked)) return 1;
-  const r = spawnSync('/usr/bin/sudo', [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
+  const r = spawnSync(SUDO, [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
   if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
   return quiet ? { status: r.status ?? 1, out: r.stdout || '' } : r.status ?? 1;
 }
@@ -171,9 +174,9 @@ async function connectChrome(asked) {
 }
 // Is Touch ID switched on for sudo here? macOS ships it off, and then sudo can only ask in a terminal.
 function touchIdForSudo() { return ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => { try { return /^\s*auth\s+\S+\s+\S*pam_tid/m.test(readFileSync(f, 'utf8')); } catch { return false; } }); }
-// One question to the gateway; null if it doesn't answer.
-function ask(cmd) {
-  return new Promise(done => { const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd, caller: 'setup' }) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => { try { done(JSON.parse(o)); } catch { done(null); } }); c.on('error', () => done(null)); });
+// One question to the gateway (a command's name, or the whole request); null if it doesn't answer.
+function ask(req) {
+  return new Promise(done => { const c = net.createConnection(SOCK, () => c.write(JSON.stringify(typeof req === 'string' ? { cmd: req, caller: 'setup' } : req) + '\n')); let o = ''; c.on('data', d => o += d); c.on('end', () => { try { done(JSON.parse(o)); } catch { done(null); } }); c.on('error', () => done(null)); });
 }
 
 // vault browser <port|chrome> [off] is the owner's; plain vault browser lists what is allowed.
@@ -192,7 +195,7 @@ if (OWNER.includes(cmd) && !noting) {
     process.exit(await importFlow({ list: rest.includes('--list'), all: rest.includes('--all'), app: APP, run: asOwner }));
   }
   if (cmd === 'add' && (!rest.length || (rest[1] === '--same-as' && rest.length !== 3))) { console.error('usage: vault add https://site.example [you@example.com] [label]\n       vault add https://new.site.example --same-as https://old.site.example'); process.exit(1); }
-  if (cmd === 'how') process.exit(howCommand(rest));
+  if (cmd === 'how') process.exit(await howCommand(rest));
   // vault add <new> --same-as <saved> is the one command that makes a saved password work on a second address, and an
   // agent may have handed the owner the line. So both addresses are shown and the owner types yes, before the Mac asks.
   if (cmd === 'add' && rest[1] === '--same-as') {
@@ -206,13 +209,10 @@ if (OWNER.includes(cmd) && !noting) {
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
-  // vault update and vault repair show what the updater is doing as it does it (cli/update.mjs). VAULT_SUDO_TEST is
-  // for the tests: a stand-in for sudo. It counts only where the program's folder is not root's, and an installed
-  // vault's always is, so on a real install nothing can put another program in sudo's place this way.
+  // vault update and vault repair show what the updater is doing as it does it (cli/update.mjs).
   if ((cmd === 'update' || cmd === 'repair') && !rest.length) {
     if (!mayAsk([cmd])) process.exit(1);
-    const standIn = process.env.VAULT_SUDO_TEST && (() => { try { return statSync(APP).uid !== 0; } catch { return false; } })();
-    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: standIn ? process.env.VAULT_SUDO_TEST : '/usr/bin/sudo' }));
+    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: SUDO }));
   }
   const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);
@@ -231,8 +231,8 @@ if (OWNER.includes(cmd) && !noting) {
 
 // vault how: how you sign in to a site that has no password of yours to save. The list is read here, as you, and shown
 // before your Mac asks: an agent may have written the file, and what it says is what your agents will be told.
-function howCommand(rest) {
-  const WAYS = ['password', 'google', 'github', 'apple', 'microsoft', 'email', 'phone', 'owner', 'none'], clean = t => String(t ?? '').replace(/[^\x20-\x7e]/g, '?');
+async function howCommand(rest) {
+  const { WAYS } = await import('../gateway/store.mjs'), clean = t => String(t ?? '').replace(/[^\x20-\x7e]/g, '?');
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + `usage: vault how                                      what you told Vault\n       vault how https://site.example <way> [account]    the ways: ${WAYS.join(', ')}\n       vault how https://site.example off                forget one\n       vault how --from <file>                           a list: one "site way [account]" a line`); return 1; };
   if (!rest.length) return asOwner(['how']);
   let entries = [rest];
@@ -242,10 +242,13 @@ function howCommand(rest) {
     entries = text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.split(/\s+/));
     if (!entries.length || entries.length > 200) return bad('the file needs 1 to 200 lines like: https://site.example google you@example.com');
   }
+  // What the vault would refuse is refused here, before the Mac asks: a site that is not https, a way it has no word for,
+  // an account that is not a username or an email address.
   for (const e of entries) {
-    let ok = false; try { ok = new URL(e[0]).origin === e[0].replace(/\/$/, ''); } catch {}
-    if (!ok || e.length < 2 || e.length > 3 || ![...WAYS, 'off'].includes(e[1])) return bad(`not a line Vault can save: ${clean(e.join(' ')).slice(0, 120)}`);
+    let ok = false; try { const u = new URL(e[0]); ok = (u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1') && !u.username && !u.password; } catch {}
+    if (!ok || e.length < 2 || e.length > 3 || ![...WAYS, 'off'].includes(e[1]) || (e[2] !== undefined && e[2] !== '-' && !/^[\w.@+-]{1,80}$/.test(e[2]))) return bad(`not a line Vault can save: ${clean(e.join(' ')).slice(0, 120)}`);
   }
+  if (!mayAsk(['how'])) return 1;   // nothing is shown where nothing can be asked
   if (rest[0] === '--from') console.log(`Saving how you sign in to ${entries.length} site${entries.length === 1 ? '' : 's'}:\n` + entries.map(e => '  ' + clean(e.join('  '))).join('\n'));
   return asOwner(['how', ...entries.flatMap(([site, way, account]) => [site, way, account || '-'])]);
 }
@@ -325,8 +328,10 @@ async function docsCommand([action, ...args]) {
     if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
     const code = asOwner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
     // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
+    // 3: the owner pressed Don't allow. 2: the vault itself refused, and said why (a name it does not have). Anything
+    // else: the fingerprint or the window did not come.
     if (code === 3) console.error('vault: the owner said no to this. Don\'t start it again unless they tell you to.');
-    else if (code && blind) console.error(`vault: nothing was allowed: the owner's fingerprint, or their Allow in Vault's window, did not come or could not be asked for. ${byHand}`);
+    else if (code && code !== 2 && blind) console.error(`vault: nothing was allowed: the owner's fingerprint, or their Allow in Vault's window, did not come or could not be asked for. ${byHand}`);
     return code;
   }
   // The number of a document that is already there, or of each one that has none yet. Yours: it asks for Touch ID, then
@@ -339,11 +344,7 @@ async function docsCommand([action, ...args]) {
     // programs can read), goes straight to the vault, and is taken only for a document that has no number yet.
     if (!pos.length) return bad('--stdin needs the document\'s name');
     let number = ''; for await (const chunk of process.stdin) number += chunk;
-    const r = await new Promise(done => {
-      const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd: 'docs', action: 'number', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name: pos[0], whose, number: number.trim() }) + '\n'));
-      let o = ''; c.on('data', d => o += d); c.on('end', () => { try { done(JSON.parse(o)); } catch { done({ error: 'no answer from the vault' }); } });
-      c.on('error', e => done({ error: 'vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '') }));
-    });
+    const r = await ask({ cmd: 'docs', action: 'number', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name: pos[0], whose, number: number.trim() }) || { error: 'vault gateway not running' + (APP ? '. Try: vault repair' : '') };
     if (r.error) { console.error('vault: ' + r.error); return 1; }
     console.log(`Saved the number on ${String(r.name).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?')}, sealed in the vault. From here on only the owner can change it.`);
     return 0;
@@ -401,10 +402,11 @@ async function missingText(out) {
   if (r.error) return 'vault: ' + r.error + '\n';
   const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?'), plain = t => /^[\w.:\/-]+$/.test(t);
   let chrome = new Set(); try { chrome = new Set((await import('./sites.mjs')).sites().map(s => s.origin)); } catch {}   // no Chrome here: no such group
-  const rows = r.sites.map(s => ({ ...s, fix: ['saved', 'account', 'said', 'noted'].includes(s.fix) || !chrome.has(s.site) ? s.fix : 'chrome' }));
+  // Bringing a password in from Chrome fixes only a site that takes a password in a box of its own page.
+  const rows = r.sites.map(s => ({ ...s, fix: ['saved', 'account', 'said', 'noted', 'frame', 'other_way'].includes(s.fix) || !chrome.has(s.site) ? s.fix : 'chrome' }));
   if (!rows.length) return `No site your agents asked for in the last ${r.days} days is waiting on a login.\n`;
-  const WORD = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code on the phone', sso: 'company sign-in', passkey: 'passkey' };
-  const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } }, host = o => { try { return new URL(o).host; } catch { return clean(o); } };
+  const { CALLED: WORD } = await import('../gateway/fill.mjs');   // the vault's own words for each way in
+  const day = iso => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), host = o => { try { return new URL(o).host; } catch { return clean(o); } };
   // Each group: what would fix it. A line to paste under each site, or one note for the whole group.
   const GROUPS = [
     ['chrome', 'Chrome has it, Vault does not (bring them all in: vault import)'],

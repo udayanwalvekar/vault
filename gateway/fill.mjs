@@ -2,6 +2,7 @@
 // types the password itself, presses sign in, and tells the agent only what happened.
 // Checks inside the page run in a private "isolated world": the page's own scripts can't see or change them.
 import { sameSite, savedFor } from './share.mjs';
+import { NOTED } from './store.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -98,8 +99,10 @@ async function offersOf(tab, pw, fields) {
   if (tab.outside) return {};   // another browser's own words are not the vault's to pass on, and its refs mean nothing to an agent
   try { return waysIn(await tab.parts(), { password: !!pw, name: fields.find(isNameBox)?.id ?? null, email: fields.find(f => isNameBox(f) && isEmailBox(f))?.id ?? null, google: (await tab.googleButtons())[0] ?? null, host: hostOf(await tab.url()) }); } catch { return {}; }
 }
-const CALLED = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code sent to a phone', sso: 'a company sign-in (SSO)', passkey: 'a passkey' };
-const THROUGH = ['google', 'apple', 'github', 'microsoft', 'facebook', 'x'];
+export const CALLED = { google: 'Google', apple: 'Apple', github: 'GitHub', microsoft: 'Microsoft', facebook: 'Facebook', x: 'X', email: 'a code or link by email', phone: 'a code sent to a phone', sso: 'a company sign-in (SSO)', passkey: 'a passkey' };
+// The ways in the vault tells an agent to try by itself: the ones an agent may note afterwards (vault how), and no others.
+// Facebook and X are named when a page offers them, and are the owner's to say.
+const THROUGH = NOTED.filter(k => k !== 'email');
 const listed = (l, and = 'and') => l.length > 1 ? l.slice(0, -1).join(', ') + ` ${and} ` + l[l.length - 1] : l[0] || '';
 const others = o => Object.keys(o).filter(k => CALLED[k]);
 const says = o => listed(others(o).map(k => CALLED[k])) + (o.more ? ` (and ${o.more} more the vault has no word for: vault see shows ${o.more > 1 ? 'them' : 'it'})` : '');
@@ -116,10 +119,10 @@ export function otherAccounts(store, origin, account) {
 // How the owner signs in here, when it is not a saved password (vault how). The owner's own word comes before anything
 // saved: it is newer than a password Chrome once kept. An agent's note (by: 'agent') is only ever said where there is
 // nothing to type anyway, and says whose it is: it changes the vault's words, never whether or where a password is typed.
-// offers: the page's ways in, at home.
+// offers: the page's ways in, at home. Without them (another browser) nothing is said about vault see or refs, which work only at home.
 export function ownersWay(way, origin, offers) {
   if (!way || way.how === 'password') return null;
-  const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return 'an earlier day'; } };
+  const day = iso => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
   const noted = way.by === 'agent', set = noted ? `noted by an agent on ${day(way.set)}, not confirmed by the owner` : 'by the owner', said = noted ? set : 'set by the owner';
   const host = hostOf(origin), { how, account } = way, base = { origin, how, account, set }, ref = typeof offers?.[how] === 'number' ? offers[how] : undefined;
   const check = noted ? '. If that does not fit this page or this job, go by offers, or ask the owner' : '';
@@ -127,7 +130,7 @@ export function ownersWay(way, origin, offers) {
     reply: `Signing in to ${host} is yours: you told Vault to leave it to you. Tell me when you are signed in there, and in which browser.` };
   if (how === 'none') return { result: 'no_login', ...base, why: `the owner has no account on ${host} and does not want one made (set by the owner). Do the job without signing in if you can, or tell the owner what it needs` };
   if (how === 'phone') return { result: 'other_way', ...base, why: `the owner signs in to ${host} with a code sent to their phone (set by the owner). Start the sign-in on the page, then ask the owner for the code, naming the site` };
-  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (${said}). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : 'Find the email box (vault see)'}: type that address, press continue, then get the code or the link from that inbox (the guide says how)${check}` };
+  if (how === 'email') return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} with a code or link sent by email${account ? ' to ' + account : ''} (${said}). ${ref ? `Start at ref ${ref} (the email box, or the button that leads to it)` : offers ? 'Find the email box (vault see)' : 'Find the email box there with your own browser tool'}: type that address, press continue, then get the code or the link from that inbox (the guide says how)${check}` };
   const P = CALLED[how];
   return { result: 'other_way', ...base, ref, why: `the owner signs in to ${host} through ${P}${account ? ' as ' + account : ''} (${said}). ${ref ? `Press that button (ref ${ref})` : offers ? `This page shows no ${P} button the vault can name: look with vault see, or open the site's sign-in page. If the site is already signed in, there is nothing to do` : `Press the ${P} button there`}. If ${P} asks for a sign-in, run vault login there${account ? ' with account=' + account : ''}. If it shows another account, switch to that one: do not carry on as the wrong one${check}` };
 }
@@ -331,7 +334,7 @@ async function signIn(tab, store, { account, allowHttpLocal = false, check } = {
     if (!(await checkPassed(tab))) return { result: 'bot_check', why: 'the site wants "verify you are human" and one tick did not pass it; a person has to do it', origin };
     await pressEnter(tab);
     pw = await waitFor(tab, f => visiblePw(tab, f, mainFrame, origin), 10000);
-    if (!pw) return { result: 'not_signed_in', why: 'no password box appeared after the name: the site may be asking for something else first, or holding this browser back (vault see shows the page)', origin };
+    if (!pw) return { result: 'not_signed_in', why: `no password box appeared after the name: the site may be asking for something else first, or holding this browser back (${tab.outside ? 'look at the page there with your own browser tool' : 'vault see shows the page'})`, origin };
     pw = await settled(tab, pw, mainFrame, origin);
     if (!pw) return { result: 'not_signed_in', why: 'the password box went away again after the name', origin };
     if (originOf(await tab.url()) !== origin) return { result: 'refused', why: 'the page moved to a different site', origin };
@@ -545,7 +548,9 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
 // about how it is sent would go by address if the browser sent it, so it is set to send in the body instead; a form the
 // page's own script sends is not touched by that.
 // The look afterwards compares letters and digits only, without regard to capitals: real boxes add spaces, drop them and
-// put letters in capitals. A box that did not keep the number is emptied, and so is any other box it landed in.
+// put letters in capitals. A box that did not keep the number gets back what it held before, and so does any other box
+// the number reached meanwhile: nothing the vault did not change is touched, and the form is sent as it was before.
+// A box too short for the number is left alone and answered in the same word, so the answer says nothing of its length.
 // Kept the same as fill() in addon/page.js, which does this in the owner's Chrome.
 const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) return 'late';
   if (location.origin !== origin || self.origin !== origin) return 'site';
@@ -553,20 +558,21 @@ const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) retu
   if (!(this instanceof HTMLInputElement)) return 'kind';
   if (this.type === 'search' || ['searchbox', 'combobox'].includes((this.getAttribute('role') || '').toLowerCase()) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search') return 'search';
   if (!['text', 'tel', 'number', 'password'].includes(this.type) || this.disabled || this.readOnly) return 'kind';
-  const f = this.form;
-  if (f) { const of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f), attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
-    const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image'));
+  const f = this.form, of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f), attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
+  if (f) { const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image'));
     if (attr(f, 'method') === 'get' || bs.some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
-    if ([of('action')].concat(bs.filter(b => b.hasAttribute('formaction')).map(b => b.formAction)).some(u => { try { return new URL(u, document.baseURI).origin !== origin; } catch { return true; } })) return 'elsewhere';
-    if (of('method') === 'get' && !look) Element.prototype.setAttribute.call(f, 'method', 'post'); }
+    if ([of('action')].concat(bs.filter(b => b.hasAttribute('formaction')).map(b => b.formAction)).some(u => { try { return new URL(u, document.baseURI).origin !== origin; } catch { return true; } })) return 'elsewhere'; }
   if (look) return 'ok';
-  if (this.type !== 'number' && this.maxLength >= 0 && this.maxLength < s.length) return 'short';
+  if (this.type !== 'number' && this.maxLength >= 0 && this.maxLength < s.length) return 'lost';
   this.focus(); if (this.select) this.select();
   if (this.getRootNode().activeElement !== this) return 'lost';
   const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
+  const was = new Map([...document.querySelectorAll('input, textarea')].map(el => [el, el.value])), method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;
+  if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
   if (!document.execCommand('insertText', false, s) || bare(this.value) !== bare(s)) set(this, s);   // a box that takes no typing gets the value put in directly
   if (bare(this.value) === bare(s)) return 'ok';
-  for (const el of new Set([this, ...document.querySelectorAll('input, textarea')])) if (el === this ? el.value : bare(el.value).includes(bare(s))) set(el, '');
+  for (const el of new Set([this, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || bare(el.value).includes(bare(s)))) set(el, old); }
+  if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method);
   return 'lost'; }`;
 const FRAME = 'that box sits in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself';
 // What each word from the page means for the agent. Shared with the owner's Chrome (gateway/server.mjs).
@@ -577,8 +583,7 @@ export const NUMBER_SAYS = {
   search: ['not_a_box', 'that is a search box: the vault types no document number into one'],
   address: ['not_a_box', 'that box sits in a form that sends its fields in the page address, where they stay in the history and can be read. The vault types no document number into one'],
   elsewhere: ['not_a_box', 'that box sits in a form that sends to another site, so nothing was typed'],
-  short: ['does_not_fit', 'the box takes fewer characters than the number has, so nothing was typed: this is probably not the box for it'],
-  lost: ['not_taken', 'the box did not keep the number, so the vault emptied it again. It may want another format (as=saved types it exactly as the owner saved it), or it is not the box for it'],
+  lost: ['not_taken', 'that box did not take the number, and nothing of it is left on the page. It may not be the box for it, or the form may want it as the owner wrote it (as=saved types it exactly as saved)'],
   late: ['not_taken', 'the page was too busy to take the number in time; nothing was typed. Try once more'],
   gone: ['wrong_page', 'the page changed while the vault looked at that box. Run vault see again, then try once more'],
 };
@@ -595,8 +600,7 @@ export async function numberBox(tab, ref, origin) {
 }
 export async function fillNumber(tab, ref, number, origin) {
   const field = { id: ref, frameId: await tab.mainFrameId() };
-  let word = 'late';   // a page that goes away while it is asked holds nothing any more
-  for (let i = 0; i < 8 && word === 'late'; i++) word = await inPage(tab, field, NUMBER, number, origin, Date.now() + 30e3).catch(() => 'lost');
+  const word = await inPage(tab, field, NUMBER, number, origin, Date.now() + 30e3).catch(() => 'lost');   // once: a page that goes away while it is asked holds nothing any more, and one too busy for 30 seconds is not asked again
   if (word !== 'ok') return said(word);
   tab.numbered.add(ref);
   return { result: 'filled' };
