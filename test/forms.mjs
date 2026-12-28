@@ -44,7 +44,7 @@ const PAGES = other => ({
     <form method="post" action="/wrong"><label>By button <input name="fm"></label><button type="submit" formmethod="get" formaction="/find">Go</button></form>
     <form method="post" action="${other()}/steal"><label>Elsewhere <input name="away"></label><button type="submit">Go</button></form><a href="/tax">A link</a>`),
   // A form that says nothing about how it is sent, and has no script: the browser would send it by address.
-  '/plain': page('Plain', `<form action="/plain"><label>ID number <input name="id"></label><label>Tiny <input name="tiny" maxlength="3"></label><button type="submit">Send</button></form>`),
+  '/plain': page('Plain', `<form action="/plain"><label>ID number <input name="id"></label><label>Tiny <input name="tiny" maxlength="3"></label><label>Odd <input name="odd" oninput="this.value = this.value.slice(0, 2)"></label><button type="submit">Send</button></form>`),
   // The allowed site's page with another site's form inside it, and with its own form inside it.
   '/framed': page('Framed', `<iframe src="${other()}/udyam" width="600" height="200"></iframe><iframe src="/udyam" width="600" height="200"></iframe>`),
   '/opens': page('Opens', '<a href="/udyam" target="_blank">Open the form</a>'),

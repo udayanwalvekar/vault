@@ -186,9 +186,9 @@ try {
 
   // 13. A form that says nothing about how it is sent, and that the browser itself sends: the number never gets into an address.
   // (First a number that does not fit, in the same form: that form is then sent as it always was, by address, with nothing of the vault's in it.)
-  let tiny; [view, id, tiny] = await at(t, A.origin + '/plain', box('ID number'), box('Tiny')); const refusedFirst = await fill(t, tiny, 'PAN card', { for: 'me' });
+  let tiny, oddBox; [view, id, tiny, oddBox] = await at(t, A.origin + '/plain', box('ID number'), box('Tiny'), box('Odd')); const refusedFirst = await fill(t, tiny, 'PAN card', { for: 'me' }), refusedNext = await fill(t, oddBox, 'PAN card', { for: 'me' });
   await call('type', { tab: t, ref: id, text: 'hello' }); await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Send"/) }); await sleep(700);
-  check('a number that was refused leaves the form to be sent as it was before', refusedFirst.result === 'not_taken' && A.asked.some(u => u.startsWith('/plain?') && u.includes('id=hello')) && !A.posts.some(p => p.path === '/plain'), `${refusedFirst.result}; asked: ${A.asked.filter(u => u.startsWith('/plain?')).join(' ')}`);
+  check('a number that was refused, before or after it was typed, leaves the form to be sent as it was before', refusedFirst.result === 'not_taken' && refusedNext.result === 'not_taken' && A.asked.some(u => u.startsWith('/plain?') && u.includes('id=hello')) && !A.posts.some(p => p.path === '/plain'), `${refusedFirst.result}; asked: ${A.asked.filter(u => u.startsWith('/plain?')).join(' ')}`);
   [view, id] = await at(t, A.origin + '/plain', box('ID number')); r = await fill(t, id, 'PAN card', { for: 'me' });
   await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Send"/) }); await sleep(700);
   check('a form the browser would send by address is sent in the body instead: no address ever carries a number', r.result === 'filled' && A.posts.some(p => p.path === '/plain' && p.fields.id === PAN) && !SECRETS.some(anywhere) && !(await call('tabs')).tabs.some(x => SECRETS.some(s => x.url.includes(s))), `${r.result}; sent as a POST: ${A.posts.some(p => p.path === '/plain')}`);
@@ -238,8 +238,9 @@ try {
       osascript() { cat > /dev/null; printf '%s\\n' "$@" > '${SHOWN}'; [ "$WINDOW" = fail ] && return 1; printf '%s\\n' "$WINDOW"; }
       export -f id stat sudo launchctl osascript; export WINDOW=${JSON.stringify(window)}; /bin/bash "$0" "$@"; echo "<<ended $?>>"`, run = ['/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args];
     // python: a terminal of its own that takes typing from a pipe. Without one: a session with no terminal, like an agent's shell.
-    const p = terminal ? spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', ...run], { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES })
-      : spawn(run[0], run.slice(1), { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const as = { PATH: process.env.PATH, SUDO_USER: userInfo().username, ASKED: '1' };   // ASKED: as if it came in from outside. Only the command's own --owner-asked may set it
+    const p = terminal ? spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', ...run], { env: as, cwd: FILES })
+      : spawn(run[0], run.slice(1), { env: as, cwd: FILES, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', seen = 0, busy = false; const late = setTimeout(() => p.kill('SIGKILL'), 60000);
     const next = async () => { if (busy || !answers.length || !out.slice(seen).includes(answers[0][0])) return; busy = true; const [ask, text] = answers.shift(); seen = out.indexOf(ask, seen) + ask.length; await sleep(400); p.stdin.write(text + '\n'); busy = false; next(); };
     const hear = d => { out += d; next(); if (/<<ended \d+>>/.test(out)) p.kill('SIGKILL'); };   // said by the shell itself once the command is over
