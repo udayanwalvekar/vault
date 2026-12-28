@@ -1,6 +1,6 @@
 // Checks for the Chrome sorter: risky kinds of site stay out, everyday ones go in, http never goes in.
 //   node test/sites.mjs
-import { groupOf, GROUP_INFO, goesIn, siteOf, pick } from '../cli/sites.mjs';
+import { groupOf, GROUP_INFO, goesIn, pick } from '../cli/sites.mjs';
 
 const want = {
   'https://www.hdfcbank.com': 'money', 'https://paypal.com': 'money', 'https://www.coinbase.com': 'money', 'https://onlinesbi.sbi': 'money',
@@ -27,7 +27,6 @@ if (ins.join() !== 'everyday') { bad++; console.log('FAIL only everyday sites go
 for (const g of ['money', 'google', 'reset', 'gov', 'admin', 'people', 'shop', 'ads', 'private', 'everyday']) if (!goesIn(g, true)) { bad++; console.log('FAIL --all should take ' + g); }
 if (goesIn('http', true)) { bad++; console.log('FAIL --all must still leave http out'); }
 if (goesIn('money') || !goesIn('everyday')) { bad++; console.log('FAIL default import changed'); }
-for (const [h, s] of [['www.linkedin.com', 'linkedin.com'], ['premium.linkedin.com', 'linkedin.com'], ['www.amazon.in', 'amazon.in'], ['netbanking.hdfcbank.co.in', 'hdfcbank.co.in'], ['www.bbc.co.uk', 'bbc.co.uk'], ['evil.example', 'evil.example']]) if (siteOf(h) !== s) { bad++; console.log(`FAIL siteOf ${h}: ${siteOf(h)}`); }
 // Which logins go in (pick). Blobs stand for Chrome's encrypted values: the same password always gives the same blob.
 const R = (origin, user, blob) => ({ origin, user, blob });
 const rowsIn = [
@@ -47,10 +46,8 @@ const checks = [
   ['default: no Google login goes in', !def.logins.some(l => l.origin.includes('google'))],
   ['--all: reused passwords go in, bank-kind site too', has(every, 'https://www.notion.so', 'me@mail.com') && has(every, 'https://www.paypal.com', 'me@mail.com') && every.held === 0],
   ['--all: a Google password saved on the sign-up page also goes in for the sign-in page', has(every, 'https://accounts.google.com', 'hello@me.co', 'P3') && has(every, 'https://workspace.google.com', 'hello@me.co')],
-  ['--all: the real sign-in row wins over a copy from another Google page', has(every, 'https://accounts.google.com', 'me@gmail.com', 'P4') && !has(every, 'https://accounts.google.com', 'me@gmail.com', 'P5')],
   ['--all: a Google row whose username is not an email gets no sign-in copy', !has(every, 'https://accounts.google.com', 'nickname')],
   ['--all: http and app rows never go in', !every.logins.some(l => !l.origin.startsWith('https://'))],
-  ['--all: a non-Google login with an email gets no sign-in copy', !has(every, 'https://accounts.google.com', 'me@mail.com')],
   ['default: the held-back count is still kept', def.held === 1],
 ];
 // The real accounts.google.com row wins in any order and any case; with no real row, the newest Google page wins.

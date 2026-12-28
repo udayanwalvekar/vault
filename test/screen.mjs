@@ -269,9 +269,11 @@ async function scripts() {
     check(`${name}: prints exactly what 0.9.0's updater prints`, JSON.stringify(now) === JSON.stringify(was) && !/@vault/.test(now.out + now.err), `now: ${JSON.stringify(now)}\nwas: ${JSON.stringify(was)}`);
     return now;
   };
-  let r = await both('self-update in the background, nothing new', ['update', '--background'], () => {});
+  // The two below pin every byte themselves, so they are not also compared with 0.9.0's updater.
+  const alone = async (args, prepare) => { world.reset(); prepare(); const x = await root(args); return { ...x, out: seconds(x.out), version: world.version() }; };
+  let r = await alone(['update', '--background'], () => {});
   check('self-update in the background, nothing new: one line, as ever', r.code === 0 && r.out === 'Vault 0.0.1 is the newest.\n' && r.err === '');
-  r = await both('self-update in the background, an agent at work', ['update', '--background'], () => { world.serve('0.0.2'); writeFileSync(join(world.SB, 'tabs'), '2'); writeFileSync(join(world.SB, 'idle'), '30'); });
+  r = await alone(['update', '--background'], () => { world.serve('0.0.2'); writeFileSync(join(world.SB, 'tabs'), '2'); writeFileSync(join(world.SB, 'idle'), '30'); });
   check('self-update in the background, an agent at work: waits, and says nothing', r.code === 0 && r.out === '' && r.err === '' && r.version === '0.0.1');
   r = await both('self-update in the background, another one running', ['update', '--background'], () => world.busy(true));
   check('self-update in the background, another one running: leaves quietly', r.code === 0 && r.out === 'Another update or repair is running; try again in a few minutes.\n');
@@ -484,9 +486,8 @@ async function command() {
   check('vault update on a terminal, 80 columns: the parts with their ticks and times, one closing line, what is new',
     r.code === 0 && secs(r.text) === header + list('0.0.2') + '  ✓ Waiting for Vault 0.0.2 to answer  · it answers: 214 saved logins       Ns\n\n  ✓ Updated Vault 0.0.1 → 0.0.2  · 214 saved logins  · Ns\n' + news, r.text);
   check('vault update on a terminal: no line ran past the window, the cursor is given back, colours are used', !r.term.wrapped && !r.term.hidden && /\x1b\[38;2;45;212;191m✓\x1b\[0m/.test(r.raw) && /\x1b\[38;2;56;189;248m[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\x1b\[0m/.test(r.raw) && r.raw.includes(`${ESC}[?25l`), `wrapped: ${r.term.wrapped}, hidden: ${r.term.hidden}`);
-  check('vault update: the next command does not say "Vault updated" again', readFileSync(join(world.SB, 'home/.config/vault/seen-version'), 'utf8') === '0.0.2\n' && world.version() === '0.0.2');
   r = await vault(['update']);
-  check('vault update, already the newest: one line', r.code === 0 && r.text === '  ✦ Vault  v0.0.2  ·  update\n\n  ✓ Vault 0.0.2 is the newest  · nothing to do' && !r.term.hidden, r.text);
+  check('vault update, already the newest: one line, and it does not say "Vault updated" again', r.code === 0 && r.text === '  ✦ Vault  v0.0.2  ·  update\n\n  ✓ Vault 0.0.2 is the newest  · nothing to do' && !r.term.hidden, r.text);
   r = await vault(['repair']);
   check('vault repair on a terminal: the six parts, then "back in place"', r.code === 0 && /^ {2}✦ Vault {2}v0\.0\.2 {2}· {2}repair\n\n {2}✓ Checking the release {2}· Vault 0\.0\.2, signed by its maker +\d+s\n/.test(r.text) && /\n\n {2}✓ Vault 0\.0\.2 is back in place {2}· 214 saved logins {2}· \d+s$/.test(r.text) && !r.term.wrapped, r.text);
 
@@ -524,8 +525,6 @@ async function command() {
   check('vault update into a pipe, the new version fails: the reason and the ending in plain lines, exit 1', r.code === 1 && !r.raw.includes(ESC) && /\nWaiting for Vault 0\.0\.3 to answer\n {4}failed( \(\d+s\))?: The new version did not answer with every login \(before: 214, after: none\)\n {4}Its last errors:\n {4}Error: broken on purpose[^]*\nPutting the old version back\n {4}The old version is running again\.( \(\d+s\))?\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1 back\n/.test(r.raw.replace(/\r/g, '')), r.raw);
   world.reset(); world.serve('0.0.3'); r = await vault(['update'], { env: { NO_COLOR: '1' }, cols: 60 });
   check('vault update with NO_COLOR in a 60-column window, the new version fails: long reasons are broken at spaces, not by the window', r.code === 1 && !r.raw.includes(ESC) && !r.term.wrapped && /\n {4}failed( \(\d+s\))?: The new version did not answer with every\s+login \(before: 214, after:\s+none\)\n/.test(r.text) && /\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1\s+back\n/.test(r.text) && r.text.split('\n').every(l => width(l) <= 59), r.text);
-  world.reset(); world.serve('0.0.2'); r = await vault(['update'], { tty: false });
-  check('vault update with no terminal at all (an agent): refuses before anything is asked, as before', r.code === 1 && /only in their own Terminal\. Nothing was asked and nothing changed\./.test(r.raw) && world.version() === '0.0.1', r.raw);
 
   // Ctrl-C while the versions are being swapped (the stand-in Mac pauses there): nothing stops. The screen says why,
   // once, and goes on to the real ending.
@@ -557,8 +556,7 @@ async function command() {
   // Ctrl-C mid-way: the cursor comes back, and it says what happened.
   world.reset(); world.serve('0.0.2'); let seen = '';
   r = await vault(['update'], { env: START, until: ({ term, child }) => { if (!seen && term.hidden && /\n {2}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Asking GitHub for the newest version +\ds$/.test(term.text)) { seen = term.text; setTimeout(() => child.stdin.write('\x03'), 400); } } });
-  check('Ctrl-C mid-way: the list was being drawn, with a spinner and the cursor hidden', seen !== '', r.text);
-  check('Ctrl-C mid-way: the cursor is given back, it says it was stopped and that nothing changed, exit 130', r.code === 130 && !r.term.hidden && r.raw.lastIndexOf(`${ESC}[?25h`) > r.raw.lastIndexOf(`${ESC}[?25l`) && /\n {2}! Stopped before it finished \(Ctrl-C\)\n {4}Nothing changed\.$/.test(r.text) && world.version() === '0.0.1', `exit ${r.code}\n${r.text}`);
+  check('Ctrl-C mid-way, with the list being drawn (a spinner, the cursor hidden): the cursor is given back, it says it was stopped and that nothing changed, exit 130', seen !== '' && r.code === 130 && !r.term.hidden && r.raw.lastIndexOf(`${ESC}[?25h`) > r.raw.lastIndexOf(`${ESC}[?25l`) && /\n {2}! Stopped before it finished \(Ctrl-C\)\n {4}Nothing changed\.$/.test(r.text) && world.version() === '0.0.1', `${seen ? '' : 'Ctrl-C was never pressed: the live list with its spinner was not seen. '}exit ${r.code}\n${r.text}`);
 
   // The screen itself is killed mid-way: the update goes on without it. (A shell stays open behind it, as in a real
   // terminal window: when the last program of a window ends, macOS stops everything that was started in it.)

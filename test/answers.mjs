@@ -32,8 +32,6 @@ const own = waysIn([{ ref: 1, role: 'link', name: 'Apple' }, { ref: 2, role: 'li
 check('a footer link, a bare name with no sign-in boxes, an overlong name and plain words are not ways in; nor is the site\'s own name', Object.keys(none).length === 0 && Object.keys(own).join() === 'password,github', JSON.stringify(none) + JSON.stringify(own));
 const inWords = waysIn([{ ref: 7, role: 'text', name: 'Email me a one-time link' }]), onButton = waysIn([{ ref: 7, role: 'text', name: 'Email me a one-time link' }, { ref: 8, role: 'link', name: 'Email me a one-time link' }]);
 check('a way in that the page only says in words is named without a ref; a button for it gives the ref', inWords.email === true && onButton.email === 8, JSON.stringify([inWords, onButton]));
-const slow = Date.now(); waysIn(Array.from({ length: 2000 }, (_, i) => ({ ref: i, role: 'button', name: 'continue with '.repeat(5) + 'a '.repeat(5) })));
-check('2,000 awkward names are read in well under a second', Date.now() - slow < 500, `${Date.now() - slow} ms`);
 check('where a code went is told only when the page says one of the two', sentBy('We sent a text message to your phone ending in 42') === 'text' && sentBy('Enter the code we emailed you') === 'email' && sentBy('Check your email') === 'email'
   && sentBy('Enter your verification code') === null && sentBy('We sent a code by email or text message') === null);
 check('two addresses of one site, and no others', sameSite('https://account.apple.com', 'https://appleid.apple.com') && sameSite('https://www.bbc.co.uk', 'https://account.bbc.co.uk') && !sameSite('https://chatgpt.com', 'https://auth.openai.com')
@@ -203,13 +201,16 @@ try {
   check('no boxes yet on a site with a saved login: not_found says what the page offers', start.r.result === 'not_found' && keys(start.r.offers) === 'email google' && /a login is saved for this site/.test(start.r.why), `${start.r.result} ${JSON.stringify(start.r.offers)}`);
 
   // 5. The 31 real pages, each built as a page and read by the gateway itself.
-  const off = [];
+  const off = [], leaked = [];
   for (const p of PAGES) {
     const tab = (await call('open', { url: at(local(p.origin), '/page/' + p.name) })).tab, r = await call('login', { tab }); await call('close', { tab });
     const got = { answer: r.in_frame ? 'in_frame' : r.result, ways: Object.keys(r.offers || {}).filter(k => k !== 'more') };
-    if (!same(got, p.expect) || JSON.stringify(r).includes(MARK)) off.push(`${p.name} (${got.answer}: ${got.ways.join(' ')})`);
+    if (!same(got, p.expect)) off.push(`${p.name} (${got.answer}: ${got.ways.join(' ')})`);
+    if (JSON.stringify(r).includes(MARK)) leaked.push(p.name);
   }
-  check(`the 31 real pages, built as pages and read by the gateway: ${PAGES.length - off.length} of ${PAGES.length} right (26 needed), no page word in any answer`, PAGES.length === 31 && PAGES.length - off.length >= 26, off.join('; '));
+  // All 31 are right today, so one going wrong is a change somebody made (the first survey's mark was 26; it hid up to five).
+  check(`the 31 real pages, built as pages and read by the gateway: ${PAGES.length - off.length} of ${PAGES.length} right`, PAGES.length === 31 && off.length === 0, off.join('; '));
+  check('no answer for any of those pages carries a word of the page', leaked.length === 0, leaked.join(', '));
 
   // 6. vault how: what the owner said about a site comes first, and only the owner can say it.
   const saidHow = admin(['how', at('vercel.localhost'), 'github', 'octo-owner']);

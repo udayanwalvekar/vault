@@ -100,7 +100,7 @@ try {
   r = await signIn('plain');
   check('at most 5 sign-ins an hour', r.result === 'capped' && /outside/.test(r.why), `${r.result}: ${r.why}`);
   await call('close', { tab: left });
-  check('the vault lets go of that browser, which stays open', await pages() === own);
+  check('the vault closes its tab in that browser and holds none there, and the browser stays open', await pages() === own && !(await call('tabs')).tabs.some(x => x.in));
 
   // A password that also opens an account that stays home is not typed outside, in any of its forms of login.
   await newHour(); r = await signIn('spa'); const fine = r.result;

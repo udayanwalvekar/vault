@@ -141,11 +141,14 @@ export class Store {
   }
   async addDoc({ name, whose, until, number, files }) {
     const old = this.findDocs(name, whose)[0];
+    // A new scan of a document keeps the number saved for it (and who saved it), as it keeps its sites: with the number
+    // gone, an agent could save one of its own, which is allowed only where none is saved.
+    const carried = !number && old?.number; if (carried) number = await this.docNumber(old);
     const id = randomBytes(8).toString('hex');
     for (const [i, f] of files.entries()) await exec(['put', this.dir, DOCNAME(id), 'file ' + i], f.data);
     if (number) await exec(['put', this.dir, DOCNAME(id), 'number'], number);
     // Sites the owner allowed this document on (vault docs allow) stay with it when the owner replaces its files.
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(old?.sites?.length ? { sites: old.sites } : {}) };
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}) };
     this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };

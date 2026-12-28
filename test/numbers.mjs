@@ -387,6 +387,13 @@ try {
   check('at most 30 numbers an hour are typed; after that nothing is', used < 30 && n === 30 && last.result === 'capped' && capped.result === 'capped' && await held(A, '/tax aadhaar') === '', `${used} before, capped at ${n}: ${last?.why}`);
 
   // 18. The agent never got a number: not in any reply, the log, or what the gateway printed. The log names the document.
+  // The owner files a new scan of a document that has a number and is allowed on a site: both stay with it. (Found reading
+  // the tests, 29 Dec: the number was dropped, and where none is saved an agent may save one of its own.)
+  const INSURED = 'IN' + digits(10); addDoc('Insurance card', 'me', INSURED); admin(['docs', 'allow', A.origin, 'me', 'Insurance card']);
+  const rescan = addDoc('Insurance card', 'me'), keptDoc = (await call('docs')).documents.find(d => d.name === 'Insurance card') || {};
+  const own = cli(['docs', 'number', 'Insurance card', '--stdin'], 'IN0000000000');
+  check('a new scan of a document keeps its saved number and its sites, so an agent still can\'t put a number of its own there', /^Replaced /.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
+    && JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number === INSURED && /^ERR /.test(own), `${rescan.slice(0, 40).trim()}; number saved: ${keptDoc.number_saved}; an agent's own number: ${own.slice(0, 50).trim()}`);
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
   const leaks = all.filter(x => [...SECRETS, ECHOED].some(s => x.includes(s))), lines = log0.split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever holds a number, or how long one is', leaks.length === 0 && !all.some(x => /"(length|digits|characters)":\s*\d/.test(x)) && A.saw.size > 8, `leaks ${leaks.length}`);
