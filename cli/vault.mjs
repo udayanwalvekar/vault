@@ -3,7 +3,7 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -99,15 +99,14 @@ function asOwner(args, { asked = false, quiet = false } = {}) {
 if (!cmd || ['help', '--help', '-h'].includes(cmd)) { console.log(HELP); process.exit(cmd ? 0 : 1); }
 if (['version', '--version', '-v'].includes(cmd)) { console.log(VERSION); process.exit(0); }
 // Claude Code's check (set up by cli/agents.mjs): it answers on stdout and never fails.
-if (cmd === 'hook') { if (!asRoot) await (await import('./hook.mjs')).run(rest[0]); process.exit(0); }
-await keepUp();
+if (cmd === 'hook') { if (!asRoot && rest[0] === 'post') await (await import('./hook.mjs')).run(); process.exit(0); }
 // vault nudges on | off: whether Vault reminds your agents to use it. Your own files, so no password.
 if (cmd === 'nudges') {
   if (asRoot) { console.error('vault: run vault nudges as yourself, not with sudo'); process.exit(1); }
-  const said = (await import('./agents.mjs')).nudges(rest[0], { app: APP });
-  if (said === null || rest.length > 1) { console.error('usage: vault nudges [on|off]'); process.exit(1); }
-  console.log(said); process.exit(0);
+  if (rest.length > 1 || ![undefined, 'on', 'off'].includes(rest[0])) { console.error('usage: vault nudges [on|off]'); process.exit(1); }
+  console.log((await import('./agents.mjs')).nudges(rest[0], { app: APP })); process.exit(0);
 }
+await keepUp();
 
 if (cmd === 'docs' && rest.length) process.exit(await docsCommand(rest));
 // vault share <site> <port|off> is the owner's; vault share and vault share tab=N are for agents.
@@ -172,13 +171,17 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
+  const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);
   if (cmd === 'uninstall' && code === 0) {
-    try { (await import('./agents.mjs')).sync({ app: APP, nudges: false }); } catch {}   // its note and check leave Claude Code and Codex
+    try { agents.sync({ app: APP, nudges: false }); } catch {}   // its note and check leave Claude Code and Codex
     for (const base of ['.claude/skills', '.codex/skills']) {
       const dir = join(homedir(), base, 'vault'); if (existsSync(join(dir, '.from-vault'))) rmSync(dir, { recursive: true, force: true });
     }
-    rmSync(join(homedir(), '.config/vault/seen-version'), { force: true });
+    // What Vault kept for itself there. The owner's own notes.md stays, and so the folder, unless it is empty.
+    const conf = join(homedir(), '.config/vault');
+    for (const f of ['seen-version', 'nudges-off', 'chats']) rmSync(join(conf, f), { recursive: true, force: true });
+    try { rmdirSync(conf); } catch {}
   }
   process.exit(code);
 }
@@ -235,6 +238,10 @@ async function docsCommand([action, ...args]) {
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
+  let whose = flags.for === undefined ? (action === 'add' ? 'me' : '-') : flags.for.trim();
+  if (flags.for !== undefined && ['-', 'owner'].includes(whose.toLowerCase())) return bad('--for takes a company or person name, or me for yours');
+  if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
+  if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
   if (action === 'allow') {
     // The site first, then the documents agents may put into upload boxes there, or off. Yours: it asks for Touch ID.
     const [site, ...names] = pos;
@@ -242,17 +249,10 @@ async function docsCommand([action, ...args]) {
     if (!ok) return bad('give the site as https://host, then the documents');
     if (flags.until !== undefined) return bad('allow takes no --until');
     if (!names.length) return bad('name the documents agents may use there, like "PAN card", or off to stop');
-    let who = flags.for === undefined ? '-' : flags.for.trim();
-    if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(who.toLowerCase())) who = 'me';
-    if (!who || who.length > 40) return bad('--for takes a name of up to 40 characters');
-    return asOwner(['docs', 'allow', site, who, ...names]);
+    return asOwner(['docs', 'allow', site, whose, ...names]);
   }
   const [name, ...files] = pos;
   if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
-  let whose = flags.for === undefined ? (action === 'add' ? 'me' : '-') : flags.for.trim();
-  if (flags.for !== undefined && ['-', 'owner'].includes(whose.toLowerCase())) return bad('--for takes a company or person name, or me for yours');
-  if (['me', 'mine', 'my', 'you', 'yours', 'self'].includes(whose.toLowerCase())) whose = 'me';
-  if (!whose || whose.length > 40) return bad('--for takes a name of up to 40 characters');
   if (action !== 'add') return files.length ? bad('open and remove take only the name') : asOwner(['docs', action, name, whose]);
   if (!files.length) return bad('give at least one file: a PDF or a picture');
   const until = flags.until ?? '-';

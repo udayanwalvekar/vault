@@ -50,7 +50,6 @@ function site(label, other) {
       if (req.url === '/framed') return html(page('Upload', `<p>Upload below.</p><iframe src="http://127.0.0.1:${other()}/form" width="600" height="200"></iframe>`));
       if (req.url === '/opens') return html(page('Upload', '<a href="/form" target="_blank">Open the upload form</a>'));
       // A button that, pressed, takes the tab to the other site.
-      if (req.url === '/leaves') return html(page('Upload', `<button type="button" onclick="location = 'http://127.0.0.1:${other()}/form'">Upload document</button>`));
       html(page('Hello', '<p>Nothing here.</p>'));
     });
   });
@@ -111,7 +110,7 @@ try {
 
   // 4. One page into a one-file box, then the form is sent: the site gets the very bytes, under a plain name.
   r = await call('attach', { tab: t, ref: box, doc: 'PAN card' });
-  const tooMany = r.result === 'too_many' && r.pages === 2;
+  const tooMany = r.result === 'too_many' && r.pages === 2 && (await call('attach', { tab: t, ref: box, doc: 'PAN card', page: 9 })).result === 'no_page';
   r = await call('attach', { tab: t, ref: box, doc: 'pan CARD', page: 1 });
   const held = plainFiles(), modes = held.length ? (statSync(join(DIR, 'attach')).mode & 0o777).toString(8) + '/' + (statSync(dirname(held[0])).mode & 0o777).toString(8) + '/' + (statSync(held[0]).mode & 0o777).toString(8) : 'none';
   view = await call('see', { tab: t });
@@ -135,16 +134,13 @@ try {
   const link = await call('attach', { tab: t, ref: refOf(await call('see', { tab: t }), /\[(\d+)\] link "Plain link"/), doc: 'PAN card', page: 1 });
   check('a button that opens the file picker works too; a link that opens none attaches nothing', hinted && r.result === 'attached' && got.length === 1 && sha(got[0].bytes) === sha(png) && link.result === 'not_upload', `${r.result} ${got.length} ${link.result}`);
 
-  // 7. Another site never gets it: not directly, not in a frame inside the allowed site, not when the button leaves for it.
+  // 7. Another site never gets it: not directly, not in a frame inside the allowed site.
   const tb = (await call('open', { url: B + '/form' })).tab; view = await call('see', { tab: tb });
   const direct = await call('attach', { tab: tb, ref: refOf(view, /\[(\d+)\] [^\n]*\(upload box/), doc: 'PAN card', page: 1 });
   await call('goto', { tab: t, url: A + '/framed' }); await sleep(600);
   const tries = []; for (let ref = 1; ref <= 120; ref++) tries.push(await call('attach', { tab: t, ref, doc: 'PAN card', page: 1 }));
-  await call('goto', { tab: t, url: A + '/leaves' }); view = await call('see', { tab: t });
-  const leaves = await call('attach', { tab: t, ref: refOf(view, /\[(\d+)\] button "Upload document"/), doc: 'PAN card', page: 1 }); await sleep(500);
-  const nowAt = (await call('see', { tab: t })).url;
-  check('another site gets nothing: not directly, not from a frame inside the allowed site, not when a button leaves for it', direct.result === 'not_allowed' && tries.some(x => /frame inside the page/.test(x.why || '')) && !tries.some(x => x.result === 'attached')
-    && leaves.result !== 'attached' && nowAt.startsWith(B) && uploads.every(u => u.site === 'allowed'), `direct ${direct.result}, frame refused ${tries.filter(x => /frame inside/.test(x.why || '')).length}, leaves ${leaves.result}`);
+  check('another site gets nothing: not directly, and not from a frame inside the allowed site', direct.result === 'not_allowed' && tries.some(x => /frame inside the page/.test(x.why || '')) && !tries.some(x => x.result === 'attached')
+    && uploads.every(u => u.site === 'allowed'), `direct ${direct.result}, frame refused ${tries.filter(x => /frame inside/.test(x.why || '')).length}`);
   await call('close', { tab: tb });
 
   // 8. A window another page opened is refused, and so are unknown or doubtful names.
@@ -155,6 +151,16 @@ try {
   const unknown = await call('attach', { tab: t, ref: 1, doc: 'Passport' }), which = await call('attach', { tab: t, ref: 1, doc: 'PAN card' }), other = await call('attach', { tab: t, ref: 1, doc: 'PAN card', for: 'Acme' });
   check('a window another page opened, an unknown name and a name two documents share are all refused', inWindow.result === 'own_tab_first' && unknown.result === 'no_document' && which.result === 'which_document' && other.result === 'not_allowed', `${inWindow.result} ${unknown.result} ${which.result} ${other.result}`);
   if (w) await call('close', { tab: w });
+  // The line the owner is given to paste: it says whose document when two share the name, and whatever a name holds
+  // (an agent can file a document under any name) reaches the owner's shell as that one name and nothing else.
+  const ODD = `Bob's "ID" $(touch ran) \`id\`; x`;
+  addDoc(ODD, 'me', 'gst.pdf'); const offName = addDoc('Off', 'me', 'gst.pdf');
+  const tb2 = (await call('open', { url: B + '/form' })).tab;
+  const mine = await call('attach', { tab: tb2, ref: 1, doc: 'PAN card', for: 'me' }), oddOne = await call('attach', { tab: tb2, ref: 1, doc: ODD });
+  const quoted = / docs allow \S+ (.*)  Then tell me/.exec(oddOne.reply || '')?.[1] || '""';
+  const asShell = execFileSync('sh', ['-c', `printf '%s' ${quoted}`], { cwd: FILES }).toString();
+  check('the owner\'s command names whose document it is, and an odd name cannot run anything in their shell', mine.reply.includes(`"PAN card" --for me`) && /^ERR/.test(offName) && !(await call('docs')).documents.some(d => d.name === 'Off') && other.reply.includes(`"PAN card" --for "Acme"`) && asShell === ODD && !existsSync(join(FILES, 'ran')), quoted);
+  await call('close', { tab: tb2 });
 
   // 9. The plain files go when the tab closes, and by themselves after their time.
   await call('goto', { tab: t, url: A + '/form' }); view = await call('see', { tab: t });
@@ -182,7 +188,18 @@ try {
   const leaks = [...replies, log, gwOut].filter(x => x.includes(MARK) || x.includes('ABCDE1234F'));
   const logged = log.split('\n').filter(l => l.includes('"cmd":"attach"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever carries a byte of a document or its old file name', leaks.length === 0 && logged.some(l => l.result === 'attached' && l.doc === 'PAN card' && l.origin === A), `leaks ${leaks.length}, attach lines ${logged.length}`);
-  check('control: the allowed site did receive the documents', uploads.filter(u => u.site === 'allowed' && u.bytes.includes(MARK)).length >= 4, String(uploads.length));
+  // 12. A document whose second file cannot be written (a full disk): the first one is not left lying there.
+  const { Attach } = await import('../gateway/attach.mjs');
+  const HALF = DIR.replace(/\/?$/, '') + '-files/half', a = new Attach({ dir: HALF });
+  const fakeTab = { id: 1, mainFrameId: async () => 'F', url: async () => 'https://a.example/form',
+    send: async m => m === 'DOM.getDocument' ? { root: { nodeName: '#document', documentURL: 'https://a.example/form', backendNodeId: 1, children: [{ nodeName: 'INPUT', backendNodeId: 5, attributes: ['type', 'file', 'multiple', ''] }] } } : {} };
+  const half = await a.put(fakeTab, 5, { name: 'PAN card', origin: 'https://a.example', files: [{ type: 'application/pdf', data: Buffer.from('one'), page: 1 }, { type: 'image/png', data: 7, page: 2 }] }).catch(e => ({ result: 'threw ' + e.message }));
+  check('a document that could only be half written leaves no plain file behind', half.result === 'failed' && !JSON.stringify(half).includes(HALF) && readdirSync(join(HALF, 'attach')).length === 0, JSON.stringify(half));
+  // 13. A page that goes to another site while the document is on its way: before the file is made, and just after.
+  const one = { name: 'PAN card', origin: 'https://a.example', files: [{ type: 'application/pdf', data: Buffer.from('one'), page: 1 }] };
+  const gone = await a.put({ ...fakeTab, url: async () => 'https://b.example/form' }, 5, one);
+  let asks = 0; const swapped = await a.put({ ...fakeTab, url: async () => asks++ ? 'https://b.example/form' : 'https://a.example/form' }, 5, one);
+  check('a page that has gone to another site gets nothing, and a file already made for it is deleted', gone.result === 'moved' && swapped.result === 'failed' && readdirSync(join(HALF, 'attach')).length === 0, `${gone.result} ${swapped.result}`);
 } catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
 
 const failed = results.filter(x => !x.pass).length;

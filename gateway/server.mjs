@@ -59,7 +59,7 @@ const browser = await new Browser({ profile: join(DIR, 'profile'), headless: pro
 const tabs = new Map(); let nextTab = 1;
 // Documents on their way into an upload box (vault attach): plain files only the vault account can open, for ten minutes.
 const attach = new Attach({ dir: DIR }); const docUses = []; let attaching = Promise.resolve();
-const DOC_USES_PER_HOUR = ALLOW_HTTP_LOCAL ? 200 : 20;
+const DOC_USES_PER_HOUR = 20;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
 const fills = (() => { try { return JSON.parse(readFileSync(CAPS_FILE, 'utf8')); } catch { return []; } })();
@@ -332,17 +332,24 @@ const COMMANDS = {
     if (!found.length) return { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` };
     if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
     const d = found[0], origin = originOf(await t.url());
-    const allow = `vault docs allow ${origin} "${d.name}"${d.whose ? ' --for "' + d.whose + '"' : ''}`;
-    if (!origin || !d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached`, reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allow}  Then tell me to carry on.` };
+    if (!/^https?:/.test(origin || '')) return { result: 'not_upload', why: 'this tab is not on a website: open the form first' };
+    // The owner pastes this line into a Terminal, and an agent may have chosen the name: anything but plain words is quoted whole.
+    const q = s => /^[\w .,()+-]+$/.test(s) ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;
+    const allow = `vault docs allow ${/^[\w.:\/-]+$/.test(origin) ? origin : q(origin)} ${q(d.name)}${d.whose ? ' --for ' + q(d.whose) : store.findDocs(d.name).length > 1 ? ' --for me' : ''}`;
+    if (!d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached`, reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allow}  Then tell me to carry on.` };
     const n = d.files.length, p = page === undefined ? 0 : Number(page);
     if (page !== undefined && !(Number.isInteger(p) && p >= 1 && p <= n)) return { result: 'no_page', pages: n, why: `"${d.name}" has ${n} file${n === 1 ? '' : 's'}: page=1${n > 1 ? ' to page=' + n : ''}` };
-    const hourAgo = Date.now() - 3600e3; while (docUses.length && docUses[0] < hourAgo) docUses.shift();
-    if (docUses.length >= DOC_USES_PER_HOUR) return { result: 'capped', why: `at most ${DOC_USES_PER_HOUR} documents an hour go into upload boxes` };
-    docUses.push(Date.now());
-    // One at a time: the file picker a click opens must be this command's own.
+    // One at a time: the file picker a click opens must be this command's own, and the hour's count is read and added to in turn.
     const run = attaching.catch(() => {}).then(async () => {
+      const hourAgo = Date.now() - 3600e3; while (docUses.length && docUses[0] < hourAgo) docUses.shift();
+      if (docUses.length >= DOC_USES_PER_HOUR) return { result: 'capped', why: `at most ${DOC_USES_PER_HOUR} documents an hour go into upload boxes` };
+      if (t.busy) throw new Error(BUSY);   // a sign-in began on this tab while this waited its turn
       t.busy = true;
-      try { return await attach.put(t, Number(ref), { name: d.name, origin, files: await store.docFiles(d, p) }); } finally { t.busy = false; }
+      try {
+        const r = await attach.put(t, Number(ref), { name: d.name, origin, files: await store.docFiles(d, p) });
+        if (r.result === 'attached') docUses.push(Date.now());   // a wrong ref costs nothing
+        return r;
+      } finally { t.busy = false; }
     });
     attaching = run; return run;
   },
@@ -359,7 +366,7 @@ const COMMANDS = {
   },
   // The other browsers the owner lets the vault sign in to directly.
   async browser() { return { browsers: [...outside.list().map(e => ({ in: e.port })), ...(chrome.paired ? [{ in: 'chrome', open: chrome.up }] : [])] }; },
-  async lock() { cutAway(); chrome.cut(); attach.dropAll(); await store.lock(); return { locked: true }; },
+  async lock() { cutAway(); chrome.cut(); await store.lock(); await attaching.catch(() => {}); attach.dropAll(); return { locked: true }; },   // a document on its way in is let finish, then its plain copy goes too
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
   // vault login in=9224 url=<sign-in page>: signs in inside that browser, in a tab of the vault's own there, closed when
@@ -552,7 +559,7 @@ const ADMIN_SOCK = join(DIR, 'admin.sock');
 const DOC_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/heic', 'image/webp', 'image/tiff', 'image/gif'];
 const DOC_FILE_MAX = 20 << 20, DOC_ALL_MAX = 60 << 20, DOC_BODY_MAX = Math.ceil(DOC_ALL_MAX * 4 / 3) + (1 << 20);
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
-const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CONTROL.test(n) && n !== '-';
+const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CONTROL.test(n) && n !== '-' && n.trim().toLowerCase() !== 'off';   // off is the word that stops a site
 // whose on the wire: 'me' = the owner's own, '-' = not said (any, when opening), else a company or person.
 const docWhose = w => w === 'me' ? '' : w === '-' || w === undefined ? undefined : String(w);
 let docsQueue = Promise.resolve();   // one document action at a time, so two saves of one name can't both keep theirs
@@ -696,7 +703,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else res = { error: 'admin commands: import, remove, 2fa, codes, share, browser, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? '').slice(0, 60) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? originOf(head.origin) ?? '?' : undefined });
+    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

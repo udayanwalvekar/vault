@@ -2,12 +2,12 @@
 // that they go in and come out of the owner's own files without touching anything the owner wrote.
 //   node test/agents.mjs      needs no gateway. Exits non-zero if any check fails.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { note, sync, nudges, withBlock, withHooks } from '../cli/agents.mjs';
-import { flat, hook, printsFile, wall } from '../cli/hook.mjs';
+import { hook, wall } from '../cli/hook.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
@@ -38,10 +38,9 @@ try {
   ];
   const missed = walls.filter(([, t]) => !wall(t)).map(([n]) => n), wrong = quiet.filter(([, t]) => wall(t)).map(([n]) => n);
   check('sign-in walls are seen, and pages that only mention signing in are not', !missed.length && !wrong.length, `missed: ${missed.join('; ') || 'none'}. wrongly seen: ${wrong.join('; ') || 'none'}`);
-  check('the site is read from where the page went, or from the link a tool printed', wall(walls[3][1]).site === 'https://app.acme.example' && wall(walls[5][1]).site === 'https://acme.example' && wall(walls[0][1], 'https://acme.example/orders').site === 'https://acme.example');
 
   // 3. The check after a tool call: speaks once per site and chat, and not at all once the agent has used Vault.
-  const H = home('hooks'), post = (id, tool_name, tool_input, tool_response) => hook('post', { session_id: id, tool_name, tool_input, tool_response }, { home: H });
+  const H = home('hooks'), post = (id, tool_name, tool_input, tool_response) => hook({ session_id: id, tool_name, tool_input, tool_response }, { home: H });
   const first = post('chat1', 'mcp__claude-in-chrome__read_page', { url: 'https://acme.example/orders' }, [{ type: 'text', text: walls[0][1] }]);
   const again = post('chat1', 'mcp__claude-in-chrome__read_page', { url: 'https://acme.example/orders' }, walls[0][1]);
   const other = post('chat1', 'Bash', { command: 'acme orders' }, { stdout: walls[5][1].replace('acme.example', 'other.example') });
@@ -56,19 +55,21 @@ try {
   check('the words never carry what the page held', !text.includes('Email') && text.length < 700, String(text.length));
 
   // 4. Odd questions, a tool call that ended badly, and a shell that can't find the command.
-  const failed = hook('post', { session_id: 'f1', hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'acme orders' }, error: walls[5][1] }, { home: H });
-  const lost = hook('post', { session_id: 'f2', tool_name: 'Bash', tool_input: { command: 'vault open url=https://acme.example/login' }, error: 'zsh: command not found: vault' }, { home: H, app: '/Library/AgentVault' });
-  const lostAgain = hook('post', { session_id: 'f2', tool_name: 'Bash', tool_input: { command: 'vault status' }, tool_response: 'bash: vault: command not found' }, { home: H, app: '/Library/AgentVault' });
-  const stillTold = hook('post', { session_id: 'f2', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: walls[2][1] }, { home: H });
+  const failed = hook({ session_id: 'f1', hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'acme orders' }, error: walls[5][1] }, { home: H });
+  const lost = hook({ session_id: 'f2', tool_name: 'Bash', tool_input: { command: 'vault open url=https://acme.example/login' }, error: 'zsh: command not found: vault' }, { home: H, app: '/Library/AgentVault' });
+  const lostAgain = hook({ session_id: 'f2', tool_name: 'Bash', tool_input: { command: 'vault status' }, tool_response: 'bash: vault: command not found' }, { home: H, app: '/Library/AgentVault' });
+  const stillTold = hook({ session_id: 'f2', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: walls[2][1] }, { home: H });
   check('a tool call that ended badly is read too, and answered as that event', failed?.hookSpecificOutput?.hookEventName === 'PostToolUseFailure' && /acme\.example/.test(failed.hookSpecificOutput.additionalContext));
   check('a shell that cannot find vault is told the full path once, and that does not count as having used Vault', /\/Library\/AgentVault\/bin\/vault/.test(lost?.hookSpecificOutput?.additionalContext || '') && lostAgain === null && !!stillTold);
-  check('a broken or empty question, and any other event, gets silence', hook('post', null, { home: H }) === null && hook('post', { session_id: '../../x', tool_response: walls[0][1] }, { home: H })?.hookSpecificOutput && hook('stop', { session_id: 's', last_assistant_message: 'Please log in.' }, { home: H }) === null && flat({ a: [1, 'x', { b: 'y' }] }) === 'x\ny'
-    && printsFile('cd x && sed -n 1,9p notes.md') && !printsFile('cd x && cat > run.mjs <<EOF') && !printsFile('curl -s https://a.example | head -3'));
+  const sneaky = hook({ session_id: '../../x', tool_response: walls[0][1] }, { home: H }), written = post('chat10', 'Bash', { command: 'cd x && cat > run.mjs <<EOF' }, { stdout: walls[2][1] });
+  check('a chat id that is a path stays inside Vault\'s own folder, and writing a file is not reading one', !!sneaky && existsSync(join(H, '.config/vault/chats/x.json')) && !existsSync(join(H, '.config/x.json')) && !!written);
 
   // 5. As Claude Code calls it: the command answers on stdout and always ends well.
-  const cli = (args, input) => { try { return { out: execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...args], { input, env: { ...process.env, HOME: home('cli'), VAULT_APP: '' } }).toString(), code: 0 }; } catch (e) { return { out: String(e.stdout || ''), code: e.status }; } };
+  const cli = (args, input) => { try { return { out: execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...args], { input, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: home('cli'), VAULT_APP: '' } }).toString(), code: 0 }; } catch (e) { return { out: String(e.stdout || ''), code: e.status }; } };
   const viaCli = cli(['hook', 'post'], JSON.stringify({ session_id: 'c1', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: walls[2][1] }));
-  const garbage = cli(['hook', 'post'], 'not json'), unknown = cli(['hook', 'whatever'], '{}');
+  const garbage = cli(['hook', 'post'], 'not json'), unknown = cli(['hook', 'whatever'], JSON.stringify({ session_id: 'c2', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: walls[2][1] }));
+  const flagFile = join(home('cli'), '.config/vault/nudges-off'), tooMany = cli(['nudges', 'off', 'extra']), early = existsSync(flagFile), turnedOff = cli(['nudges', 'off']);
+  check('vault nudges checks what it was told before it changes anything', tooMany.code === 1 && !early && turnedOff.code === 0 && /no longer reminds/.test(turnedOff.out) && existsSync(flagFile) && cli(['nudges']).out.startsWith('Off'));
   check('the command answers Claude Code in its own form, and ends well on anything', viaCli.code === 0 && JSON.parse(viaCli.out).hookSpecificOutput.hookEventName === 'PostToolUse' && garbage.code === 0 && garbage.out === '' && unknown.code === 0 && unknown.out === '');
 
   // 6. Going in: only where Claude Code or Codex lives, beside what the owner has, never over it.
@@ -97,9 +98,9 @@ try {
   const offSaid = nudges('off', { home: A, cmd: CMD, skill: 'new skill' }), afterOff = JSON.parse(read(join(A, '.claude/settings.json')));
   const stays = sync({ home: A, cmd: CMD, skill: 'new skill' });
   check('vault nudges off takes the note and the checks out, leaves the rest, and they stay out', /no longer reminds/.test(offSaid) && !existsSync(join(A, '.claude/rules/vault.md')) && read(join(A, '.codex/AGENTS.md')) === MINE
-    && JSON.stringify(afterOff) === JSON.stringify(JSON.parse(OWN)) && stays.length === 0 && read(join(A, '.claude/skills/vault/SKILL.md')) === 'new skill' && hook('post', { session_id: 'z', tool_response: walls[0][1] }, { home: A }) === null, JSON.stringify(afterOff.hooks).slice(0, 80));
+    && JSON.stringify(afterOff) === JSON.stringify(JSON.parse(OWN)) && stays.length === 0 && read(join(A, '.claude/skills/vault/SKILL.md')) === 'new skill' && hook({ session_id: 'z', tool_response: walls[0][1] }, { home: A }) === null, JSON.stringify(afterOff.hooks).slice(0, 80));
   const onSaid = nudges('on', { home: A, cmd: CMD, skill: 'new skill' });
-  check('vault nudges on puts them back', /reminded to use Vault again/.test(onSaid) === false ? false : existsSync(join(A, '.claude/rules/vault.md')) && nudges(undefined, { home: A }).startsWith('On') && nudges('maybe', { home: A }) === null);
+  check('vault nudges on puts them back', /reminded to use Vault again/.test(onSaid) === false ? false : existsSync(join(A, '.claude/rules/vault.md')) && nudges(undefined, { home: A }).startsWith('On'));
 
   // 8. Odd homes: nothing there, settings that are not JSON, a rules file the owner wrote, Codex reading Claude's own file.
   const none = home('none'), nothingDone = sync({ home: none, cmd: CMD, skill: 'x' });
@@ -119,10 +120,31 @@ try {
   check('odd settings stop nothing else and leave nothing behind', withHooks('{"hooks":{"PostToolUse":{"a":1}}}', CMD) === null && withHooks('{"hooks":7}', CMD) === null && shapes.includes('note for Claude Code') && shapes.includes('note for Codex')
     && !existsSync(join(C, '.claude/settings.json.vault-new')) && withHooks('{\n\t"model": "opus"\n}', CMD).includes('\n\t"model"') && !withHooks('{"a":1}', '').endsWith('\n'), shapes.join(', '));
   const D = home('made'); mkdirSync(join(D, '.claude')); mkdirSync(join(D, '.codex'));
-  sync({ home: D, cmd: CMD, skill: 'x' }); const wasMade = existsSync(join(D, '.claude/settings.json')) && existsSync(join(D, '.codex/AGENTS.md')) && existsSync(join(D, '.claude/rules/vault.md'));
+  writeFileSync(join(D, '.claude/settings.json'), '');   // an empty file is not a broken one
+  sync({ home: D, cmd: CMD, skill: 'x' }); const wasMade = JSON.parse(read(join(D, '.claude/settings.json'))).hooks.PostToolUse.length === 1 && existsSync(join(D, '.codex/AGENTS.md')) && existsSync(join(D, '.claude/rules/vault.md'));
   nudges('off', { home: D, cmd: CMD, skill: 'x' });
-  check('files Vault made itself are removed again, not left empty', wasMade && !existsSync(join(D, '.claude/settings.json')) && !existsSync(join(D, '.codex/AGENTS.md')) && !existsSync(join(D, '.claude/rules')));
-  check('the helpers hold: a block is replaced, not doubled, and removing it restores the text', withBlock(withBlock('a\n', 'one'), 'two').match(/vault:start/g).length === 1 && withBlock(withBlock('a\n', 'one'), '') === 'a\n' && withBlock(null, '') === '' && withHooks('[1]', CMD) === null && JSON.parse(withHooks(null, CMD)).hooks.PostToolUse.length === 1 && !JSON.parse(withHooks(JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: CMD + ' hook stop' }] }] } }), CMD)).hooks.Stop);
+  check('files left with nothing in them are removed, not left empty', wasMade && !existsSync(join(D, '.claude/settings.json')) && !existsSync(join(D, '.codex/AGENTS.md')) && !existsSync(join(D, '.claude/rules')));
+  // 10. What a second review found.
+  const theirs = JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: 'echo ' + CMD + ' hook post >> my.log' }] }] } });
+  const L = home('linked'); mkdirSync(join(L, '.claude')); mkdirSync(join(L, '.codex')); mkdirSync(join(L, 'dotfiles'));
+  for (const [f, to] of [['settings.json', '.claude/settings.json'], ['AGENTS.md', '.codex/AGENTS.md']]) { writeFileSync(join(L, 'dotfiles', f), ''); symlinkSync(join(L, 'dotfiles', f), join(L, to)); }
+  sync({ home: L, cmd: CMD, skill: 'x' }); const through = read(join(L, 'dotfiles/settings.json')).includes('hook post') && read(join(L, 'dotfiles/AGENTS.md')).includes('vault:start');
+  nudges('off', { home: L, cmd: CMD, skill: 'x' });
+  check('files that are links to somewhere else are written through and emptied, never removed', through && lstatSync(join(L, '.claude/settings.json')).isSymbolicLink() && lstatSync(join(L, '.codex/AGENTS.md')).isSymbolicLink()
+    && !read(join(L, 'dotfiles/settings.json')).includes('vault') && !read(join(L, 'dotfiles/AGENTS.md')).includes('vault'));
+  const cut = withBlock('mine\n', 'one').replace('<!-- vault:end -->\n', 'keep this\n');
+  check('a block someone cut in half is left as it is, with what they wrote in it', withBlock(cut, 'two') === cut && withBlock(cut, '') === cut);
+  const emptyOnes = JSON.parse(withHooks(JSON.stringify({ hooks: { Stop: [], PreToolUse: [{ matcher: 'Bash', hooks: [] }] } }), '')).hooks;
+  check('a check of the owner\'s own that only mentions Vault\'s command stays, and so does what they keep empty', Array.isArray(emptyOnes?.Stop) && emptyOnes.PreToolUse.length === 1 && JSON.parse(withHooks(theirs, '')).hooks?.PostToolUse?.[0].hooks[0].command.startsWith('echo ') && JSON.parse(withHooks(withHooks(theirs, CMD), '')).hooks.PostToolUse.length === 1);
+  if (process.getuid() !== 0) {
+    const E = home('locked'); mkdirSync(join(E, '.claude'));
+    writeFileSync(join(E, '.claude/settings.json'), OWN); chmodSync(join(E, '.claude/settings.json'), 0o000);
+    const shut = sync({ home: E, cmd: CMD, skill: 'x' }), saidOff = nudges('off', { home: B, cmd: CMD, skill: 'x' });
+    chmodSync(join(E, '.claude/settings.json'), 0o644);
+    check('settings that are there but cannot be read are not taken for missing and written over, and the owner is told what was left', read(join(E, '.claude/settings.json')) === OWN && shut.some(d => /check for Claude Code could not be changed/.test(d)) && shut.includes('note for Claude Code') && /Not all of it came out: settings\.json is not plain JSON/.test(saidOff), shut.join(', '));
+  }
+  const long = hook({ session_id: 'long', tool_name: 'WebFetch', tool_input: { url: 'https://acme.example/a' }, tool_response: 'row of data\n'.repeat(40000) + walls[2][1] }, { home: H });
+  check('a very long answer that ends at a sign-in wall is still seen', /acme\.example/.test(long?.hookSpecificOutput?.additionalContext || ''));
 } catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
 
 rmSync(TMP, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { originOf } from './fill.mjs';
 
 const EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp', 'image/tiff': 'tiff', 'image/gif': 'gif' };
-export const KEEP_MS = Number(process.env.VAULT_ATTACH_KEEP_MS) || 10 * 60e3;
+const KEEP_MS = Number(process.env.VAULT_ATTACH_KEEP_MS) || 10 * 60e3;
 const PICKER_MS = Number(process.env.VAULT_ATTACH_PICKER_MS) || 4000;   // how long a pressed button gets to open the file picker
 // The site sees a plain file name made from the document's name, never the one the owner's scan had.
 const slug = name => String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'document';
@@ -25,7 +25,7 @@ async function whereIs(tab, backendNodeId) {
     if (n.nodeName === '#document' && n.documentURL) docUrl = n.documentURL;
     if (n.backendNodeId === backendNodeId) {
       const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
-      found = { frameId, docUrl, name: n.nodeName, attrs: a, main: frameId === mainFrame }; return;
+      found = { docUrl, name: n.nodeName, attrs: a, main: frameId === mainFrame }; return;
     }
     for (const c of n.children || []) walk(c, frameId, docUrl);
     for (const c of n.shadowRoots || []) walk(c, frameId, docUrl);
@@ -38,16 +38,13 @@ const isFileBox = w => !!w && w.name === 'INPUT' && (w.attrs.type || '').toLower
 
 // The upload boxes of the page itself, for vault see: the agent is told which refs take a document.
 export async function uploadBoxes(tab) {
-  const mainFrame = await tab.mainFrameId();
   const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true });
   const ids = [];
-  const walk = (n, frameId) => {
-    if (n.nodeName === 'INPUT' && frameId === mainFrame) { const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) if (l[i].toLowerCase() === 'type' && l[i + 1].toLowerCase() === 'file') ids.push(n.backendNodeId); }
-    for (const c of n.children || []) walk(c, frameId);
-    for (const c of n.shadowRoots || []) walk(c, frameId);
-    if (n.contentDocument) walk(n.contentDocument, n.frameId || frameId);
+  const walk = n => {   // frames are not gone into: their boxes are not the page's own
+    if (n.nodeName === 'INPUT') { const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) if (l[i].toLowerCase() === 'type' && l[i + 1].toLowerCase() === 'file') ids.push(n.backendNodeId); }
+    for (const c of [...n.children || [], ...n.shadowRoots || []]) walk(c);
   };
-  walk(root, mainFrame);
+  walk(root);
   return ids;
 }
 
@@ -65,7 +62,7 @@ export class Attach {
   // files: [{ type, data }] already opened by the gateway, in the order the owner saved them.
   async put(tab, ref, { name, files, origin }) {
     const here = async () => originOf(await tab.url()) === origin;
-    let target = null, many = false, clicked = false;
+    let target = null, many = false;
     const at = await whereIs(tab, ref);
     if (!at) return { result: 'not_upload', why: 'no such ref on this page: run vault see again and use a ref from it' };
     if (isFileBox(at)) {
@@ -76,7 +73,7 @@ export class Attach {
       await tab.send('Page.setInterceptFileChooserDialog', { enabled: true });
       try {
         const opened = tab.b.waitFor(m => m.sessionId === tab.sessionId && m.method === 'Page.fileChooserOpened', PICKER_MS).catch(() => null);
-        await tab.click(ref); clicked = true;
+        await tab.click(ref);
         const ev = await opened;
         if (!ev) return { result: 'not_upload', why: 'pressing that did not open a file picker. Give the ref of the upload box itself (vault see marks them), or of the button that opens the picker' };
         const box = await whereIs(tab, ev.params.backendNodeId);
@@ -84,17 +81,20 @@ export class Attach {
         target = ev.params.backendNodeId; many = ev.params.mode === 'selectMultiple';
       } finally { await tab.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {}); }
     }
-    if (!many && files.length > 1) return { result: 'too_many', pages: files.length, clicked: clicked || undefined, why: `this box takes one file and "${name}" has ${files.length}: say which with page=1 to page=${files.length}` };
+    if (!many && files.length > 1) return { result: 'too_many', pages: files.length, why: `this box takes one file and "${name}" has ${files.length}: say which with page=1 to page=${files.length}` };
     if (!await here()) return { result: 'moved', why: 'the page went to another site meanwhile, so nothing was attached' };
-    const folder = join(this.dir, randomBytes(12).toString('hex')); mkdirSync(folder, { mode: 0o700 });
-    const paths = files.map((f, i) => { const p = join(folder, `${slug(name)}${files.length > 1 || f.page > 1 ? '-' + f.page : ''}.${EXT[f.type] || 'bin'}`); writeFileSync(p, f.data, { mode: 0o600 }); return p; });
-    const timer = setTimeout(() => this.drop(folder), KEEP_MS); timer.unref?.();
-    this.held.set(folder, { tab: tab.id, timer });
+    const folder = join(this.dir, randomBytes(12).toString('hex'));
+    const timer = setTimeout(() => this.drop(folder), KEEP_MS); timer.unref();
+    this.held.set(folder, { tab: tab.id, timer });   // before a file is written: one that half-wrote is still cleaned up
     try {
+      mkdirSync(folder, { mode: 0o700 });
+      const paths = files.map(f => { const p = join(folder, `${slug(name)}${files.length > 1 || f.page > 1 ? '-' + f.page : ''}.${EXT[f.type] || 'bin'}`); writeFileSync(p, f.data, { mode: 0o600 }); return p; });
       // The box belongs to one page: if that page is gone by now, this fails and nothing is attached anywhere.
       await tab.send('DOM.setFileInputFiles', { files: paths, backendNodeId: target });
       if (!await here()) throw new Error('the page went to another site meanwhile');
-    } catch (e) { this.drop(folder); return { result: 'failed', why: 'the browser did not take the file: ' + e.message }; }
+    } catch (e) {   // told without the place the plain copy was in
+      this.drop(folder); return { result: 'failed', why: 'the browser did not take the file: ' + String(typeof e.code === 'string' ? e.code : e.message).split(this.dir).join('') };
+    }
     return { result: 'attached', document: name, files: files.length, kinds: files.map(f => EXT[f.type] || 'file'), origin, why: `the page now holds the file${files.length > 1 ? 's' : ''}: send the form within ${Math.round(KEEP_MS / 60e3)} minutes. You never get the file itself` };
   }
 }

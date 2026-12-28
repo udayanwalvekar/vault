@@ -38,26 +38,26 @@ const ANY_URL = /https?:\/\/[^\s"'<>)\]]{1,2000}/i;
 const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } };
 
 // Everything a tool answered, as one text (answers come as text, lists or objects).
-export function flat(v, max = 300000) {
-  const out = []; let n = 0;
-  const walk = x => { if (n > max || x === null || x === undefined) return; if (typeof x === 'string') { out.push(x); n += x.length; } else if (Array.isArray(x)) x.forEach(walk); else if (typeof x === 'object') Object.values(x).forEach(walk); };
-  walk(v); return out.join('\n').slice(0, max);
+function flat(v) {
+  const out = [];
+  const walk = x => { if (typeof x === 'string') out.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(walk); };
+  walk(v); return out.join('\n');
 }
 
-// { kind: 'page' | 'tool', site } if the text shows a sign-in wall, else null. `asked` is the address the agent asked for.
+// { site } if the text shows a sign-in wall (site: null when it can't be told), else null. `asked` is the address the agent asked for.
 // sureOnly: the text may be the owner's own files. Only an address that was plainly sent to a sign-in page counts there.
 const LOOK = 64000;   // a wall shows at the top of what a tool printed, or at the very end
 export function wall(text, asked = '', sureOnly = false) {
   if (!text) return null;
   if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
-  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { kind: 'page', site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
+  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
   if (sureOnly) return null;
   const moved = MOVED_TO_LOGIN.exec(text);
-  if (moved) return { kind: 'page', site: originOf(moved[1]) || originOf(asked) };
-  if (LOGIN_TITLE.test(text)) return { kind: 'page', site: originOf(asked) };
+  if (moved) return { site: originOf(moved[1]) || originOf(asked) };
+  if (LOGIN_TITLE.test(text)) return { site: originOf(asked) };
   // A command-line tool that prints the link to sign in at: that link's site is the one to sign in to.
-  for (const r of CLI_LOGIN) { const m = r.exec(text); if (m) { const u = ANY_URL.exec(text.slice(Math.max(0, m.index - 200), m.index + 400)); return { kind: 'tool', site: u ? originOf(u[0]) : originOf(asked) }; } }
-  if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { kind: 'page', site: originOf(asked) };
+  for (const r of CLI_LOGIN) { const m = r.exec(text); if (m) { const u = ANY_URL.exec(text.slice(Math.max(0, m.index - 200), m.index + 400)); return { site: u ? originOf(u[0]) : originOf(asked) }; } }
+  if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { site: originOf(asked) };
   return null;
 }
 
@@ -65,7 +65,7 @@ export function wall(text, asked = '', sureOnly = false) {
 // a file is held to the surest sign only. A filter after a pipe ("curl ... | head") is not printing a file, and neither
 // is writing one ("cat > run.mjs <<EOF").
 const READER = /^(?:cat|bat|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3)\b(?!\s*(?:>|<<))/;
-export const printsFile = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, '')).some(p => READER.test(p));
+const printsFile = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, '')).some(p => READER.test(p));
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|press|tick|goto|attach|share|download|tabs|docs|status)\b/;
 const NOT_FOUND = /(?:command not found: vault\b|\bvault: (?:command )?not found\b)/;
 
@@ -84,8 +84,8 @@ function save(home, id, s) {
 
 // One call of the check: `input` is what Claude Code sent; the result is what to answer (null: nothing).
 // app: the installed program's folder, to say where the command is when a shell can't find it.
-export function hook(kind, input, { home = homedir(), app = process.env.VAULT_APP || '' } = {}) {
-  if (kind !== 'post' || !input || typeof input !== 'object' || existsSync(join(home, '.config/vault/nudges-off'))) return null;
+export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '' } = {}) {
+  if (!input || typeof input !== 'object' || existsSync(join(home, '.config/vault/nudges-off'))) return null;
   const id = String(input.session_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80); if (!id) return null;
   const s = load(home, id), tool = String(input.tool_name || ''), ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   // A command that ends badly (a tool saying "not logged in" usually does) comes as a failure, with its words in `error`.
@@ -107,11 +107,11 @@ export function hook(kind, input, { home = homedir(), app = process.env.VAULT_AP
 }
 
 // vault hook post: Claude Code's question on stdin, the answer (if any) on stdout. Always ends well.
-export async function run(kind) {
+export async function run() {
   try {
     const chunks = []; let n = 0;
     for await (const c of process.stdin) { chunks.push(c); n += c.length; if (n > 8 << 20) return; }
-    const out = hook(kind, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const out = hook(JSON.parse(Buffer.concat(chunks).toString('utf8')));
     if (out) process.stdout.write(JSON.stringify(out) + '\n');
   } catch {}
 }
