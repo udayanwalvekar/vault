@@ -8,7 +8,6 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { totp } from './totp.mjs';
-import { siteOf } from '../cli/sites.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), 'vaultkey');
 // An authenticator key is sealed under a name no saved site can have: a site is a URL origin, which has no spaces.
@@ -32,17 +31,6 @@ const saveList = (file, list) => {
   renameSync(tmp, file);
 };
 
-// Names that many unrelated people put their own pages under: two addresses there are not "the same site".
-const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|appspot\.com|run\.app|blogspot\.com|wordpress\.com|azurewebsites\.net|amazonaws\.com|cloudfront\.net|onrender\.com|fly\.dev|railway\.app|deno\.dev|glitch\.me|replit\.app|repl\.co|ngrok\.io|ngrok\.app|ngrok-free\.app|trycloudflare\.com|myshopify\.com|notion\.site|webflow\.io|framer\.app|wixsite\.com|weebly\.com|surge\.sh|r2\.dev|hf\.space|streamlit\.app|lovable\.app|supabase\.co|itch\.io|neocities\.org|tumblr\.com|substack\.com|gitbook\.io|readthedocs\.io|carrd\.co|zendesk\.com|freshdesk\.com|atlassian\.net|sharepoint\.com|azurestaticapps\.net|codesandbox\.io|csb\.app|stackblitz\.io|replit\.dev|bubbleapps\.io|squarespace\.com|pythonanywhere\.com|duckdns\.org)$/;
-// Two addresses of one company (account.apple.com and appleid.apple.com): the same main name, worked out as the import does.
-// Never by a bare number address, where the main name means nothing.
-export function sameSite(a, b) {
-  try {
-    const x = new URL(a), y = new URL(b), main = siteOf(x.hostname);
-    if (x.protocol !== y.protocol || /^[\d.]+$|:/.test(x.hostname) || !main.includes('.') || SHARED.test(main)) return false;
-    return main === siteOf(y.hostname);
-  } catch { return false; }
-}
 // How the owner signs in to a site, when they said so (vault how). owner: only they can; none: they have no account there.
 export const WAYS = ['password', 'google', 'github', 'apple', 'microsoft', 'email', 'phone', 'owner', 'none'];
 // An agent may leave a note too (by: 'agent'), only of a way in it has just used. That the owner alone can sign in, or has
@@ -72,14 +60,12 @@ export class Store {
     const a = String(account).toLowerCase();
     return all.filter(e => e.username === account || e.tag === account || e.username.toLowerCase().endsWith('@' + a));
   }
-  // Other addresses of the same site that do have a saved login. The vault never types one of those here: it only says so.
-  savedFor(origin) { return [...new Set(this.index().filter(e => !e.keyOnly && e.origin !== origin && sameSite(origin, e.origin)).map(e => e.origin))].slice(0, 5); }
-
   // How the owner signs in to each site (vault how): names only, like the index. An entry is the owner's own word, or an
   // agent's note (by: 'agent'), which the owner's word replaces and an agent can never put in an owner's place.
-  hows() { const f = join(this.dir, 'how.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { return []; } }
+  // A damaged list reads as empty for a sign-in, but stops a save: saving must never drop what the owner said.
+  hows(strict = false) { const f = join(this.dir, 'how.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch (e) { if (strict) throw new Error('the list of how you sign in (how.json) is damaged, so nothing was changed'); return []; } }
   how(origin) { return this.hows().find(h => h.origin === origin) || null; }
-  setHows(entries) { const list = this.hows().filter(h => !entries.some(e => e.origin === h.origin)); saveList(join(this.dir, 'how.json'), [...list, ...entries.filter(e => e.how)]); }
+  setHows(entries) { const list = this.hows(true).filter(h => !entries.some(e => e.origin === h.origin)); saveList(join(this.dir, 'how.json'), [...list, ...entries.filter(e => e.how)]); }
 
   async add({ origin, username, secret, tag, madeByAgent = false }) {
     await exec(['put', this.dir, origin, username], secret);

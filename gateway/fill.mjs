@@ -1,7 +1,7 @@
 // Signing in. The gateway finds the sign-in boxes, checks the page's real address against the saved login,
 // types the password itself, presses sign in, and tells the agent only what happened.
 // Checks inside the page run in a private "isolated world": the page's own scripts can't see or change them.
-import { sameSite } from './store.mjs';
+import { sameSite, savedFor } from './share.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -123,7 +123,7 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
       return { result: 'not_found', origin, in_frame: own ? from : true, why: `the sign-in boxes are inside a frame${own ? ' from ' + hostOf(from) : ' from another site'}, and the vault never types inside a frame (a page could frame a real sign-in and take what is typed). ${own && from !== origin ? 'If that address has a sign-in page of its own, open it and run vault login there; otherwise this' : 'This'} sign-in is the owner's: tell them the site` };
     }
   }
-  const o = await offersOf(tab, pw, fields), saved = store.find(origin).length, sisters = saved ? [] : store.savedFor(origin), extra = others(o), host = hostOf(origin);
+  const o = await offersOf(tab, pw, fields), saved = store.find(origin).length, sisters = saved ? [] : savedFor(store, origin), extra = others(o), host = hostOf(origin);
   const more = { ...(sisters.length ? { saved_for: sisters } : {}), ...(Object.keys(o).length ? { offers: o } : {}) };
   const note = store.how(origin), noted = note?.by === 'agent' && !tab.outside && ownersWay(note, origin, o); if (noted) return { ...noted, ...more };   // an agent's note of how it got in before
   if (!anchor && (saved || !extra.length)) return !extra.length ? { result: 'not_found', why: 'no sign-in boxes on this page' }

@@ -189,7 +189,7 @@ try {
   // What the owner typed is theirs: the vault neither uses that tab nor empties it.
   const theirs = await open(at('plain') + '/'); await sleep(600); await inTab(theirs, js => js(`document.querySelector('[type=password]').value = 'their own words'`));
   r = await signIn('plain'); const kept = await inTab(theirs, js => js(VALUES)), none = await call('login', { in: 'chrome', url: at('show') + '/', account: 'nobody@example.com' });
-  check('a page the owner is typing in is left alone', r.result === 'signed_in' && /their own words/.test(kept) && none.result === 'no_login', `${r.result}; ${none.result}`);
+  check('a page the owner is typing in is left alone', r.result === 'signed_in' && /their own words/.test(kept) && none.result === 'which_account', `${r.result}; ${none.result}`);   // an account that is not saved: nothing is typed
   await local('/json/close/' + theirs.id);
   // Stopped before the password: the name the vault typed goes too.
   const asked1 = inFront(() => call('login', { in: 'chrome', url: at('trap') + '/slow-snatch' }));

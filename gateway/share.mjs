@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
-import { groupOf, GROUP_INFO } from '../cli/sites.mjs';
+import { groupOf, GROUP_INFO, siteOf } from '../cli/sites.mjs';
 
 // Never handed over, whatever the owner's settings: money, government, and accounts that can reset all the others.
 // Google also signs you out everywhere when its sign-in turns up in a second browser.
@@ -35,6 +35,19 @@ export function siteCookies(cookies, origin) {
 export function siteIn(text, allowLocal) {
   try { const u = new URL(text); return (u.protocol === 'https:' || (allowLocal && u.protocol === 'http:' && u.hostname === '127.0.0.1')) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; }
 }
+// Names that many unrelated people put their own pages under: two addresses there are not "the same site".
+const SHARED = /(^|\.)(github\.io|gitlab\.io|vercel\.app|netlify\.app|pages\.dev|workers\.dev|web\.app|firebaseapp\.com|herokuapp\.com|appspot\.com|run\.app|blogspot\.com|wordpress\.com|azurewebsites\.net|amazonaws\.com|cloudfront\.net|onrender\.com|fly\.dev|railway\.app|deno\.dev|glitch\.me|replit\.app|repl\.co|ngrok\.io|ngrok\.app|ngrok-free\.app|trycloudflare\.com|myshopify\.com|notion\.site|webflow\.io|framer\.app|wixsite\.com|weebly\.com|surge\.sh|r2\.dev|hf\.space|streamlit\.app|lovable\.app|supabase\.co|itch\.io|neocities\.org|tumblr\.com|substack\.com|gitbook\.io|readthedocs\.io|carrd\.co|zendesk\.com|freshdesk\.com|atlassian\.net|sharepoint\.com|azurestaticapps\.net|codesandbox\.io|csb\.app|stackblitz\.io|replit\.dev|bubbleapps\.io|squarespace\.com|pythonanywhere\.com|duckdns\.org)$/;
+// Two addresses of one company (account.apple.com and appleid.apple.com): the same main name, worked out as the import does.
+// Never by a bare number address, where the main name means nothing.
+export function sameSite(a, b) {
+  try {
+    const x = new URL(a), y = new URL(b), main = siteOf(x.hostname);
+    if (x.protocol !== y.protocol || /^[\d.]+$|:/.test(x.hostname) || !main.includes('.') || SHARED.test(main)) return false;
+    return main === siteOf(y.hostname);
+  } catch { return false; }
+}
+// Other addresses of the same site that do have a saved login. The vault never types one of those here: it only says so.
+export const savedFor = (store, origin) => [...new Set(store.index().filter(e => !e.keyOnly && e.origin !== origin && sameSite(origin, e.origin)).map(e => e.origin))].slice(0, 5);
 export const refusal = origin => { const g = groupOf(String(origin).replace(/\.+(?=(:\d+)?$)/, ''));   // bank.example. is bank.example
   return NEVER.includes(g) ? `${origin} stays in the vault's own browser. ${GROUP_INFO[g].name}: ${GROUP_INFO[g].why}` : null; };
 

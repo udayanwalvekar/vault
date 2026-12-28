@@ -8,11 +8,11 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
-import { Store, sameSite, WAYS, NOTED } from './store.mjs';
+import { Store, WAYS, NOTED } from './store.mjs';
 import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, sentBy } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
-import { Share, refusal, siteIn } from './share.mjs';
+import { Share, refusal, siteIn, sameSite, savedFor } from './share.mjs';
 import { Attach, uploadBoxes } from './attach.mjs';
 import { Outside, OutsideBrowser } from './outside.mjs';
 import { ChromeLine, chromeLogin } from './chrome.mjs';
@@ -381,7 +381,7 @@ const COMMANDS = {
       s.named = /none under account=(.{1,40})\. Run vault login/.exec(e.why || '')?.[1] ?? s.named;   // the account an agent asked for, when none is saved under it
     }
     return { days: 30, sites: [...sites.values()].map(({ missed, named, ...s }) => {
-      const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : store.savedFor(s.site);
+      const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : savedFor(store, s.site);
       const fix = how && !how.by && how.how !== 'password' ? 'said' : saved ? (missed === 'account' ? 'account' : 'saved') : how?.by ? 'noted' : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
       return { ...s, fix, how: ['said', 'noted'].includes(fix) ? how.how : undefined, account: ['said', 'noted'].includes(fix) ? how.account : fix === 'account' ? named : undefined, saved_for: sisters.length ? sisters : undefined };
     }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
