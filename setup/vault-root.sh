@@ -203,6 +203,7 @@ case "$cmd" in
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     # A window on the owner's own screen, as them: the site and the documents about to be allowed, each with whose it is.
+    # The site stands above the names, so nothing a name holds can move it or pass for it.
     # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
     # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
     # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
@@ -214,9 +215,13 @@ on run argv
 	repeat with i from 3 to (count of argv)
 		set names to names & "    " & (item i of argv) & linefeed
 	end repeat
-	set what to "this document"
-	if (count of argv) > 3 then set what to "these documents"
-	set msg to "Vault was asked to let your agents use " & what & " on a website." & linefeed & linefeed & names & linefeed & "on    " & (item 2 of argv) & linefeed & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	set what to "a document"
+	set listed to "The document:"
+	if (count of argv) > 3 then
+		set what to "documents"
+		set listed to "The documents:"
+	end if
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"

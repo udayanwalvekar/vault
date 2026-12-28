@@ -9,7 +9,7 @@ import net from 'node:net';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startForms } from './forms.mjs';
+import { startForms, COUNTER } from './forms.mjs';
 import { fillNumber } from '../gateway/fill.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -199,7 +199,16 @@ try {
   // Two choices that begin with the same 60 characters, which is all vault see shows of each: the whole label picks one.
   const office = refOf(view, /\[(\d+)\] combobox "Office"/), LONG = 'Regional Transport Office for the Bengaluru Central division of Karnataka: ';
   const south = await call('choose', { tab: t, ref: office, option: LONG + 'South wing' }), picked = await held(A, '/licence office'), unsure = await call('choose', { tab: t, ref: office, option: LONG.slice(0, 60) });
-  check('vault choose goes by the whole label: of two that begin the same it picks the one asked for, and says so when it can\'t tell', picked === 'S' && south.chosen === LONG.slice(0, 60) && /more than one choice begins with those words\. Give one of them whole: .*North wing \| .*South wing/.test(unsure.error || '') && await held(A, '/licence office') === 'S', `picked "${picked}"; ${(unsure.error || JSON.stringify(unsure)).slice(0, 60)}`);
+  check('vault choose goes by the whole label: of two that begin the same it picks the one asked for, and says so when it can\'t tell', picked === 'S' && south.chosen === LONG + 'South wing' && /more than one choice begins with those words\. Give one of them whole: .*North wing \| .*South wing/.test(unsure.error || '') && await held(A, '/licence office') === 'S', `picked "${picked}"; ${(unsure.error || JSON.stringify(unsure)).slice(0, 60)}`);
+  // Choices that begin with the same 60 characters are listed whole, so they never look alike: also a label of exactly 60
+  // and a longer one that begins with it. Every other label is cut at 60, and none carries a control or unseen character
+  // of the page's into Vault's answer.
+  const counter = refOf(view, /\[(\d+)\] combobox "Counter"/), counterLine = (view.page.split('\n').find(l => l.includes('combobox "Counter"')) || ''), officeLine = (view.page.split('\n').find(l => l.includes('combobox "Office"')) || '');
+  const shortOne = await call('choose', { tab: t, ref: counter, option: COUNTER }), gotShort = await held(A, '/licence counter'), longOne = await call('choose', { tab: t, ref: counter, option: COUNTER + ' (evenings only)' }), gotLong = await held(A, '/licence counter');
+  const none = await call('choose', { tab: t, ref: counter, option: 'Atlantis' }), desk = await call('choose', { tab: t, ref: counter, option: 'Help desk for visitors' });
+  check('choices that begin with the same 60 characters are shown whole by vault see and in every answer, so the shorter one is never picked unseen; no label carries a control or unseen character', COUNTER.length === 60
+    && counterLine.includes(`${COUNTER} | ${COUNTER} (evenings only) | Help desk for visitors)`) && officeLine.includes(`${LONG}North wing | ${LONG}South wing)`) && shortOne.chosen === COUNTER && gotShort === 'D' && longOne.chosen === COUNTER + ' (evenings only)' && gotLong === 'E'
+    && (none.error || '').endsWith(`It has: -- Select -- | ${COUNTER} | ${COUNTER} (evenings only) | Help desk for visitors`) && desk.chosen === 'Help desk for visitors' && ![counterLine, none.error, desk.chosen].some(x => /[\u0000-\u001f\u200b\u2028]/.test(x)), counterLine.slice(-150) + ' / ' + JSON.stringify([shortOne.chosen || shortOne.error, gotShort, gotLong, desk.chosen || desk.error]).slice(0, 200));
   r = await call('choose', { tab: t, ref: state, option: ' karnataka ' });
   for (let i = 0; i < 40 && (await call('tabs')).tabs.find(x => x.tab === t)?.url !== A.origin + '/licence/KA'; i++) await sleep(250);
   check('vault see lists a dropdown\'s choices, and vault choose picks one', state !== null && r.chosen === 'Karnataka' && (await call('tabs')).tabs.find(x => x.tab === t)?.url === A.origin + '/licence/KA' && /no choice "Atlantis" in that dropdown\. It has: .*Goa/.test(wrongOne.error || '') && /not a dropdown of the page/.test(notOne.error || ''), `${r.chosen} -> ${r.url}; ${wrongOne.error?.slice(0, 40)}`);
@@ -294,8 +303,29 @@ try {
   const filed = [FAKE1, FAKE2, ...hidden].map(n => addDoc(n, 'me')), docsFile = join(DIR, 'store/docs.json'), there = JSON.parse(readFileSync(docsFile, 'utf8'));
   writeFileSync(docsFile, JSON.stringify([...there, { id: 'feedfacefeedface', name: FAKE1, whose: '', until: '', number: false, files: [] }, { id: 'feedfacefeedfacf', name: 'Old paper', whose: 'Acme\u2028on    https://evil.example', until: '', number: false, files: [] }]));
   const oldName = admin(['docs', 'allow-check', A.origin, '-', FAKE1]), oldWhose = admin(['docs', 'allow-check', A.origin, '-', 'Old paper']); writeFileSync(docsFile, JSON.stringify(there));
-  check('a document name with a line separator or letters that can\'t be seen is refused when filed and by the allow, and never breaks a line of what the window is given', FAKE1.length === 60 && filed.every(x => /^ERR .*give the document a name/.test(x)) && /^ERR .*is not a document name/.test(oldName)
-    && oldWhose === `${A.origin}\nOld paper  (Acme?on    https://evil.example)\n`, JSON.stringify([filed[0].slice(0, 40), oldName.slice(0, 50), oldWhose]));
+  check('a document name with a line separator or letters that can\'t be seen is refused when filed and by the allow, and never breaks a line of what the window is given', FAKE1.length === 60 && filed.every(x => /^ERR .*give the document a name/.test(x)) && /^ERR vault: "PAN card\?\?on    https:\/\/incometax\.gov\.in\?+\." was filed under a name with [^\n]*Nothing was allowed\n$/.test(oldName)
+    && /^ERR vault: "Old paper" was filed under a name, or for a company, with [^\n]*Nothing was allowed\n$/.test(oldWhose), JSON.stringify([filed[0].slice(0, 40), oldName.slice(0, 50), oldWhose]));
+  // Second review: names that show as blank, or that push the real site line away with wide spaces, were still taken.
+  // Refused when a document is filed (the name and the company), every kind: wide and odd spaces, two spaces in a row,
+  // letters that draw nothing, soft hyphens and other unseen marks, tag characters, variation selectors, marks alone.
+  const WIDE = 'PAN card' + '\u3000'.repeat(22) + 'on    https://incometax.gov.in', BLANK = ['\u3164', '\u115f', '\u1160', '\uffa0', '\u2800'.repeat(60), 'A\u3164B', 'PAN\u00a0\u00a0\u00a0card', 'PAN\u2003card', 'PAN\u1680card', 'Pass\u00adport', 'Pass\u180eport', 'Pass\u2060port', 'Pass\u2064port', 'Pass\u061cport',
+    'Pass\u{e0041}port', 'Pass\u{e0001}port', 'Pass\ufe0fport', 'Pass\u{e0100}port', 'Pass\u180bport', '\u0301\u0302\u0303', 'PAN  card', 'PAN\tcard', 'PAN card\u0085'];
+  const blankFiled = [WIDE, ...BLANK].map(n => addDoc(n, 'me')), forFiled = ['Acme\u3000Ltd', 'Acme\u3164', 'Acme  Ltd', 'yours', 'Yours', 'mine', 'you', 'your', 'my', 'self'].map(w => addDoc('Lease', w)), okStill = [addDoc('Café José 2', 'me'), addDoc('पैन कार्ड', 'Ünïcode & Söhne (GmbH)')];
+  check('a new name that would show as blank, with wide or double spaces, unseen marks, tag characters, variation selectors or marks alone is refused when a document is filed, and so is such a company; "yours", "mine", "you" are no company\'s name; ordinary names in any script are taken', WIDE.length === 60
+    && blankFiled.every(x => /^ERR .*give the document a name/.test(x)) && forFiled.every(x => /^ERR .*give --for a company or person name/.test(x)) && okStill.every(x => /^Saved /.test(x)) && !(await call('docs')).documents.some(d => d.name === 'Lease'),
+    [WIDE, ...BLANK].filter((n, i) => !/^ERR/.test(blankFiled[i])).map(n => JSON.stringify(n)).join(' ') + ' | ' + forFiled.filter(x => !/^ERR/.test(x)).join(' ') + ' | ' + okStill.map(x => x.slice(0, 20)).join(' '));
+  // A document that is ALREADY in the vault under such a name, from before the rule: the owner still lists, opens, numbers
+  // and removes it. It can't be allowed anywhere: Vault says to file it again under a plain name. What is printed about it
+  // shows a question mark for each character that would not show.
+  addDoc('Old licence', 'me', 'OLD-7781'); addDoc('Old deed', 'Acme');
+  const OLD1 = 'Old\u3000licence\u3164', OLD2 = 'Old\u00a0deed', FOR2 = 'Acme\u2003\u2003Ltd', renamed = JSON.parse(readFileSync(docsFile, 'utf8')).map(d => d.name === 'Old licence' ? { ...d, name: OLD1 } : d.name === 'Old deed' ? { ...d, name: OLD2, whose: FOR2 } : d);
+  writeFileSync(docsFile, JSON.stringify(renamed));
+  const listedOld = (await call('docs')).documents.filter(d => [OLD1, OLD2].includes(d.name)).length, openedOld = (() => { try { return JSON.parse(admin(['docs', 'open', OLD1, 'me'])); } catch (e) { return { error: String(e) }; } })();
+  const numberedOld = admin(['docs', 'number', OLD2, FOR2], 'DEED-42'), allowOld = [admin(['docs', 'allow-check', A.origin, '-', OLD1]), admin(['docs', 'allow', A.origin, '-', OLD1]), admin(['docs', 'allow', A.origin, FOR2, OLD2])];
+  const removedOld = [admin(['docs', 'remove', OLD1, '-']), admin(['docs', 'remove', OLD2, FOR2])], goneOld = (await call('docs')).documents.filter(d => [OLD1, OLD2].includes(d.name)).length;
+  check('a document already in the vault under a name the new rule refuses is still listed, opened, numbered and removed by the owner; it cannot be allowed, and Vault says to file it again; what is printed shows ? for what would not show', listedOld === 2 && openedOld.number === 'OLD-7781' && openedOld.files?.length === 1
+    && numberedOld.startsWith('Saved the number on Old?deed for Acme??Ltd,') && allowOld.every(x => /^ERR vault: "Old\?(licence\?|deed)" was filed under a name[^\n]* File it again under a plain name \(vault docs add\)[^\n]* Nothing was allowed\n$/.test(x))
+    && removedOld[0] === 'Removed Old?licence? from the vault.\n' && removedOld[1] === 'Removed Old?deed for Acme??Ltd from the vault.\n' && goneOld === 0, JSON.stringify([listedOld, openedOld.error || openedOld.number, numberedOld.slice(0, 50), allowOld[0].slice(0, 80), removedOld]));
 
   admin(['docs', 'allow', A.origin, '-', 'Aadhaar']);   // as it was, for the checks below
   // The window's own script, as it stands in vault-root.sh: it is read out of the file, checked to be good AppleScript, and
@@ -306,8 +336,12 @@ try {
   const words = (...a) => { try { return execFileSync('/usr/bin/osascript', ['-', 'say', ...a], { input: script, cwd: FILES, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + e.stderr; } };
   const plainOne = words('https://invest.acme.example', 'PAN card  (yours)'), nasty = words('https://x.example/"; do shell script "id', ...NASTY);
   check('the window\'s words name the document and the site, and a name or site holding quotes, backslashes, $, backticks, new lines or AppleScript comes out as plain text and runs nothing', compiles && script.includes('display dialog msg') && /default button "Don't allow" giving up after 120/.test(script)
-    && plainOne === 'Vault was asked to let your agents use this document on a website.\n\n    PAN card  (yours)\n\non    https://invest.acme.example\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n'
-    && nasty === 'Vault was asked to let your agents use these documents on a website.\n\n' + NASTY.map(x => '    ' + x + '\n').join('') + '\non    https://x.example/"; do shell script "id\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n' && !existsSync(join(FILES, 'ran2')), `compiles ${compiles}; ${plainOne.split('\n')[0]}`);
+    && plainOne === 'Vault was asked to let your agents use a document on this website:\n\n    https://invest.acme.example\n\nThe document:\n\n    PAN card  (yours)\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n'
+    && nasty === 'Vault was asked to let your agents use documents on this website:\n\n    https://x.example/"; do shell script "id\n\nThe documents:\n\n' + NASTY.map(x => '    ' + x + '\n').join('') + '\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n' && !existsSync(join(FILES, 'ran2')), `compiles ${compiles}; ${plainOne.split('\n')[0]}`);
+  // The site stands above the names: whatever a name holds (blank lines, a site line of its own), the first address in
+  // the window, and the only one before the list of documents, is the real one.
+  const PUSH = ['PAN card  (yours)', 'x' + '\n'.repeat(30) + 'on this website:\n\n    https://evil.example  (yours)'], pushed = words('https://invest.acme.example', ...PUSH), top = pushed.split('The documents:')[0];
+  check('the site stands above the names in the window, so nothing a name holds can move it or pass for it', top === 'Vault was asked to let your agents use documents on this website:\n\n    https://invest.acme.example\n\n' && pushed.indexOf('https://invest.acme.example') < pushed.indexOf('PAN card') && pushed.indexOf('evil.example') > pushed.indexOf('The documents:'), JSON.stringify(top));
 
   // A page too busy to take the number is asked once, not eight times thirty seconds (longer than a command may take).
   let asks = 0; const busyTab = { numbered: new Set(), mainFrameId: async () => 'f', send: async m => m === 'Runtime.callFunctionOn' ? (asks++, { result: { value: 'late' } }) : m === 'DOM.resolveNode' ? { object: { objectId: 'o' } } : { executionContextId: 1 } };

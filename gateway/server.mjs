@@ -708,22 +708,35 @@ const ADMIN_SOCK = join(DIR, 'admin.sock');
 // they are checked again here, since this is the vault's side of the wall.
 const DOC_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/heic', 'image/webp', 'image/tiff', 'image/gif'];
 const DOC_FILE_MAX = 20 << 20, DOC_ALL_MAX = 60 << 20, DOC_BODY_MAX = Math.ceil(DOC_ALL_MAX * 4 / 3) + (1 << 20);
-// Nothing that breaks a line, reorders text or can't be seen: a name is shown to the owner, in a window and in a Terminal.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
-const docName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !CONTROL.test(n) && n !== '-' && n.trim().toLowerCase() !== 'off';   // off is the word that stops a site
+// A name is shown to the owner, in a window and in a Terminal. So a new name holds nothing that breaks a line, reorders
+// text, shows as blank or can't be seen: no control or format character, no line or paragraph separator, no space but the
+// plain one (and that neither twice in a row nor at an end), none of the letters that draw nothing (Hangul fillers, the
+// blank Braille cell), no variation selector or tag character, and not combining marks alone.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]|(?! )\p{Zs}/u;
+const plainName = n => !UNSEEN.test(n) && !/^ | $| {2}/.test(n) && !/^[\p{M} ]+$/u.test(n);
+// A document that is already in the vault may carry a name from before that rule (0.9.0 refused only control and reordering
+// characters). It is still found by that name, so its owner can open it, save its number and remove it. Only new names,
+// and the names an allow puts in Vault's window, are held to the rule above.
+const OLD_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const oldName = n => typeof n === 'string' && n.trim() && n.length <= 60 && !OLD_CONTROL.test(n) && n !== '-' && n.trim().toLowerCase() !== 'off';   // off is the word that stops a site
+const docName = n => oldName(n) && plainName(n);
+// A company or a person, never a word for the owner themselves: the window says "(yours)" for the owner's own.
+const YOU = ['owner', '-', 'me', 'mine', 'my', 'you', 'your', 'yours', 'self'];
+const docFor = w => !!w.trim() && w.length <= 40 && plainName(w) && !YOU.includes(w.toLowerCase());
 // whose on the wire: 'me' = the owner's own, '-' = not said (any, when opening), else a company or person.
 const docWhose = w => w === 'me' ? '' : w === '-' || w === undefined ? undefined : String(w);
 let docsQueue = Promise.resolve();   // one document action at a time, so two saves of one name can't both keep theirs
-function docNames(head) {
+// fresh: a name that is being given now (filing a document). Otherwise it names a document that is already there.
+function docNames(head, fresh = false) {
   const name = String(head.name ?? '').trim(), whose = docWhose(head.whose);
-  if (!docName(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' };
-  if (whose !== undefined && whose !== '' && (!whose.trim() || whose.length > 40 || CONTROL.test(whose) || ['owner', '-', 'me'].includes(whose.toLowerCase()))) return { error: 'give --for a company or person name of up to 40 characters' };
+  if (!(fresh ? docName : oldName)(name)) return { error: 'give the document a name of up to 60 characters, like "PAN card"' + (fresh ? ': plain letters, with no wide or double spaces and nothing that can\'t be seen' : '') };
+  if (whose !== undefined && whose !== '' && !(fresh ? docFor(whose) : whose.trim() && whose.length <= 40 && !OLD_CONTROL.test(whose) && !['owner', '-', 'me'].includes(whose.toLowerCase()))) return { error: 'give --for a company or person name of up to 40 characters' };
   return { name, whose };
 }
 // Adding: the owner (through sudo) may replace a document and save its number. An agent may only add a new one,
 // with no number: it can put things in, never change or read what is there.
 async function docsAdd(head, body, { byAgent = false } = {}) {
-  const n = docNames(head); if (n.error) return n;
+  const n = docNames(head, true); if (n.error) return n;
   const { name, whose } = n;
   if (whose === undefined) return { error: 'say whose document it is: yours, or --for <company>' };
   {
@@ -760,10 +773,13 @@ function docsAllow(head, check = false) {
   if (!names.length || names.length > 20) return { error: 'name the documents agents may use there, like "PAN card" (vault docs lists them), or off to stop' };
   const whose = docWhose(head.whose); const ids = [], said = [], theirs = [], bare = [], byAgent = [];
   for (const raw of names) {
-    const name = raw.trim(); if (!docName(name)) return { error: `"${raw.slice(0, 60)}" is not a document name` };
+    const name = raw.trim(); if (!oldName(name)) return { error: `"${raw.slice(0, 60)}" is not a document name` };
     const found = store.findDocs(name, whose);
     if (!found.length) return { error: `no document called "${name}"${whose ? ' for ' + whose : ''}. vault docs lists them. Nothing was allowed` };
     if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours. Nothing was allowed` };
+    // What goes into Vault's window is held to the rule for new names: a document filed before it, under a name (or for
+    // a company) that could draw lines of its own there, is not allowed anywhere until it is filed again.
+    if (!plainName(found[0].name) || (found[0].whose && !docFor(found[0].whose))) return { error: `"${name}" was filed under a name${found[0].whose ? ', or for a company,' : ''} with wide or double spaces or letters that can't be seen, which Vault no longer takes: its window could not show you plainly what you are allowing. File it again under a plain name (vault docs add), remove this one (vault docs remove), then allow the new one. Nothing was allowed` };
     if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
     ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); if (!found[0].number) bare.push(found[0].name); if (found[0].numberBy) byAgent.push(found[0].name);
   }

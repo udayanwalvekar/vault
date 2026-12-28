@@ -1,15 +1,20 @@
-// What a dropdown offers, for vault see, and picking one of them. Words only, each shown cut at 60 characters, 80 at most.
-const WORDS = `const words = o => o.text.replace(/\\s+/g, ' ').trim().slice(0, 60), open = [...this.options].filter(o => !o.disabled && words(o));`;
+// What a dropdown offers, for vault see, and picking one of them. Words only, 80 at most, each shown cut at 60 characters.
+// Two choices that begin with the same 60 characters would look alike that way, so those are shown whole (200 at most).
+// Control and unseen characters are taken out of every label: these are a page's words, and they go into Vault's answers.
+const WORDS = `const whole = o => o.text.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]/gu, ' ').replace(/\\s+/g, ' ').trim(), words = o => whole(o).slice(0, 60), open = [...this.options].filter(o => !o.disabled && words(o));
+  const alike = new Map(); for (const o of open) alike.set(words(o), (alike.get(words(o)) || 0) + 1);
+  const shown = o => alike.get(words(o)) > 1 ? whole(o).slice(0, 200) : words(o);`;
 const OPTIONS = `function () { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document) return null; ${WORDS}
-  return { now: this.selectedIndex >= 0 ? words(this.options[this.selectedIndex]) : '', list: open.slice(0, 80).map(words), more: Math.max(0, open.length - 80) }; }`;
+  return { now: this.selectedIndex >= 0 ? shown(this.options[this.selectedIndex]) : '', list: open.slice(0, 80).map(shown), more: Math.max(0, open.length - 80) }; }`;
 const CHOOSE = `function (want) { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document || this.disabled) return null; ${WORDS}
-  // The whole label first. vault see shows a label cut at 60 characters: that is taken too, unless two choices begin the same.
-  const whole = o => o.text.replace(/\\s+/g, ' ').trim(), w = want.replace(/\\s+/g, ' ').trim().toLowerCase(), cut = open.filter(x => words(x).toLowerCase() === w);
-  if (!open.some(x => whole(x).toLowerCase() === w) && cut.length > 1) return { many: cut.slice(0, 10).map(x => whole(x).slice(0, 200)) };
-  const o = open.find(x => whole(x).toLowerCase() === w) || cut[0] || open.find(x => x.value.toLowerCase() === w);
-  if (!o) return { no: open.slice(0, 80).map(words) };
+  // The whole label first, then the label as vault see shows it, then its first 60 characters: unless several choices fit.
+  const w = want.replace(/\\s+/g, ' ').trim().toLowerCase(), by = f => open.filter(x => f(x).toLowerCase() === w);
+  const exact = by(whole), near = exact.length ? exact : by(shown).length ? by(shown) : by(words);
+  if (!exact.length && near.length > 1) return { many: near.slice(0, 10).map(shown) };
+  const o = near[0] || open.find(x => x.value.toLowerCase() === w);
+  if (!o) return { no: open.slice(0, 80).map(shown) };
   this.focus(); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(this, o.index);
-  for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return { chosen: words(o) }; }`;
+  for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return { chosen: shown(o) }; }`;
 
 // One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
 // click, type, press a key. There is deliberately no way to run code in a page.

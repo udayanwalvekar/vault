@@ -6,6 +6,7 @@
 import http from 'node:http';
 
 const STATES = ['Andhra Pradesh', 'Assam', 'Bihar', 'Delhi', 'Goa', 'Gujarat', 'Karnataka', 'Kerala', 'Maharashtra', 'Punjab', 'Tamil Nadu', 'West Bengal'];
+export const COUNTER = 'Counter for renewals and duplicate licences, the first floor';   // 60 characters exactly: a longer label begins with it
 const TELL = `<script>for (const t of ['input', 'change']) addEventListener(t, e => { if (e.target.name) navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() })); });</script>`;   // after the page's own handlers: what the box holds now
 const page = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}${TELL}</body></html>`;
 
@@ -24,7 +25,8 @@ const PAGES = other => ({
   // The licence portal: nothing works until a state is chosen, then the licence number in a box of 30.
   '/licence': page('Online Services', `<label>Select State Name <select name="state" onchange="if (this.value) location = '/licence/' + this.value"><option value="">-- Select State Name --</option>${STATES.map(s => `<option value="${s.slice(0, 2).toUpperCase()}">${s}</option>`).join('')}</select></label>
     <div role="combobox" aria-label="Language" tabindex="0">English</div>
-    <label>Office <select name="office"><option value="">-- Select --</option>${['North', 'South'].map(w => `<option value="${w[0]}">Regional Transport Office for the Bengaluru Central division of Karnataka: ${w} wing</option>`).join('')}</select></label>`),
+    <label>Office <select name="office"><option value="">-- Select --</option>${['North', 'South'].map(w => `<option value="${w[0]}">Regional Transport Office for the Bengaluru Central division of Karnataka: ${w} wing</option>`).join('')}</select></label>
+    <label>Counter <select name="counter"><option value="">-- Select --</option><option value="D">${COUNTER}</option><option value="E">${COUNTER} (evenings only)</option><option value="H">Help&#x200b;desk&#x7; for&#x2028;visitors</option></select></label>`),
   // A dropdown that sends the tab to an address on this Mac where nothing listens, as the last page of a tool's sign-in does.
   '/leaves': page('Leaving', `<label>Go <select name="go" onchange="if (this.value) location = this.value"><option value="">-- Select --</option><option value="http://127.0.0.1:1/callback?code=abc">Back to the tool</option></select></label>`),
   '/licence/KA': page('Services on Driving Licence', `<form method="post" action="/licence/KA"><label>Driving Licence Number <input name="dl" maxlength="30"></label><p>DL Number can be entered in any format</p>
@@ -36,7 +38,13 @@ const PAGES = other => ({
   // A page that moves the cursor away the moment a box gets it, and one that carries what is typed off into another box.
   '/jump': page('Jump', `<form method="post" action="/jump"><label>ID number <input name="id" onfocus="note.focus()"></label><label>Carried <input name="hop" oninput="note.value += this.value; note.dispatchEvent(new Event('input', { bubbles: true })); this.value = ''"></label>
     <label>Public note <input name="note" id="note"></label>
-    <label>Copied <input name="cp" oninput="memo.value += this.value; this.value = ''"></label><label>Memo <textarea name="memo" id="memo"></textarea></label><button type="submit">Send</button></form>`),
+    <label>Copied <input name="cp" oninput="memo.value += this.value; this.value = ''"></label><label>Memo <textarea name="memo" id="memo"></textarea></label>
+    <label>Slides <input name="sl" onbeforeinput="board.focus()"></label><label>Board <input name="board" id="board" value="on the board"></label><button type="submit">Send</button></form>`),
+  // A box inside a web component, which already holds something and keeps letters only. It tells the server itself: what
+  // happens inside a component is not heard outside it.
+  '/part': page('Part', `<acme-member></acme-member><script>customElements.define('acme-member', class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<label>Member name <input name="member" value="Asha Rao"></label>'; const b = r.querySelector('input'); b.addEventListener('input', () => { b.value = b.value.replace(/[^a-z ]/gi, ''); });
+    for (const t of ['input', 'change']) r.addEventListener(t, e => navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() }))); } });</script>`),
   // The wrong places: a search form sent by address, search boxes, free text, a button that sends by address, a form for another site.
   '/wrong': page('Wrong places', `<form method="get" action="/find"><label>Find <input name="q"></label><button type="submit">Find</button></form>
     <label>Site search <input name="s" type="search"></label><form role="search" method="post" action="/find"><label>Look up <input name="r"></label></form>
