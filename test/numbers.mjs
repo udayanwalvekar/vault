@@ -248,7 +248,7 @@ try {
   // With --for, only that owner's documents are asked for; and a number the vault refused is said, and fails the command.
   const forAcme = await asOwner(['docs', 'number', 'Acme'], [['Number on PAN card (Acme) (not shown', 'no;good'], ['Once more', 'no;good']]), forNobody = await asOwner(['docs', 'number', 'Nobody Ltd']);
   check('vault docs number --for <company> asks only for that company\'s documents, and fails when a number could not be saved', forAcme.code === 1 && forAcme.unasked === 0 && !/x && y|Voter ID/.test(forAcme.out) && /a document number has only letters/.test(forAcme.out) && /1 of those numbers could not be saved/.test(forAcme.out)
-    && forNobody.code === 0 && /Every document of that name has its number saved/.test(forNobody.out), `exit ${forAcme.code}: ${forAcme.out.replace(/\s+/g, ' ').slice(-110)}`);
+    && forNobody.code === 0 && /Every document for Nobody Ltd has its number saved/.test(forNobody.out), `exit ${forAcme.code}: ${forAcme.out.replace(/\s+/g, ' ').slice(-110)}`);
   const numberOf = (name, whose) => { try { return JSON.parse(admin(['docs', 'open', name, whose])).number; } catch { return 'unreadable'; } };
   check('vault docs number, with no name, goes through every document that has no number: typed twice, Enter skips one', round.code === 0 && round.unasked === 0 && numberOf('Passport', 'me') === TYPED.passport && numberOf('Trade licence', 'Acme') === TYPED.trade
     && admin(['docs', 'unnumbered']).trim() === `PAN card\tAcme\n${ODD}\tme` && !existsSync(join(FILES, 'ran')) && (round.out.match(/Saved the number on/g) || []).length === 3, `exit ${round.code}, prompts left ${round.unasked}: ${round.out.replace(/\s+/g, ' ').slice(-150)}`);

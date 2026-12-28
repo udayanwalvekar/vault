@@ -80,7 +80,7 @@ update() {
     # Ten seconds by this script's own clock: a gateway that takes the call and never answers must not stop the
     # self-update for good.
     s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null & pid=$!; end=$((SECONDS + 10))
-      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done; kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; true)
+      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true)
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
@@ -260,7 +260,7 @@ EOS
           printf '%s' "$number" | admin docs number "$3" "$2"; number=''
         else
           list=$(admin docs unnumbered "$2")   # $2: whose (--for), or - for everyone's
-          [ -n "$list" ] || { echo "Every document$([ "$2" = - ] || echo ' of that name') has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          [ -n "$list" ] || { echo "Every document$([ "$2" = - ] || { [ "$2" = me ] && printf ' of yours'; } || printf ' for %s' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')") has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
           missed=0
           while IFS=$'\t' read -r name whose <&3; do
             until ask_number "$name$([ "$whose" = me ] || printf ' (%s)' "$whose")"; do :; done
