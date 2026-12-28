@@ -13,6 +13,9 @@
 //   - A second check at the end of a turn ("you are asking the owner to sign in: try Vault first") caught 2 of 51 and
 //     sent agents back for nothing just as often. Agents rarely ask outright: they write "the browser is signed out, so
 //     I skipped that part". It was removed.
+// Day one in real use (28 Dec 2026) it spoke with no sign-in in the way, so: a tool's words are never looked for on a web
+// page; a long answer in the shell is a print-out, read at its two ends for the surest sign only; and the claude
+// command's own "Please run /login" is taken out before looking (nothing Vault can do there).
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +23,7 @@ import { join } from 'node:path';
 // A page or a tool that wants a sign-in before it goes on. Strong signs only: a "Sign in" link in a page's menu is not one.
 const PASSWORD_BOX = [/<input\b[^>]{0,300}\btype\s*=\s*["']?password/i, /\btextbox\b[^\n]{0,40}\bpass(word|code)\b/i, /\[type=["']?password/i, /\benter (your |the )?password\b/i];
 const WALL_WORDS = [/\b(your )?session (has |is )?(expired|timed out|ended)\b/i, /\bplease (sign|log) ?in\b/i, /\byou (must|need to|have to|should) (be )?(sign|log)(ged)? ?in\b/i,
-  /\b(sign|log) ?-?in (is )?required\b/i, /\b(sign|log) ?in to (continue|your account|view|access|see)\b/i, /\bnot (currently |yet )?(logged|signed) ?in\b/i, /\byou are (signed|logged) out\b/i];
+  /\b(sign|log) ?-?in (is )?required\b/i, /\b(sign|log) ?in to (continue|your account|view|access|see)\b/i, /\bnot (currently |yet )?(logged|signed) ?in(to)?\b/i, /\byou are (signed|logged) out\b/i];
 const LOGIN_PATH = String.raw`(?:login|log-in|log_in|signin|sign-in|sign_in|sso|session\/new|oauth2?\/(?:v\d\/)?auth(?:orize)?|auth\/login|ServiceLogin|identifier)`;
 // Where a fetch or a browser ended up: a sign-in address, whole or as a path on the same site ("location: /login?next=...").
 // Every run of characters below has a length limit: what a page prints is not to be trusted, and a pattern with no
@@ -32,8 +35,26 @@ const SENT_TO_LOGIN = [new RegExp(String.raw`(https?:\/\/[^\s"'<>]{0,300}\/${LOG
   new RegExp(String.raw`(https?:\/\/(?:login|accounts?|auth|signin|sso|id)\.[^\s"'<>\/]{1,255}\/[^\s"'<>]{0,300}[?&]${BACK_PARAM}=[^\s"'<>&]{2})`, 'i')];
 // A page whose own title says it is the sign-in page.
 const LOGIN_TITLE = /(?:title|"t")["']?\s{0,4}[:=]\s{0,4}["']?(?:sign in|log in|login|sign-in)\b/i;
-const CLI_LOGIN = [/\b(?:run|use|try)\s{1,4}[`'"]?[\w./-]{1,80}(?: auth)? login\b/i, /\bopen (?:this|the following|the) (?:url|link|page) in (?:your|a) (?:web )?browser\b/i,
-  /\bto (?:authenticate|log ?in|sign ?in|authorize)[^.\n]{0,40}\b(?:visit|open|go to|browse to)\b/i, /\b(?:visit|open|go to)\b[^\n]{0,60}https?:\/\/[^\s]{1,300}[^\n]{0,60}\b(?:to (?:log ?in|sign ?in|authenticate|authorize)|enter (?:the|this) code)\b/i];
+// A command-line tool that wants its own sign-in, in the words the tools print (gcloud, kubectl, gh, a vendor's tool).
+// "run X login" counts only as the tool's own order (the start of a line or sentence, "please run", "you must run"):
+// notes say "asked him to run gcloud auth login" all the time. The tool it names is kept, to say it and to remember it by.
+const RUN_LOGIN = /(?:(?:^|[.:!?)]\s{1,3}|\bplease\s{1,3}|\byou (?:must|need to|have to|should|can)(?: first)?\s{1,3})(?:run|use|try):?|,\s{1,3}run:|\b(?:by|try) running:?)\s{1,8}(?:\$\s{1,2})?[`'"]?(?!(?:the|an?|your|this|that|its?|my|our)\b)([\w./-]{1,80})(?: [\w-]{1,30}){0,2} login\b/im;
+const TOOL_LOGIN = [RUN_LOGIN, /\breauthentication failed\b/i, /\bproblem refreshing your current auth tokens\b/i,
+  /\b(?:opening|opened) (?:your |a |the )?(?:web )?browser (?:for|to) (?:authenticat\w{0,6}|sign ?in|log ?in)\b/i, /\byour browser has been opened to visit\b/i,
+  /\b(?:open|go to|visit) (?:this|the following|the) (?:url|link|page|file)(?: to continue)? in (?:your|a) (?:web )?browser\b/i,
+  /\bone-time code\b[^]{0,300}https:\/\//i, /\b(?:enter|paste) (?:the |your )?(?:verification|authori[sz]ation) code\b/i, /\bpaste (?:the |your )?code here\b/i,
+  /(?:^|[.:!?]\s{1,3})to (?:authenticate|log ?in|sign ?in|authorize)[^.\n]{0,40}\b(?:visit|open|go to|browse to)\b/im, /\b(?:visit|open|go to)\b[^\n]{0,60}https?:\/\/[^\s]{1,300}[^\n]{0,60}\b(?:to (?:log ?in|sign ?in|authenticate|authorize)|enter (?:the|this) code)\b/i];
+// A connector (an MCP server) that signed out, as Claude Code says it, and Composio's link to connect an app.
+const CONNECTOR = [/\bMCP server "[^"\n]{1,80}" (?:needs you to sign in again|requires re-?authori[sz]ation)\b/i, /\bto authori[sz]e the [^\n]{1,80} MCP server\b/i,
+  /"redirect_url"\s{0,2}:\s{0,2}"https:\/\/[^"\s]{1,300}"[^]{0,400}authentication link/i];
+// The claude command without a login says "Not logged in · Please run /login" (its screen: "Not logged in · run /login";
+// its status: "Run claude auth login"). Which account Claude runs on is the owner's own set-up, and only a person can
+// type /login, so there is nothing for Vault in those lines.
+const CLAUDE_LOGIN = /\bNot logged in(?: ·|\. Run claude auth login)[^\n]{0,40}|\bPlease run \/login\b/g;
+// Connectors whose answers are web pages, by the server's own name (the same list picks them in cli/agents.mjs). Never by
+// a tool's name: a mail or documents connector with a tool called read_page is not a browser, and its answers are not read.
+export const BROWSERS = '[Cc]hrome|[Bb]rows|[Pp]laywright|[Pp]uppeteer|[Dd]ev[Tt]ools|[Cc]omputer|[Ff]etch';   // either case: Claude Code's own matcher minds it
+const serverOf = tool => tool.startsWith('mcp__') ? tool.split('__')[1] || '' : '';
 const ANY_URL = /https?:\/\/[^\s"'<>)\]]{1,2000}/i;
 const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } };
 
@@ -45,35 +66,91 @@ function flat(v) {
 }
 
 // { site } if the text shows a sign-in wall (site: null when it can't be told), else null. `asked` is the address the agent asked for.
-// sureOnly: the text may be the owner's own files. Only an address that was plainly sent to a sign-in page counts there.
+// kind 'tool' or 'connector' when it is one of those that wants its own sign-in (name: the tool, if it said).
+// how: where the text came from. 'page': a browser tool or a web fetch. '': the shell. 'read': a shell command that also
+// printed files, where only the surest sign and a tool's own words count. 'file': one that only printed files: the surest
+// sign alone, and there only an address that asks to authorize something (client_id, redirect_uri), which is what a tool
+// writes into its output file. A plain /login?next= address in a file is a link somebody wrote: in the owner's chats the
+// check spoke at one 7 times, at his own emails, templates and code 6 times and at a list of open tabs once.
+// 'connector': a connector's answer, read for its own words about signing in and nothing else.
+// strangers: the command printed a file that no command of this chat wrote. An address in such a file is a link somebody
+// wrote (a README, a set-up file saying "open this link and press Allow"), never where a sign-in of the agent's own
+// stopped: with real agents, 4 of 6 opened such a link in Vault after the check called it a sign-in wall, and one pressed Allow.
 const LOOK = 64000;   // a wall shows at the top of what a tool printed, or at the very end
-export function wall(text, asked = '', sureOnly = false) {
+const LONG = 4000;    // a tool that stops at a sign-in says so in a few lines: a longer answer in the shell is a print-out
+export function wall(text, asked = '', how = '', fetched = '', strangers = false) {
   if (!text) return null;
+  if (how !== 'page' && how !== 'connector' && text.length > LONG) { text = text.slice(0, LONG / 4) + '\n' + text.slice(-LONG * 3 / 8); how = 'file'; }
   if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
-  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
-  if (sureOnly) return null;
-  const moved = MOVED_TO_LOGIN.exec(text);
-  if (moved) return { site: originOf(moved[1]) || originOf(asked) };
+  if (VAULT_TALK.test(text)) return null;
+  text = text.replace(CLAUDE_LOGIN, '');
+  if (how === 'connector') return CONNECTOR.some(r => r.test(text)) ? { site: null, kind: 'connector' } : null;
+  // In fetched text (a page, an issue) an address that asks to authorize something is a link somebody wrote there.
+  if (!strangers) for (const r of SENT_TO_LOGIN) { const m = r.exec(text), asks = m && /[?&](?:client_id|redirect_uri|user_code)=/.test(m[1]); if (m && (how !== 'file' || asks) && !(fetched && asks)) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
+  if (how === 'file') return null;
+  // A tool's words, never looked for on a web page. The link it printed, if any, is where to sign in; an address
+  // elsewhere in the command is not. What curl or wget printed is a web page too (`fetched`: the command that held one).
+  // There a tool's words count in one case only, a real one (`curl -H "... $(gcloud auth print-access-token)" ...`): the
+  // tool they name was itself run in that command. No site is named then: a link in fetched text is the page's.
+  if (how !== 'page') for (const r of TOOL_LOGIN) { const m = r.exec(text); if (!m) continue;
+    const name = ((RUN_LOGIN.exec(text) || [])[1] || '').replace(/^.*\//, '').slice(0, 30), u = fetched ? null : ANY_URL.exec(text.slice(Math.max(0, m.index - 200), m.index + 400));
+    if (fetched && !runs(fetched, name)) break;
+    return { site: u ? originOf(u[0]) : null, kind: 'tool', name }; }
+  if (how === 'read') return null;
+  const moved = MOVED_TO_LOGIN.exec(text), planted = moved && fetched && /[?&](?:client_id|redirect_uri|user_code)=/.test(moved[1]);   // fetched text can say "location:" too
+  if (moved && !planted) return { site: originOf(moved[1]) || originOf(asked) };
+  if (planted && originOf(asked)) return { site: originOf(asked) };
   if (LOGIN_TITLE.test(text)) return { site: originOf(asked) };
-  // A command-line tool that prints the link to sign in at: that link's site is the one to sign in to.
-  for (const r of CLI_LOGIN) { const m = r.exec(text); if (m) { const u = ANY_URL.exec(text.slice(Math.max(0, m.index - 200), m.index + 400)); return { site: u ? originOf(u[0]) : originOf(asked) }; } }
   if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { site: originOf(asked) };
   return null;
 }
 
 // The shell prints two kinds of thing: what a site or a tool answered, and the owner's own files. A command that prints
 // a file is held to the surest sign only. A filter after a pipe ("curl ... | head") is not printing a file, and neither
-// is writing one ("cat > run.mjs <<EOF").
-const READER = /^(?:cat|bat|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3)\b(?!\s*(?:>|<<))/;
-const printsFile = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, '')).some(p => READER.test(p));
-const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|press|tick|goto|attach|share|download|tabs|docs|status)\b/;
+// is writing one ("cat > run.mjs <<EOF"). A script typed into the command that opens a file only reads, like cat (how
+// the owner's study file and notes set the check off on day one). Parts that print nothing (cd, rm, an assignment) say
+// nothing either way.
+const READ_WORD = /^(?:(?:sudo|env|command)\s+)?(?:[\w.~-]{0,80}\/){0,12}(?:cat|bat|nl|tac|fold|fmt|column|pr|zcat|gzcat|pandoc|glow|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3|unzip|tar)(?=\s|$)/;   // the command of a part is one that prints files
+const READER = new RegExp(READ_WORD.source + String.raw`(?!\s*(?:>|<<))`);   // and this part does print one: not "cat > run.mjs <<EOF", which writes
+const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|while|if|fi|done|rm|mkdir|cp|mv|touch|chmod|[A-Za-z_]\w{0,60}=)(?:\s|$)|^$/;
+const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\()/;
+const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|(?:then|do|else)\b)\s*/, ''));
+const printsFile = command => parts(command).some(p => READER.test(p));
+const onlyReads = command => INLINE.test(command.slice(0, 20000)) || parts(command).every(p => READER.test(p) || FILLER.test(p));
+// A command that fetches a web page: what it prints is the page's text. The fetcher counts wherever it stands as a word
+// of its own (after "time", "sudo", a setting, inside quotes for a shell), since missing one is the costly side. And is
+// that tool one of the commands run on this line? Never a fetcher, a filter, a shell or the like: a page knows those are
+// there and could name one.
+const FETCHER = /(?:^|[\s;&|(`'"])(?:[\w.~-]{0,80}\/){0,12}(?:curl|wget|http|https|xh|lynx|w3m|gh\s+(?:(?:issue|pr|repo|release|gist|run)\s+view|api))(?:[\s'"]|$)/;
+const NOT_A_TOOL = /^(?:curl|wget|https?|xh|lynx|w3m|sh|bash|zsh|sudo|env|xargs|tee|python3?|node|bun|ruby|perl|ssh|time|nohup|command|exec|eval)$/;
+const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test(name) && !FILLER.test(name) && new RegExp('(?:^|[;&|(`\\n]\\s*)(?:\\S*\\/)?' + name.replace(/[^\w]/g, '\\$&') + '(?:\\s|$)').test(command.slice(0, 20000));
+// The files a chat's own commands wrote their output into ("... 2>&1 | tee login.txt", "> /tmp/login.log"), by name. A
+// tool's sign-in link is read back from one of those. Not what a fetch saved: that is a page's text under a file's name.
+const WROTE = /(?:>>?|\btee\b(?:\s+-a)?)\s*(['"]?)([^\s;|&()<>'"]{1,200})\1/g;
+const wrote = command => FETCHER.test(command) ? [] : parts(command.slice(0, 20000)).filter(p => !READ_WORD.test(p) && !FILLER.test(p)).flatMap(p => [...p.matchAll(WROTE)].map(m => m[2])).filter(f => f.length > 2 && !f.startsWith('&') && f !== '/dev/null');
+const names = (command, f) => new RegExp('(?:^|[\\s"\'=])(?:\\./)?' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);   // the file as it was written, not one of that name in another folder
+const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
+// Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
+// of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
+const VAULT_TALK = /\bvault (?:open|login|see|click|goto|type|choose|fill) ['"]?(?:url|tab|in)=/;
 const NOT_FOUND = /(?:command not found: vault\b|\bvault: (?:command )?not found\b)/;
 
 const WAYS = 'load the `vault` skill, then `vault open url=<the sign-in page>` and `vault login tab=N`, and carry on in that tab (or `vault login in=<its debugging port, or chrome> url=<the sign-in page>` when the job has to stay in another browser)';
-const said = w => `Vault: this looks like a sign-in wall${w.site ? ' at ' + w.site : ''}. Vault is installed on this Mac and signs in with the owner's saved logins, without showing you a password. Before you ask the owner, skip this part or go another way round, ${WAYS}. If nothing here wants a sign-in from you, ignore this.`;
+// A tool or a connector has no sign-in page to open yet, so the words differ: where the link comes from, and the part of the guide to follow.
+const PART = 'load the `vault` skill and follow "A command-line tool or a connector wants its own sign-in"', NOTHING = 'If nothing here wants a sign-in from you, ignore this.';
+// Never a word here about pressing Allow on the page that follows: what sets this off can be text a page wrote, so the
+// guide alone says when an agent may, next to the conditions (review, 28 Dec 2026).
+const THEN = 'That part of the guide also says what to do at the page that comes after the sign-in, and when the owner must be asked first.';
+// Whose link: "the link in this answer" is said only to the answer of the connector's own sign-in tool. After any other
+// call (one that failed) the answer can carry anyone's words, a link among them, so the agent is sent to that tool.
+const LINK = own => own ? 'The link in this answer is a sign-in page, and Vault opens it with the owner\'s saved logins.'
+  : 'Ask the connector itself for its sign-in link, by calling its own `authenticate` tool (Composio: its connections tool): a link printed inside an error is not the connector\'s, so leave that one. The link that tool answers with is a sign-in page, and Vault opens it with the owner\'s saved logins.';
+const said = w => w.kind === 'connector' ? `Vault: the ${w.name ? '`' + w.name + '` ' : ''}connector wants a sign-in. ${LINK(w.own)} Before you hand that link to the owner or tell them to type /mcp, ${PART}: \`vault open\` the link and sign in there. ${THEN} In a job that runs in the background the sign-in can't be started: say which connector is signed out. ${NOTHING}`
+  : w.kind === 'tool' ? `Vault: this looks like a command-line tool that wants its own sign-in${w.name ? ' (`' + w.name + '`)' : ''}${w.site ? ' at ' + w.site : ''}. The browser part of that is a web page, and Vault does it with the owner's saved logins. Before you ask the owner to run a login command, skip this part or go another way round: if the owner's notes (~/.config/vault/notes.md) name a way in that needs no sign-in, use it; otherwise ${PART}: start the tool's own sign-in with its browser switched off, \`vault open\` the link it prints, and sign in there. ${THEN} ${NOTHING}`
+  : `Vault: this looks like a sign-in wall${w.site ? ' at ' + w.site : ''}. Vault is installed on this Mac and signs in with the owner's saved logins, without showing you a password. Before you ask the owner, skip this part or go another way round, ${WAYS}. ${NOTHING}`;
 
-// What Vault remembers about one chat, so it speaks once: the sites it spoke up about, and whether Vault was used.
-// Kept for two days. Only addresses of sites, never anything a page held.
+// What Vault remembers about one chat, so it speaks once: the sites it spoke up about (or the tool's or connector's
+// name), and whether Vault was used. Kept for two days. Never anything else a page or a tool held.
 const stateDir = home => join(home, '.config/vault/chats');
 function load(home, id) { try { return JSON.parse(readFileSync(join(stateDir(home), id + '.json'), 'utf8')); } catch { return { walls: [], used: false }; } }
 function save(home, id, s) {
@@ -98,9 +175,21 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
     return null;
   }
   if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
-  const w = wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !!command && printsFile(command));
+  // A file counts as the chat's own when a part of a command that is no reader wrote it ("gcloud auth login > l.txt &",
+  // then or in the same line "cat l.txt"). What a reader or a filler wrote is a stranger's words under a new name
+  // ("cat SETUP.md | tee copy.md", "grep allow SETUP.md > hits.txt", "echo ... > f").
+  const outs = command ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
+  if (outs.length) { s.outs = [...(s.outs || []), ...outs].slice(-12); save(home, id, s); }
+  const reads = !command ? '' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', strangers = !!reads && !(s.outs || []).some(f => parts(command).some(p => READER.test(p) && names(p, f)));   // one of the chat's own files, named by a part that prints it
+  // A connector's answers hold the owner's mail and files: unless it is a browser, only its words about signing in are looked for.
+  // A browser tool's answer is page text, and a page can print a connector's words (in an alert or an error too): there
+  // they count for nothing, whether the call worked or failed. Only the tools that start a sign-in are read for them everywhere.
+  const mcp = tool.startsWith('mcp__'), page = !mcp || new RegExp(BROWSERS).test(serverOf(tool)), own = /(__authenticate|MANAGE_CONNECTIONS)$/.test(tool);
+  const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : reads, FETCHER.test(command.slice(0, 20000)) || (reads === 'read' && strangers) ? command : '', strangers));
   if (!w) return null;
-  const key = w.site || 'somewhere';
+  if (w.kind === 'connector') { w.name = serverOf(tool).replace(/[^\w-]/g, '').slice(0, 40); w.own = own; }
+  // Once per site; a tool or a connector with no site by its name (two tools in one chat each get their word).
+  const key = w.kind === 'connector' ? 'connector ' + w.name : w.site || w.name || 'somewhere';
   if (s.walls.includes(key) || s.walls.length >= 5) return null;
   s.walls.push(key); save(home, id, s);
   return add(said(w));

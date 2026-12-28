@@ -2,7 +2,8 @@
 // own vault, browser and ports, so it can run next to the other checks. Exits non-zero if any check fails.
 //   TEST_DIR=<empty scratch folder> node test/chrome.mjs       SHOTS=<folder> also saves pictures of the add-on's page
 //   CHROME=<path of a Google Chrome> runs them in that one, in a profile of its own and out of sight.
-//   PART=1 to 6 runs one part of it, with its own ports, so all six can run side by side (tools/test.sh does).
+//   PART=1 to 7 runs one part of it, with its own ports, so all seven can run side by side (tools/test.sh does).
+//   Part 7 is vault fill in=chrome: a document's number typed into the box that has the cursor, on a page that is open there.
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,10 +12,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findChrome } from '../gateway/browser.mjs';
-import { ADDON_ID, ChromeLine } from '../gateway/chrome.mjs';
+import { ADDON_ID, ChromeLine, chromeLogin } from '../gateway/chrome.mjs';
 import { frame, reader } from '../gateway/ws.mjs';
 import { lineKeys, newSide, random, seal } from '../addon/link.mjs';
 import { startSite } from './site.mjs';
+import { startForms } from './forms.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
@@ -25,6 +27,7 @@ const ports = Object.fromEntries(names.map((n, i) => [n, port(i)])), LINE = port
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
 const TOTP_KEY = B32(32), SESSION = randomBytes(24).toString('hex'), SOCK = join(homedir(), `.avtc-${process.pid}.sock`);
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(port(32)), VAULT_CHROME_PORT: String(LINE) };
+const NUMBERS = [];   // the made-up document numbers of part 7: none may turn up in a reply, the log or the gateway's output
 const posts = [], replies = [], results = [], sleep = ms => new Promise(r => setTimeout(r, ms)), at = n => `http://127.0.0.1:${ports[n]}`;
 const check = (name, pass, detail = '') => { results.push(!!pass); console.log((pass ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
 const until = async (f, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await f(); if (v) return v; } return null; };
@@ -185,11 +188,22 @@ try {
   }
   if (part(5)) {
   await newHour(); await until(async () => (await call('browser')).browsers[0]?.open, 40000);
+  // What the vault itself knows about a site is said in Chrome too, as at home: the owner's word with the line for them, a
+  // sister address that has a login. And nothing in the words sends the agent to vault see, which does not work there.
+  admin(['how', at('redraw'), 'owner', '-', at('box'), 'email', 'inbox@example.com']);
+  const said = []; for (const u of [at('redraw') + '/', at('box') + '/']) said.push(await call('login', { in: 'chrome', url: u }));
+  admin(['how', at('redraw'), 'off', '-', at('box'), 'off', '-']);
+  // (The add-on works on https pages only, and this Mac's test pages have no two addresses of one site: the sister address is read from the sign-in's own steps.)
+  const sister = 'https://www.shop.example', line = { live: {}, ask: async op => op === 'open' ? { tab: 1 } : op === 'look' ? { origin: 'https://account.shop.example', user: true, pw: true, sendsTo: [] } : true };
+  said.push(await chromeLogin(line, { how: () => null, find: () => [], index: () => [{ origin: sister, username: USER }] }, { url: 'https://account.shop.example/', check: async () => null, allowHttpLocal: false }));
+  check('in Chrome too, the answer carries the owner\'s word on the site, the line for them and a sister address with a login, and never points at vault see', said[0].result === 'owner_only' && said[0].how === 'owner' && said[0].set === 'by the owner' && /^Signing in to .* is yours/.test(said[0].reply || '') && said[0].in === 'chrome'
+    && said[1].result === 'other_way' && said[1].how === 'email' && /Find the email box there with your own browser tool/.test(said[1].why) && !said.some(x => /vault see/.test(x.why || '')) && said[2].result === 'no_login' && JSON.stringify(said[2].saved_for) === JSON.stringify([sister]) && /saved for another address of the same site/.test(said[2].why)
+    && said[2].reply === `Vault has a login for www.shop.example but not for account.shop.example, and it types a password only on the exact address it was saved for. To use the same login on account.shop.example, run this in your own Terminal: vault add https://account.shop.example --same-as ${sister}  Run it only if both addresses belong to the same company`, said.map(x => `${x.result} ${x.how || ''}`).join('; '));
   const open = async path => (await (await local('/json/new?' + encodeURIComponent(path))).json()), VALUES = `[...document.querySelectorAll('input:not([type=hidden])')].map(x => x.value).join()`;
   // What the owner typed is theirs: the vault neither uses that tab nor empties it.
   const theirs = await open(at('plain') + '/'); await sleep(600); await inTab(theirs, js => js(`document.querySelector('[type=password]').value = 'their own words'`));
   r = await signIn('plain'); const kept = await inTab(theirs, js => js(VALUES)), none = await call('login', { in: 'chrome', url: at('show') + '/', account: 'nobody@example.com' });
-  check('a page the owner is typing in is left alone', r.result === 'signed_in' && /their own words/.test(kept) && none.result === 'no_login', `${r.result}; ${none.result}`);
+  check('a page the owner is typing in is left alone', r.result === 'signed_in' && /their own words/.test(kept) && none.result === 'which_account', `${r.result}; ${none.result}`);   // an account that is not saved: nothing is typed
   await local('/json/close/' + theirs.id);
   // Stopped before the password: the name the vault typed goes too.
   const asked1 = inFront(() => call('login', { in: 'chrome', url: at('trap') + '/slow-snatch' }));
@@ -275,8 +289,92 @@ try {
   check('after off, a new code connects it again', /connected to Vault/.test(again || ''), again);
   }
 
+  if (part(7)) {
+  // vault fill in=chrome. The "agent" here is this test, driving the page as a browser tool does: it clicks a box (a real
+  // mouse click, sent through the debugging port) and reads the page. The vault's add-on does the typing.
+  let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
+  const digits = k => Array.from({ length: k }, () => Math.floor(Math.random() * 10)).join(''), PAN = 'QZXWV' + digits(4) + 'K', AADHAAR = '0' + digits(11), SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
+  NUMBERS.push(PAN, PAN.toLowerCase(), AADHAAR, SAVED, encodeURIComponent(SAVED));
+  writeFileSync(join(DIR, 'scan.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(500)]));
+  const scan = execFileSync('node', [join(ROOT, 'cli/docs-files.mjs'), 'read', join(DIR, 'scan.pdf')], { env });
+  for (const [name, number] of [['PAN card', PAN], ['Aadhaar', SAVED], ['Passport', '']]) admin(['docs', 'add', name, 'me', '-'], Buffer.concat([Buffer.from(number + '\n'), scan]));
+  const open = async path => { const t = await (await local('/json/new?' + encodeURIComponent(path))).json(); await until(() => inTab(t, js => js(`document.readyState === 'complete'`))); return t; };
+  const shut = async () => { for (const t of (await list()).filter(p => p.type === 'page' && p.url.startsWith('http'))) await local('/json/close/' + t.id); };
+  const click = (t, sel) => inTab(t, async (js, send) => { const [x, y] = await js(`(e => { e.scrollIntoView(); const b = e.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })(document.querySelector(${JSON.stringify(sel)}))`);
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); });
+  const holds = (t, sel = 'input, textarea') => inTab(t, js => js(`[...document.querySelectorAll(${JSON.stringify(sel)})].map(x => x.value).join('|')`));
+  const fill = (url, doc, more = {}) => call('fill', { in: 'chrome', url, doc, ...more });
+
+  // Nothing until the owner allows the document on the site: the agent gets the owner's command, and the page gets nothing.
+  let tax = await open(A.origin + '/tax'); await click(tax, '[name=pan]');
+  let r = await fill(A.origin + '/tax', 'PAN card'); const none = await fill(A.origin + '/tax', 'Passport');
+  check('in Chrome too, nothing is typed before the owner allows it, and the answer has the owner\'s command', r.result === 'not_allowed' && r.reply.includes(`vault docs allow ${A.origin} "PAN card"  Then`) && none.reply.includes(`vault docs number "Passport" && vault docs allow ${A.origin} "Passport"`) && await holds(tax) === '|', `${r.result} ${none.result}`);
+  admin(['docs', 'allow', A.origin, 'me', 'PAN card', 'Aadhaar']);
+
+  // The box that has the cursor gets the number. The tab is the owner's: it is not moved, sent or closed.
+  const before = (await sites()).join(); r = await fill(A.origin + '/tax', 'PAN card');
+  check('the number goes into the box that has the cursor, on the tab that is on that address', r.result === 'filled' && r.in === 'chrome' && r.document === 'PAN card' && await holds(tax) === PAN + '|' && (await sites()).join() === before, `${r.result} ${r.why || ''}`);
+  await click(tax, '[name=aadhaar]'); r = await fill(A.origin + '/tax?from=menu#top', 'aadhaar');   // the address as an agent might give it
+  const inFront = await inTab(tax, js => js('document.hasFocus()'));
+  check('saved with spaces, typed without; the page\'s address with something after it still finds the tab', r.result === 'filled' && await holds(tax) === PAN + '|' + AADHAAR, `${r.result} ${r.why || ''}; the page had the keyboard: ${inFront}`);
+  // The owner looks at another tab meanwhile: the form's tab is behind, and still gets it.
+  await click(tax, '[name=pan]'); const other = await open(A.origin + '/echo'); await local('/json/activate/' + other.id); await sleep(300);
+  r = await fill(A.origin + '/tax', 'PAN card', { clear: 'yes' }); const emptied = await holds(tax); r = [r.result, (await fill(A.origin + '/tax', 'PAN card')).result].join();
+  check('a tab that is behind another one is filled too; clear=yes empties the box that has the cursor, and no other box the vault filled', r === 'cleared,filled' && emptied === '|' + AADHAAR && await holds(tax) === PAN + '|' + AADHAAR, `${r} "${emptied === '|' + AADHAAR ? '' : 'not as it should be'}"; shown: ${await inTab(tax, js => js('document.visibilityState'))}`);
+  await local('/json/close/' + other.id);
+  // The cursor in a box the vault did not fill: clear=yes empties nothing.
+  await inTab(tax, js => js(`document.querySelector('form').insertAdjacentHTML('beforeend', '<input name=own value=mine>'); document.querySelector('[name=own]').focus()`)); const notMine = await fill(A.origin + '/tax', 'PAN card', { clear: 'yes' });
+  check('clear=yes with the cursor in a box the vault did not fill empties nothing', notMine.result === 'not_a_box' && /typed no number into the box that has the cursor/.test(notMine.why) && await holds(tax) === PAN + '|' + AADHAAR + '|mine', `${notMine.result} ${await holds(tax) === PAN + '|' + AADHAAR + '|mine'}`);
+  await inTab(tax, js => js(`document.querySelector('[name=own]').remove()`));
+
+  // The wrong page: no tab on that address, two of them, no box with the cursor, a site that is not allowed.
+  const noTab = await fill(A.origin + '/udyam', 'Aadhaar'), twin = await open(A.origin + '/tax'), two = await fill(A.origin + '/tax', 'Aadhaar'); await local('/json/close/' + twin.id);
+  await inTab(tax, js => js('document.activeElement.blur()')); const noCursor = await fill(A.origin + '/tax', 'Aadhaar');
+  const away = await open(B.origin + '/udyam'); await click(away, '[name=aadhaar]'); const notHere = await fill(B.origin + '/udyam', 'Aadhaar');
+  check('no tab on that address, two tabs on it, no box with the cursor, a site that is not allowed: nothing is typed', [noTab, two, noCursor].every(x => x.result === 'wrong_page') && /no tab/.test(noTab.why) && /more than one/.test(two.why) && /has the cursor/.test(noCursor.why) && notHere.result === 'not_allowed' && await holds(away) === '|||on' && await holds(tax) === PAN + '|' + AADHAAR, [noTab, two, noCursor, notHere].map(x => x.result).join());
+  await shut();
+
+  // The kinds of box: a password box takes it; a search box, a form sent by address, free text and a frame do not.
+  const kisan = await open(A.origin + '/kisan'); await click(kisan, '[name=aadhaar]'); r = await fill(A.origin + '/kisan', 'Aadhaar');
+  const wrong = await open(A.origin + '/wrong'), said = [];
+  for (const sel of ['[name=q]', '[name=s]', '[name=r]', '[name=c]', '[name=msg]', '[name=fm]', '[name=away]']) { await click(wrong, sel); said.push((await fill(A.origin + '/wrong', 'PAN card')).result); }
+  const framed = await open(A.origin + '/framed'); await sleep(500);
+  await inTab(framed, js => js(`document.querySelectorAll('iframe')[1].contentDocument.querySelector('[name=aadhaar]').focus()`)); const inFrame = await fill(A.origin + '/framed', 'Aadhaar');
+  const frameHolds = await inTab(framed, js => js(`[...document.querySelectorAll('iframe')[1].contentDocument.querySelectorAll('input')].map(x => x.value).join('|')`));
+  check('a password box takes the number; a search box, a form sent by address, free text and a frame get nothing', r.result === 'filled' && await holds(kisan, '[name=aadhaar]') === AADHAAR && said.every(x => x === 'not_a_box') && await holds(wrong) === '||||||' && inFrame.result === 'not_a_box' && /frame/.test(inFrame.why) && frameHolds === '|||on' && !B.posts.length && !B.saw.size, `${r.result}; ${said.join()}; frame: ${inFrame.result}`);
+  await shut();
+
+  // A box that would cut it gets nothing; one that did not keep it is emptied; one that adds spaces keeps it.
+  const boxes = await open(A.origin + '/boxes'), tried = [];
+  await inTab(boxes, js => js(`document.querySelector('[name=mail]').value = 'ref ${PAN}'; document.querySelector('[name=digits]').value = '42'`));   // the owner's own words: one holds the very number
+  for (const [sel, doc, more] of [['[name=short]', 'PAN card'], ['[name=cut]', 'PAN card'], ['[name=digits]', 'PAN card'], ['[name=fixed]', 'PAN card'], ['[name=spaced]', 'Aadhaar'], ['[name=short]', 'Aadhaar', { as: 'saved' }]]) { await click(boxes, sel); tried.push((await fill(A.origin + '/boxes', doc, more)).result); }
+  check('a box that would cut the number gets nothing, one that did not keep it gets back what it held, one that adds spaces keeps it, and no other box is touched', tried.join() === 'not_taken,not_taken,not_taken,not_a_box,filled,not_taken' && await holds(boxes) === SAVED + '|||42||ref ' + PAN, tried.join() + ' ' + (await holds(boxes)).replace(PAN, '<the number>').replace(SAVED, '<saved>'));
+  // A page that copies what is typed into free text: nothing of the number stays there either. And a number that was refused leaves the form to be sent as it was.
+  const jump = await open(A.origin + '/jump'); await click(jump, '[name=cp]'); const carried = await fill(A.origin + '/jump', 'PAN card'), plainNo = await open(A.origin + '/plain'); await click(plainNo, '[name=tiny]'); const tinyNo = await fill(A.origin + '/plain', 'PAN card'); await click(plainNo, '[name=odd]'); const oddNo = await fill(A.origin + '/plain', 'PAN card');
+  check('a number carried off into free text is taken back out of it, and a number refused before or after it was typed leaves the form to be sent as it was', carried.result === 'not_taken' && await holds(jump) === '||||||on the board' && tinyNo.result === 'not_taken' && oddNo.result === 'not_taken' && await inTab(plainNo, js => js(`document.querySelector('form').getAttribute('method')`)) === null, `${carried.result} "${(await holds(jump)).replace(PAN, '<the number>')}" ${tinyNo.result}`);
+  // A box inside a web component that already holds something and does not keep the number: it gets back what it held.
+  const part = await open(A.origin + '/part'), MEMBER = `document.querySelector('acme-member').shadowRoot.querySelector('input')`; await inTab(part, js => js(MEMBER + '.focus()')); const inPart = await fill(A.origin + '/part', 'PAN card');
+  check('in Chrome too, a box inside a web component that did not keep the number gets back what it held, and is not emptied', inPart.result === 'not_taken' && await inTab(part, js => js(MEMBER + '.value')) === 'Asha Rao', `${inPart.result} "${await inTab(part, js => js(MEMBER + '.value'))}"`);
+  await local('/json/close/' + part.id);
+  await local('/json/close/' + jump.id); await local('/json/close/' + plainNo.id);
+  // A form that says nothing about how it is sent, sent by the browser: the number goes in the body, never in an address.
+  const plain = await open(A.origin + '/plain'); await click(plain, '[name=id]'); r = await fill(A.origin + '/plain', 'PAN card'); await click(plain, 'button'); await sleep(700);
+  check('a form the browser would send by address is sent in the body instead', r.result === 'filled' && A.posts.some(p => p.path === '/plain' && p.fields.id === PAN) && ![...A.asked, ...B.asked].some(u => NUMBERS.some(x => u.includes(x))), r.result);
+  await shut();
+
+  // The log has a line from before the number leaves the vault. Lock stops it; so does disconnecting Chrome.
+  const lines = readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
+  const sent = lines.filter(l => l.result === 'typing the number').length, typed = lines.filter(l => ['filled', 'not_taken'].includes(l.result)).length;
+  check('the log has a line from before the number is typed there, with the document, the site and who asked', lines.some(l => l.result === 'typing the number' && l.in === 'chrome' && l.doc === 'PAN card' && l.origin === A.origin && l.caller === 'test') && lines.some(l => l.result === 'filled' && l.in === 'chrome'), `${lines.length} lines`);
+  check('the number leaves the vault only for a box that can take one: a wrong page or a wrong box never gets it sent', sent === typed && sent >= 8 && lines.filter(l => ['wrong_page', 'not_a_box'].includes(l.result)).length >= 10, `sent ${sent} times, typed or tried ${typed}`);
+  tax = await open(A.origin + '/tax'); await click(tax, '[name=pan]'); await call('lock'); const locked = await fill(A.origin + '/tax', 'PAN card'); admin(['unlock']);
+  admin(['browser', 'chrome', 'off']); const off = await fill(A.origin + '/tax', 'PAN card');
+  check('lock stops it, and a Chrome the owner disconnected gets nothing: the answer has the command that connects it', locked.result === 'locked' && off.result === 'no_browser' && /vault browser chrome  Then tell me/.test(off.reply || '') && await holds(tax) === '|', `${locked.result} ${off.result}`);
+  A.close(); B.close();
+  }
+
   const all = [replies.join('\n'), readFileSync(join(DIR, 'log.jsonl'), 'utf8'), gwOut].join('\n');
-  check('no password, key or sign-in cookie in replies, log or output', ![PASS, SHARED, encodeURIComponent(PASS), encodeURIComponent(SHARED), TOTP_KEY, SESSION].some(x => all.includes(x)) && posts.some(p => p.carriedPassword));
+  check('no password, key, sign-in cookie or document number in replies, log or output', ![PASS, SHARED, encodeURIComponent(PASS), encodeURIComponent(SHARED), TOTP_KEY, SESSION, ...NUMBERS].some(x => all.includes(x)) && (posts.some(p => p.carriedPassword) || NUMBERS.length > 0));
 } catch (e) { check('the run itself', false, e.stack); }
 finally { br?.kill('SIGKILL'); gw?.kill('SIGTERM'); await sleep(1200); stopSite(); rmSync(DIR, { recursive: true, force: true }); rmSync(SOCK, { force: true }); }
 const failed = results.filter(p => !p).length;

@@ -110,6 +110,28 @@ try {
   admin(['remove', 'https://accounts.google.com', USER]); admin(['add', at('spa'), USER], PASS); r = await signIn('spa');
   check('once it is not, the site works again', r.result === 'signed_in', r.result);
 
+  // What the vault itself knows about a site is said there too, as at home: the owner's word on the site, with the line for
+  // them. And nothing in the words sends the agent to vault see, which does not work in that browser.
+  admin(['how', at('show'), 'owner', '-', at('redraw'), 'email', 'inbox@example.com']);
+  const theirs = await signIn('show'), byMail = await signIn('redraw'); admin(['how', at('show'), 'off', '-', at('redraw'), 'off', '-']);
+  // Two addresses of one site (names of this Mac): a login saved for one is named at the other, with the line for the owner.
+  const sister = `http://www.shop.localhost:${ports.plain}`, here = `http://account.shop.localhost:${ports.plain}`; admin(['add', sister, USER], PASS);
+  const other = await call('login', { in: OUT, url: here + '/' }); admin(['remove', sister, USER]);
+  check('in another browser too, the answer carries the owner\'s word on the site and the line for them, and never points at vault see', theirs.result === 'owner_only' && theirs.how === 'owner' && theirs.set === 'by the owner' && /^Signing in to .* is yours/.test(theirs.reply || '') && theirs.in === OUT
+    && byMail.result === 'other_way' && byMail.how === 'email' && byMail.account === 'inbox@example.com' && /Find the email box there with your own browser tool/.test(byMail.why) && !/vault see/.test(byMail.why + theirs.why)
+    && other.result === 'no_login' && JSON.stringify(other.saved_for) === JSON.stringify([sister]) && (other.reply || '').includes(`vault add ${here} --same-as ${sister}`), `${theirs.result} ${theirs.how}; ${byMail.result}: ${(byMail.why || '').slice(0, 120)}`);
+
+  // A page that goes on to another site. If that site is one the owner spoke for (vault how), the answer names it and
+  // carries the owner's word whole: the line for them, or that they have no account there. A site the vault knows
+  // nothing of is still not named.
+  const hop = http.createServer((q, s) => { s.writeHead(302, { location: at(q.url.slice(1)) + '/' }); s.end(); }); await new Promise(y => hop.listen(0, '127.0.0.1', y)); const HOP = `http://127.0.0.1:${hop.address().port}`;
+  admin(['how', at('show'), 'owner', '-', at('redraw'), 'none', '-']);
+  const onward = await call('login', { in: OUT, url: HOP + '/show' }), noAccount = await call('login', { in: OUT, url: HOP + '/redraw' }); admin(['how', at('show'), 'off', '-', at('redraw'), 'off', '-']);
+  const unknownSite = await call('login', { in: OUT, url: HOP + '/show' }); hop.close();
+  check('a sign-in that goes on to a site the owner spoke for keeps its address, the owner\'s word and the line for them; "no account there" is not told to try another address; an unknown site is still not named', onward.result === 'owner_only' && onward.origin === at('show') && onward.how === 'owner' && /^Signing in to .* is yours/.test(onward.reply || '')
+    && noAccount.result === 'no_login' && noAccount.how === 'none' && noAccount.set === 'by the owner' && noAccount.origin === at('redraw') && /has no account on .* and does not want one made/.test(noAccount.why) && !/went on to another site/.test(noAccount.why)
+    && unknownSite.result === 'no_login' && unknownSite.origin === undefined && unknownSite.reply === undefined && /went on to another site/.test(unknownSite.why), JSON.stringify([onward, noAccount, unknownSite]).slice(0, 600));
+
   // The password is right, and the page asks how to check it is you: not called signed in, and the tab stays to finish.
   r = await signIn('choose'); const asks = r.result; const pick = (await (await local('/json/list')).json()).find(p => p.url.startsWith(at('choose')));
   if (pick) { const ws = new WebSocket(pick.webSocketDebuggerUrl); await new Promise(y => { ws.onopen = y; }); ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `[...document.querySelectorAll('a, button')].find(x => /authenticator/i.test(x.innerText)).click()`, userGesture: true } })); await sleep(1500); ws.close(); }

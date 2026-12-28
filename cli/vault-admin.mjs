@@ -4,12 +4,16 @@
 // `vault list`, `vault remove` and `vault unlock` run it for you as the vault account, after your Mac password or Touch ID.
 //   import                              JSON lines on stdin: { origin, username, secret[, tag] }
 //   add <origin> <username> [label]     the secret on stdin, never as an argument
+//   same <origin> <saved origin>        the logins saved for one address of a site go in for another address of it too
+//   how [<site> <way> <account|-> ...]  how the owner signs in to sites with no password to save; no arguments lists them
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
 //   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
 //   share <origin> <port> | share <origin> off   a site the vault may hand, signed in, to your browser on that port
 //   browser <port|chrome> [off]         a browser of yours the vault may sign in to directly
 //   docs add <name> <whose> <until>     the number (one line), then the files as JSON from docs-files.mjs, on stdin
 //   docs open|remove <name> <whose>     open: the document as JSON on stdout, for docs-files.mjs (never a terminal)
+//   docs number <name> <whose>          the number on stdin, never as an argument
+//   docs unnumbered [whose]             the documents with no number saved (of that owner), one a line: name, a tab, whose
 //   remove <origin> <username> | list | unlock | status
 import net from 'node:net';
 import { join } from 'node:path';
@@ -18,19 +22,22 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
+// Names come from Chrome's files, the command line and agents: nothing that moves the cursor, breaks a line, reorders
+// text, shows as blank or can't be seen reaches your terminal, or the window Vault shows you. The same characters the
+// vault refuses in a new document's name (UNSEEN in gateway/server.mjs), each shown as a question mark.
+const clean = t => String(t ?? '').replace(/[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffc]|(?! )\p{Zs}/gu, '?');
+const day = iso => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const c = net.createConnection(join(DIR, 'admin.sock'));
 c.on('error', e => { console.error('cannot reach the vault gateway: ' + e.message); process.exit(2); });
 const chunks = []; c.on('data', d => chunks.push(d));   // raw bytes, decoded once: a name can span two chunks
 c.on('end', () => {
   const out = Buffer.concat(chunks).toString('utf8');
   let r; try { r = JSON.parse(out); } catch { console.error('vault: no answer from the gateway'); process.exit(1); }
-  if (r.error) { console.error('vault: ' + r.error); process.exit(1); }
+  if (r.error) { console.error('vault: ' + clean(r.error)); process.exit(1); }
   const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
-  // Names come from Chrome's files and the command line: no control characters reach your terminal.
-  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?');
   if (cmd === 'list') {
     if (!r.logins.length) console.log('No saved logins yet. vault add or vault import puts some in.');
     const logins = r.logins.filter(e => !e.keyOnly), keys = r.logins.filter(e => e.shared);
@@ -43,6 +50,13 @@ c.on('end', () => {
   }
   else if (cmd === 'import') console.log(`Saved ${n(r.imported, 'login')} from ${n(r.sites, 'site')}${r.skipped ? ` (${r.skipped} skipped)` : ''}.`);
   else if (cmd === 'add') console.log(r.imported === 1 ? `Saved. Agents can now sign in to ${clean(origin)} as ${clean(username)}.` : 'Not saved: give the site as https://host, and a username.');
+  else if (cmd === 'same') console.log(`Copied ${n(r.copied, 'login')} from ${clean(r.from)} to ${clean(r.to)}: agents can now sign in on ${clean(r.to)} too. An authenticator key stays with the address it was saved for (vault 2fa adds it here).`);
+  else if (cmd === 'how' && r.how) {
+    if (!r.how.length) console.log('Nothing yet. Tell Vault how you sign in to a site that has no password to save:\n  vault how https://site.example google you@example.com\nThe ways: password, google, github, apple, microsoft, email, phone, owner (only you can), none (no account there).');
+    for (const h of r.how.sort((a, b) => a.origin.localeCompare(b.origin))) console.log(`${clean(h.origin)}  ${clean(h.how)}${h.account ? '  ' + clean(h.account) : ''}${h.by === 'agent' ? `   (an agent's note, ${day(h.set)}: not confirmed by you)` : ''}`);
+    if (r.how.length) console.log(`\n${n(r.how.length, 'site')}. Your agents hear this when they run vault login there. To confirm or correct an agent's note, say it yourself: vault how <site> <way> [account]. Forget one with: vault how <site> off`);
+  }
+  else if (cmd === 'how') console.log([r.saved ? `Saved how you sign in to ${n(r.saved, 'site')}: your agents hear it when they run vault login there.` : '', r.forgotten ? `Forgot ${n(r.forgotten, 'site')}.` : ''].filter(Boolean).join(' ') || 'Nothing changed.');
   else if (cmd === 'remove') console.log(r.removed ? `Removed ${clean(username)} on ${clean(origin)}.` : `No saved login for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === '2fa' && off) console.log(r.removed ? `Vault no longer types authenticator codes for ${clean(username)} on ${clean(origin)}.` : `No authenticator key was saved for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === '2fa') console.log((r.shared ? `Saved here, for your other Macs: when ${clean(origin)} asks ${clean(username)} for a code there, Vault gets it from this Mac.\n`
@@ -62,19 +76,30 @@ c.on('end', () => {
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
   else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"${a2 && a2 !== 'me' && a2 !== '-' ? ' --for "' + clean(a2) + '"' : ''}`);
+  else if (cmd === 'docs' && action === 'number') console.log(`${r.changed ? 'Changed' : 'Saved'} the number on ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''}, sealed in the vault. Agents never get it from Vault: it types the number into a form for them, on a site you allowed for this document. `
+    + (r.sites.length ? `Allowed now: ${r.sites.map(clean).join(', ')}` : `None is allowed yet: vault docs allow https://site.example "${clean(r.name)}"`))
+  // One a line, for vault-root.sh to read: a name holds no tab and no line break.
+  else if (cmd === 'docs' && action === 'unnumbered') { if (r.documents.length) console.log(r.documents.map(d => `${d.name}\t${d.whose || 'me'}`).join('\n')); }
+  // For vault-root.sh, to show the owner: the site, then each document as it would be saved, with whose it is. One a line.
+  else if (cmd === 'docs' && action === 'allow-check') console.log([r.allowed, ...r.documents.map((d, i) => `${clean(d)}  (${r.whose[i] ? clean(r.whose[i]) : 'yours'})`)].join('\n'));
   else if (cmd === 'docs' && action === 'allow') console.log(r.documents
-    ? `Agents can now put ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} into upload boxes on ${clean(r.allowed)}. They never get the file itself. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
+    ? `Agents can now upload ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} on ${clean(r.allowed)}, and have Vault type ${r.documents.length > 1 ? 'their numbers' : 'its number'} into a form there. They never get the file or the number from Vault. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
+      + (r.no_number?.length ? `\nNo number is saved yet for ${r.no_number.map(d => '"' + clean(d) + '"').join(', ')}. Save ${r.no_number.length > 1 ? 'them' : 'it'} with: vault docs number` : '')
+      + (r.number_by_agent?.length ? `\nThe number on ${r.number_by_agent.map(d => '"' + clean(d) + '"').join(', ')} was saved by an agent, not typed by you. Check it with vault docs open, or type it yourself with vault docs number "<name>"` : '')
     : r.stopped ? `No document goes to ${clean(r.origin)} any more (${n(r.stopped, 'document')} stopped).` : `No document was allowed on ${clean(r.origin)}.`);
   else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
   process.exit(0);
 });
 c.on('connect', async () => {
-  c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
+  const rest = process.argv.slice(3);   // vault how: site, way, account (or -), again and again
+  c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === 'same' ? { cmd, origin, from: username }
+    : cmd === 'how' ? (rest.length ? { cmd, entries: Array.from({ length: Math.ceil(rest.length / 3) }, (_, i) => ({ site: rest[3 * i], how: rest[3 * i + 1], account: rest[3 * i + 2] })) } : { cmd }) : cmd === '2fa' ? { cmd, origin, username, off }
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
-    : cmd === 'docs' && action === 'allow' ? (a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) })
+    : cmd === 'docs' && ['allow', 'allow-check'].includes(action) ? { asked: process.env.VAULT_ASKED === '1' || undefined, ...(a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) }) }
+    : cmd === 'docs' && action === 'unnumbered' ? { cmd, action, whose: a1 }
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }
@@ -93,6 +118,10 @@ c.on('connect', async () => {
     if (nl < 0 || !Array.isArray(files)) { console.error('vault: no files came through, so nothing was saved'); process.exit(1); }
     c.write(JSON.stringify({ number: all.slice(0, nl).trim(), files }) + '\n');
   }
+  if (cmd === 'docs' && action === 'number') {
+    let number = ''; for await (const chunk of process.stdin) number += chunk;
+    c.write(JSON.stringify({ number: number.trim() }) + '\n');
+  }
   if (cmd === 'codes' && action === 'from') {
     let code = ''; for await (const chunk of process.stdin) code += chunk;
     c.write(JSON.stringify({ code: code.trim() }) + '\n');
@@ -107,8 +136,6 @@ c.on('connect', async () => {
 
 // What `vault codes` says, for each of its four forms.
 function codesText(r) {
-  const clean = t => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/g, '?');
-  const day = iso => { try { return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); } catch { return '?'; } };
   const time = iso => { try { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); } catch { return '?'; } };
   if (action === 'serve') return [
     'This Mac now keeps authenticator keys for your other Macs, over Tailscale.',

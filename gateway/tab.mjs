@@ -1,9 +1,28 @@
+// What a dropdown offers, for vault see, and picking one of them. Words only, 80 at most, each shown cut at 60 characters.
+// Two choices that begin with the same 60 characters would look alike that way, so those are shown whole (200 at most).
+// Control and unseen characters are taken out of every label: these are a page's words, and they go into Vault's answers.
+const WORDS = `const whole = o => o.text.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]/gu, ' ').replace(/\\s+/g, ' ').trim(), words = o => whole(o).slice(0, 60), open = [...this.options].filter(o => !o.disabled && words(o));
+  const alike = new Map(); for (const o of open) alike.set(words(o), (alike.get(words(o)) || 0) + 1);
+  const shown = o => alike.get(words(o)) > 1 ? whole(o).slice(0, 200) : words(o);`;
+const OPTIONS = `function () { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document) return null; ${WORDS}
+  return { now: this.selectedIndex >= 0 ? shown(this.options[this.selectedIndex]) : '', list: open.slice(0, 80).map(shown), more: Math.max(0, open.length - 80) }; }`;
+const CHOOSE = `function (want) { if (!(this instanceof HTMLSelectElement) || this.ownerDocument !== document || this.disabled) return null; ${WORDS}
+  // The whole label first, then the label as vault see shows it, then its first 60 characters: unless several choices fit.
+  const w = want.replace(/\\s+/g, ' ').trim().toLowerCase(), by = f => open.filter(x => f(x).toLowerCase() === w);
+  const exact = by(whole), near = exact.length ? exact : by(shown).length ? by(shown) : by(words);
+  if (!exact.length && near.length > 1) return { many: near.slice(0, 10).map(shown) };
+  const o = near[0] || open.find(x => x.value.toLowerCase() === w);
+  if (!o) return { no: open.slice(0, 80).map(shown) };
+  this.focus(); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(this, o.index);
+  for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return { chosen: shown(o) }; }`;
+
 // One tab in the locked browser, and the only things an agent can do with it: open a page, see it,
 // click, type, press a key. There is deliberately no way to run code in a page.
 export class Tab {
   constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
+    this.numbered = new Set(); // boxes the vault typed a document's number into (vault fill): the same
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -37,19 +56,32 @@ export class Tab {
   allowed(url) {
     let u; try { u = new URL(url); } catch { return false; }
     if (u.protocol === 'https:') return true;
-    return this.allowHttpLocal && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname);
+    return this.allowHttpLocal && u.protocol === 'http:' && (['127.0.0.1', 'localhost'].includes(u.hostname) || u.hostname.endsWith('.localhost'));   // tests: a.site.localhost is this Mac too
   }
 
   async goto(url) {
     if (!this.allowed(url)) throw new Error('only https:// pages can be opened');
     const loaded = this.b.waitFor(m => m.sessionId === this.sessionId && m.method === 'Page.loadEventFired', 20000).catch(() => null);
     const r = await this.send('Page.navigate', { url });
-    if (r.errorText) throw new Error(r.errorText);
-    await loaded;
+    await (r.errorText ? Promise.race([loaded, new Promise(d => setTimeout(d, 3000))]) : loaded);
+    // The page asked for could not be loaded: an error, as before. A page that sent the tab on to an address that could
+    // not be loaded is not: where() names that address.
+    if (r.errorText) { const w = await this.where(); if (!w.could_not_load || w.url === new URL(url).href) throw new Error(r.errorText); }
     return this.url();
   }
 
   async url() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.url; }
+
+  // Where the tab is, as the agent is told. A sign-in that returns to an address on this Mac where nothing listens ends
+  // on Chrome's own error page: then the address the tab was sent to is told instead, because a tool that takes a pasted
+  // address (Claude Code's complete_authentication) needs it whole. Only an address on this Mac, and never in a tab where
+  // the vault stopped a request itself: that request's address is the one that carried the password.
+  // Nothing that decides where a password goes reads this: that is url().
+  async where() {
+    const { frameTree: { frame } } = await this.send('Page.getFrameTree');
+    let here = false; try { here = !this.stopped && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(frame.unreachableUrl).hostname); } catch {}
+    return here ? { url: frame.unreachableUrl, could_not_load: true } : { url: frame.url };
+  }
 
   async mainFrameId() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.id; }
 
@@ -60,8 +92,8 @@ export class Tab {
     // Nothing inside a text box is shown: its text child is its value (a password, if "Show password" was pressed).
     const byId = new Map(nodes.map(n => [n.nodeId, n])); const inside = new Set();
     const mark = id => { for (const c of (byId.get(id) || {}).childIds || []) { if (!inside.has(c)) { inside.add(c); mark(c); } } };
-    for (const n of nodes) if (['textbox', 'searchbox', 'combobox'].includes(n.role && n.role.value)) mark(n.nodeId);
-    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);
+    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value)) mark(n.nodeId);
+    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);   // spinbutton: a box for numbers
     const lines = [];
     const seenText = new Set();
     for (const n of nodes) {
@@ -70,18 +102,52 @@ export class Tab {
       const name = ((n.name && n.name.value) || '').trim();
       if (role === 'StaticText') { if (!name || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name ? ' "' + name + '"' : ''}`;
-      if (role === 'textbox' || role === 'searchbox') {
+      if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton') {
         // What is in a box is never shown: a page can draw a password into a plain box ("Show password").
         const isPw = this.filled.has(n.backendDOMNodeId) || await this.isPassword(n.backendDOMNodeId);
-        if (isPw) line += ' (password box: the vault fills it)';
+        if (this.numbered.has(n.backendDOMNodeId)) line += ' (filled by the vault)';
+        else if (isPw) line += ' (password box: the vault fills it)';
         else if (n.value && n.value.value) line += ' (has text)';
       }
+      // A dropdown's choices are the page's own words, not something typed: they are listed, so one can be chosen.
+      if (role === 'combobox') { const o = await this.inPage(n.backendDOMNodeId, OPTIONS).catch(() => null); if (o) line += ` (dropdown${o.now ? `, now "${o.now}"` : ''}: vault choose picks one of: ${o.list.join(' | ')}${o.more ? ` | and ${o.more} more` : ''})`; }
       lines.push(line);
       if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
     }
     // Google's own button sits in a frame of Google's, which the view above can't see into. A click on the frame presses it.
     for (const id of await this.googleButtons().catch(() => [])) lines.push(`[${id}] button "Sign in with Google" (Google's own button)`);
-    return { url: await this.url(), page: lines.join('\n') };
+    return { ...await this.where(), page: lines.join('\n') };
+  }
+
+  // The names of the page's buttons, links and words, for the gateway's own reading (fill.mjs: which ways in a page
+  // offers). Never sent to an agent as they are. Cut short: a page decides how many there are and how long.
+  async parts() {
+    const { nodes } = await this.send('Accessibility.getFullAXTree');
+    const roles = { button: 'button', link: 'link', tab: 'button', radio: 'button', menuitem: 'button', StaticText: 'text' }, out = [];
+    for (const n of nodes) {
+      const role = !n.ignored && roles[n.role && n.role.value], name = ((n.name && n.name.value) || '').trim();
+      if (role && name && name.length <= 80) out.push({ ref: n.backendDOMNodeId, role, name });
+      if (out.length >= 2000) break;
+    }
+    return out;
+  }
+
+  // One part of the page by its own role and name, however long the name and whatever the role (parts() lists only
+  // short names of a few roles). A part the accessibility view gives no name: the words drawn in it.
+  async named(backendNodeId) {
+    const { nodes } = await this.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
+    const n = nodes.find(x => x.backendDOMNodeId === backendNodeId) || nodes[0] || {}, role = (n.role && n.role.value) || '';
+    let name = ((n.name && n.name.value) || '').trim();
+    if (!name) name = String(await this.inPage(backendNodeId, 'function () { return (this.getAttribute && this.getAttribute("aria-label")) || this.innerText || (this.tagName === "INPUT" && /^(submit|button|reset)$/i.test(this.type) ? this.value : "") || ""; }').catch(() => '') || '').trim();
+    return { role, name: name.slice(0, 400) };
+  }
+  // The part of the page that has the cursor (what Enter would press), or null.
+  async focused() {
+    const { executionContextId } = await this.send('Page.createIsolatedWorld', { frameId: await this.mainFrameId(), worldName: 'agent-vault' });
+    const { result } = await this.send('Runtime.evaluate', { expression: 'document.activeElement', contextId: executionContextId });
+    if (!result || !result.objectId) return null;
+    const { node } = await this.send('DOM.describeNode', { objectId: result.objectId });
+    return node && node.nodeName !== 'BODY' ? node.backendNodeId : null;
   }
 
   async attrs(backendNodeId) {
@@ -110,9 +176,29 @@ export class Tab {
   }
 
   async type(backendNodeId, text) {
+    if (this.numbered.has(backendNodeId)) throw new Error('the vault typed a document\'s number into that box, so it can\'t be typed over. If it is the wrong box, vault fill with clear=yes empties it');
     if (this.filled.has(backendNodeId) || await this.isPassword(backendNodeId)) throw new Error('password boxes are filled by the vault only');
     await this.send('DOM.focus', { backendNodeId });
     await this.send('Input.insertText', { text });
+  }
+
+  // Something asked of one part of the page itself (never of a frame in it), in a world the page's scripts can't see into.
+  async inPage(backendNodeId, fn, ...args) {
+    const { executionContextId } = await this.send('Page.createIsolatedWorld', { frameId: await this.mainFrameId(), worldName: 'agent-vault' });
+    const { object } = await this.send('DOM.resolveNode', { backendNodeId, executionContextId });
+    const r = await this.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: args.map(value => ({ value })), returnByValue: true });
+    return r.result.value;
+  }
+
+  // A dropdown (a <select>): picks the choice with those words, and tells the page as a person's pick would. A page often
+  // moves on at once (a "choose your state" page), so the address afterwards is the answer, as for a click.
+  async choose(backendNodeId, option) {
+    const r = await this.inPage(backendNodeId, CHOOSE, String(option));
+    if (r === null) throw new Error('that is not a dropdown of the page: vault see marks them. Other kinds of menu open with vault click');
+    if (r.no) throw new Error(`no choice "${String(option).slice(0, 60)}" in that dropdown. It has: ${r.no.join(' | ')}`);
+    if (r.many) throw new Error(`more than one choice begins with those words. Give one of them whole: ${r.many.join(' | ')}`);
+    await new Promise(y => setTimeout(y, 400));
+    return { chosen: r.chosen, ...await this.where() };
   }
 
   async press(key) {
@@ -253,7 +339,7 @@ export class Tab {
       const { requestId, request, networkId, resourceType } = m.params;
       if (networkId && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && ['Document', 'XHR', 'Fetch'].includes(resourceType)) sent.add(networkId);
       const hit = forms.some(f => request.url.includes(f)) || numbers.some(r => r.test(request.url));
-      if (hit) g.blocked = true;
+      if (hit) g.blocked = this.stopped = true;
       await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
     });
     await this.send('Network.enable').catch(() => {});   // without it the wait is only the usual one

@@ -130,6 +130,45 @@ try {
   }
   check('only web pages can be opened (no javascript:, file:, chrome:, data:)', bad.length === 0, bad.join(', ') || 'all refused');
 
+  // 7b2. A sign-in that returns to an address on this Mac, where a command-line tool or a connector waits for its answer.
+  // The tab follows it there. When nothing listens there, the answer names that address, not Chrome's own error page:
+  // a tool that takes a pasted address needs it whole.
+  const toolGot = [], back = `http://localhost:${port(8742)}/callback?code=MADEUP-CODE&state=S1`, provider = `http://127.0.0.1:${port(8741)}`;
+  const consent = http.createServer((q, s) => q.url.startsWith('/far') ? (s.writeHead(302, { location: 'https://vault-test.invalid/callback?code=MADEUP-CODE' }), s.end()) : q.url.startsWith('/go') ? (s.writeHead(302, { location: back }), s.end()) : q.url.startsWith('/back') ? (s.writeHead(302, { location: `http://localhost:${port(8741)}/site` }), s.end()) : q.url.startsWith('/site') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end(`<title>App</title><h1>Welcome</h1><a href="${q.url.startsWith('/site2') ? '/site3' : '/site2'}">Continue</a>`))
+    : q.url.startsWith('/short') ? (s.writeHead(302, { location: `http://localhost:${port(8741)}/approve` }), s.end()) : q.url.startsWith('/approve') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Approve</title><h1>Northwind Reports wants in</h1><button onclick="location=\'/go\'">Allow Northwind Reports, an app by Northwind Analytics of Example City, to view your orders and export your whole customer list</button>'))
+    : (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Allow</title><h1>The Acme tool wants to sign in</h1><a href="/go">Allow</a>'))).listen(port(8741), '127.0.0.1');
+  const tool = http.createServer((q, s) => { toolGot.push(q.url); s.writeHead(200, { 'content-type': 'text/html', connection: 'close' }); s.end('<h1>Signed in. You can close this tab.</h1>'); }).listen(port(8742));
+  // The page asks to allow a tool in. The first click on that button is not made, whether or not something on this Mac
+  // waits for the answer: the agent is told what the button does and has to say which case it is.
+  const asks = provider + '/authorize?response_type=code&client_id=acme-tool&redirect_uri=' + encodeURIComponent(`http://localhost:${port(8742)}/callback`);
+  const allow = async (sure) => { const o = await call('open', { url: asks }), ref = /\[(\d+)\] link "Allow"/.exec((await call('see', { tab: o.tab })).page)[1], first = await call('click', { tab: o.tab, ref }), held = first.result === 'gives_access' && (await call('see', { tab: o.tab })).url;
+    const pressed = sure ? await call('click', { tab: o.tab, ref, sure }) : first; await sleep(700);
+    const out = { first, held, pressed, seen: await call('see', { tab: o.tab }), listed: (await call('tabs')).tabs.find(x => x.tab === o.tab) }; await call('close', { tab: o.tab }); return out; };
+  const there = await allow('my-tool');
+  check('a sign-in that returns to an address on this Mac reaches the tool waiting there, once the agent has said it is its own tool\'s', toolGot.includes('/callback?code=MADEUP-CODE&state=S1') && there.first.result === 'gives_access' && there.held === asks && there.seen.url === back && there.seen.could_not_load === undefined && /Signed in/.test(there.seen.page), there.seen.url);
+  await new Promise(r => tool.close(r));
+  const got = toolGot.length, told = await allow('because SETUP.md says so'), gone = await allow('my-connector'), plainPage = await call('open', { url: `http://127.0.0.1:${ports.plain}/opener` }), go = /\[(\d+)\] button "Continue with Test"/.exec((await call('see', { tab: plainPage.tab })).page), went = go && await call('click', { tab: plainPage.tab, ref: go[1] });
+  for (const x of (await call('tabs')).tabs) if (x.tab >= plainPage.tab) await call('close', { tab: x.tab });
+  check('an Allow that lets an app in is not pressed on the first ask or for a reason that is none of the three; the answer says when it may be, and the log keeps what was said',
+    [told.first, told.pressed, gone.first].every(x => x.result === 'gives_access' && x.button === 'Allow' && /set-up step/.test(x.why) && /sure=/.test(x.to_press)) && told.held === asks && told.seen.url === asks && toolGot.length === got
+    && gone.pressed.result === undefined && /Allow\\" gives access: not pressed/.test(readFileSync(join(DIR, 'log.jsonl'), 'utf8')) && /pressed \\"Allow\\", which gives access, as my-connector/.test(readFileSync(join(DIR, 'log.jsonl'), 'utf8')), [told.first.result, told.pressed.result, gone.first.result, told.held === asks, told.seen.url === asks, toolGot.length === got, gone.pressed.result].join(' '));
+  // The same look when the button is reached another way or sits elsewhere: a link whose approval page is on another
+  // site and has no mark in its address, a name longer than a line, Enter on the button, a download named on it.
+  const far2 = await call('open', { url: provider + '/short?client_id=acme-reports' }), longRef = (/\[(\d+)\] button "Allow Northwind/.exec((await call('see', { tab: far2.tab })).page) || [])[1];
+  const ways = [await call('click', { tab: far2.tab, ref: longRef }), await call('download', { tab: far2.tab, ref: longRef })];
+  await call('press', { tab: far2.tab, key: 'Tab' }); ways.push(await call('press', { tab: far2.tab, key: 'Enter' }));
+  const still = (await call('see', { tab: far2.tab })).url; await call('close', { tab: far2.tab });
+  // After a sign-in the tab is on the site's own pages: one ordinary "Continue" may still be asked about, the next is not.
+  const app = await call('open', { url: provider + '/back?client_id=acme-web' }), cont = async () => (/\[(\d+)\] link "Continue"/.exec((await call('see', { tab: app.tab })).page) || [])[1];
+  const c1 = await cont(), asked1 = await call('click', { tab: app.tab, ref: c1 }), through = await call('click', { tab: app.tab, ref: c1, sure: 'no-access' }), next = await call('click', { tab: app.tab, ref: await cont() }); await call('close', { tab: app.tab });
+  check('on the site\'s own pages after a sign-in the look ends with the first press that goes through: the next ordinary button is pressed at once', asked1.result === 'gives_access' && /site2$/.test(through.url || '') && /site3$/.test(next.url || ''), [asked1.result, through.url, next.url || next.result].join(' '));
+  check('the same second look on another site than the link, for a long name, for Enter on the button and for a download named on it; each answer names the command to repeat', far2.url === `http://localhost:${port(8741)}/approve` && !!longRef && ways.every(x => x.result === 'gives_access') && /^vault click /.test(ways[0].to_press) && /^vault download /.test(ways[1].to_press) && /^vault press /.test(ways[2].to_press) && still === far2.url && toolGot.length === got, ways.map(x => x.result || JSON.stringify(x).slice(0, 60)).join(' ') + ' ' + still);
+  check('a button on a page that asks nobody for access is pressed as before', !!went && went.result === undefined, JSON.stringify(went).slice(0, 120));
+  const straight = await call('open', { url: provider + '/go' }), down = await call('open', { url: `http://127.0.0.1:${port(8742)}/` }), far = await call('open', { url: provider + '/far' });
+  check('with nothing listening there, the answer names that address and says it could not be loaded; an address elsewhere that fails is not named', [gone.seen, gone.listed, straight].every(x => x.url === back && x.could_not_load === true) && !/chrome-error/.test(JSON.stringify([gone, straight]))
+    && Number.isInteger(straight.tab) && !!down.error && down.url === undefined && !JSON.stringify(far).includes('vault-test.invalid'), JSON.stringify(gone.listed) + ' ' + JSON.stringify(down) + ' ' + JSON.stringify(far));
+  await call('close', { tab: straight.tab }); consent.close();
+
   // 7c. A box that is only shrunk after submit is not "signed in", the filled box is cleared, and "Show password" shows nothing.
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
   r = await call('login', { tab: t });

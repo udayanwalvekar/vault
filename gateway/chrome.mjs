@@ -1,6 +1,7 @@
 // Signing in inside the owner's everyday Chrome (vault browser chrome), through Vault's own add-on there (addon/).
 // Chrome's debugging port stays shut: the add-on connects out to the gateway on 127.0.0.1 over a paired, encrypted line
-// (addon/link.mjs) and can only do the steps of a sign-in. What it finds comes back in a few fixed words, never the page.
+// (addon/link.mjs) and can only do the steps of a sign-in, and type a document's number into the box that has the cursor
+// on a page the owner has open (vault fill). What it finds comes back in a few fixed words, never the page.
 // Same rules as for any other browser (outside.mjs): the owner allows it once, and some logins never go there.
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -9,7 +10,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from '../addon/link.mjs';
 import { newPairing } from './codes.mjs';
-import { okScheme } from './fill.mjs';
+import { okScheme, otherAccounts, ownersWay, pasteable, sameAsLine } from './fill.mjs';
+import { savedFor } from './share.mjs';
 import { accept, frame, reader } from './ws.mjs';
 
 export const ADDON_ID = 'fgmbpjabgmjmabcfakenmoklimolbgeh';   // from the "key" in addon/manifest.json
@@ -137,10 +139,11 @@ const IN_ADDRESS = 'this form would put the password in the page address, so the
 
 async function steps(act, store, { account, check, allowHttpLocal }) {
   let at = await act('look'); const origin = at.origin;
+  const said = okScheme(origin, allowHttpLocal) && store.how(origin), way = said && !said.by && ownersWay(said, origin); if (way) return way;   // the owner's own word on this site (vault how) comes first
   if (!at.user && !at.pw) return { result: 'not_found', why: 'no sign-in boxes on this page', origin };
   if (!okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'not a secure (https) page', origin };
   const entries = store.find(origin, account);
-  if (!entries.length) return { result: 'no_login', origin, why: 'no saved login for this exact site' };
+  if (!entries.length) { const sisters = savedFor(store, origin); return otherAccounts(store, origin, account) || { result: 'no_login', origin, ...(sisters.length ? { saved_for: sisters, reply: pasteable(origin) && pasteable(sisters[0]) ? sameAsLine(origin, sisters[0]) : undefined } : {}), why: 'no saved login for this exact site' + (sisters.length ? '. A login is saved for another address of the same site (saved_for): if that address has a sign-in page of its own, give that page as url=' : '') }; }
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
   const no = await check(entry); if (no) return { result: 'vault_only', origin, why: no };
@@ -193,4 +196,14 @@ async function after(act, store, entry, origin, typed = false) {
 async function fresh(store, { origin, username }) {   // a code about to run out may be stale when the site checks it
   const c = await store.code(origin, username); if (c.left >= 4) return c.code;
   await sleep(c.left * 1000 + 500); return (await store.code(origin, username)).code;
+}
+
+// A document's number into the box that has the cursor, on the one tab of the owner's Chrome that is on that address
+// (vault fill in=chrome). The add-on checks the site and the box and types in one step, and answers in one fixed word.
+// As for a password, the typing has a deadline the page checks, and a busy page is asked again. clear: empty what it typed.
+// look: only ask whether there is such a tab and such a box, so the number stays in the vault until there is.
+export async function chromeFill(line, { url, origin, value, clear = false, look = false }) {
+  const on = line.live;
+  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
+  return 'late';
 }

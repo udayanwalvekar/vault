@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -13,7 +13,18 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
-admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
+# `vault update` and `vault repair` draw a live screen (cli/update.mjs), and ask for it with the word --screen. Only
+# then does this side say where it is, in lines like "@vault step download Downloading Vault 1.2.3" that the screen
+# reads. Without the word nothing here prints, so the hourly self-update and the installer see what they always saw.
+# A line that can't be written (the screen went away) never stops an update. Only plain words and variables go into
+# a mark, never a command: it must not be able to fail. It is written by a shell of its own, in brackets: written
+# from this shell, a mark that failed would stay in its memory and come out later in the update log.
+SCREEN=''
+mark() { [ -z "$SCREEN" ] || ( printf '@vault %s\n' "$*" 2>/dev/null ) || true; }
+
+ASKED=''   # set below when an agent started the command for the owner (--owner-asked): the log then says so
+BRIEF=''   # set for the hourly self-update: apply.sh then writes one line a part into the job's output file
+admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" ${ASKED:+VAULT_ASKED=1} "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
   if launchctl print "system/$1" >/dev/null 2>&1; then
@@ -28,7 +39,7 @@ newer() {   # is version $1 above $2?
   [ "$a2" -gt "$b2" ] && return 0; [ "$a2" -lt "$b2" ] && return 1
   [ "$a3" -gt "$b3" ]
 }
-chrome_version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; }
+chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C sed -n 1p | LC_ALL=C tr -cd '0-9.'; }   # its first line, digits and dots only: it is printed
 version_lt() {   # is dotted version $1 below $2?
   local IFS=.; local -a a=($1) b=($2); local i
   for i in 0 1 2 3; do
@@ -42,6 +53,7 @@ take_lock() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   if ! mkdir "$STATE/lock" 2>/dev/null; then
     if [ -z "$(find "$STATE/lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+      mark end busy
       echo "Another update or repair is running; try again in a few minutes."
       [ "${1:-}" = --background ] && exit 0 || exit 1
     fi
@@ -51,7 +63,8 @@ take_lock() {
 repair() {
   local R; R=$(mktemp -d /Library/.AgentVault-repair.XXXXXX)
   cp "$APP/setup/apply.sh" "$R/apply.sh"
-  local rc=0; /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
+  trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
+  local rc=0; VAULT_SCREEN=$SCREEN VAULT_BRIEF=$BRIEF /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
   rm -rf "$R"; return $rc
 }
 
@@ -59,15 +72,35 @@ update() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   local mode=${1:-}
   if [ "$mode" = --background ]; then
+    BRIEF=1
     [ -f "$STATE/updates-off" ] && return 0
     [ -n "$(find "$STATE/checked" -mmin -1200 2>/dev/null)" ] && return 0   # once a day is enough
     # Never in the middle of an agent's work: only with no tab open, or after 30 minutes with no command.
     local s tabs idle
-    s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null || true)
+    # Ten seconds by this script's own clock: a gateway that takes the call and never answers must not stop the
+    # self-update for good. "silent" is said for that one, so it is not taken for no gateway being there at all.
+    s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null & pid=$!; end=$((SECONDS + 10))
+      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
+      if kill -0 "$pid" 2>/dev/null; then echo silent; fi; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true)
+    # A gateway that took the call and did not answer may be busy with an agent's work: no update this hour. Three such
+    # hours in a row and it goes on at the next: a gateway silent that long is doing nobody's work, and an update or the
+    # repair in it is what brings it back. Any answer starts the count again.
+    if [ "$s" = silent ]; then
+      local quiet; quiet=$(cat "$STATE/silent" 2>/dev/null || true)
+      case "$quiet" in ''|*[!0-9]*) quiet=0 ;; esac
+      if [ "$quiet" -lt 3 ]; then
+        echo $((quiet + 1)) > "$STATE/silent"
+        log "the gateway took the call and did not answer: no update this hour ($((quiet + 1)) of 3 in a row)"
+        return 0
+      fi
+      log "the gateway has not answered for three hours in a row: going on"
+    fi
+    rm -f "$STATE/silent"
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
   take_lock "$mode"
+  mark step ask "Asking GitHub for the newest version"
   W=$(mktemp -d "$STATE/dl.XXXXXX")
   trap 'rm -rf "$W"; rmdir "$STATE/lock" 2>/dev/null || true' EXIT
   local proto='=https'
@@ -77,29 +110,36 @@ update() {
   fi
   get() { curl -q -fsSL --proto "$proto" --proto-redir '=https' --max-time 600 -A vault-updater -o "$2" "$1"; }
   if ! get "$RELEASES/latest/download/manifest.json" "$W/manifest.json" || ! get "$RELEASES/latest/download/manifest.sig" "$W/manifest.sig"; then
-    log "could not reach $RELEASES"; fail "could not reach $RELEASES"
+    mark end offline; log "could not reach $RELEASES"; fail "could not reach $RELEASES"
   fi
   touch "$STATE/checked"
   if ! "$APP/gateway/vaultkey" release-verify "$APP/release-keys.pub" "$W/manifest.json" "$W/manifest.sig" >/dev/null 2>&1; then
-    log "refused: the latest release is not signed by Vault's maker"; fail "the latest release is not signed by Vault's maker, so it was not installed"
+    mark end unsigned; log "refused: the latest release is not signed by Vault's maker"; fail "the latest release is not signed by Vault's maker, so it was not installed"
   fi
   local v cur
   v=$(plutil -extract version raw -o - "$W/manifest.json" 2>/dev/null || true); cur=$(cat "$APP/VERSION")
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the latest release has no proper version"
   if newer "$v" "$cur"; then
-    get "$RELEASES/download/v$v/vault-$v.tar.gz" "$W/vault-$v.tar.gz" || { log "could not download $v"; fail "could not download $v"; }
+    mark ok "Vault $v is out"
+    mark more 7
+    mark step download "Downloading Vault $v"
+    get "$RELEASES/download/v$v/vault-$v.tar.gz" "$W/vault-$v.tar.gz" || { mark end offline; log "could not download $v"; fail "could not download $v"; }
     [ "$(shasum -a 256 "$W/vault-$v.tar.gz" | awk '{print $1}')" = "$(plutil -extract sha256 raw -o - "$W/manifest.json")" ] \
-      || { log "refused $v: the download does not match its signed manifest"; fail "the download does not match its signed manifest"; }
+      || { mark end mismatch; log "refused $v: the download does not match its signed manifest"; fail "the download does not match its signed manifest"; }
+    mark ok "it matches its signed manifest"
     # The new release's own apply step runs (it is signed); it checks everything again against the pinned keys.
     mkdir "$W/x"; tar -xzf "$W/vault-$v.tar.gz" -C "$W/x" --no-same-owner setup/apply.sh
-    if /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
+    trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
+    if VAULT_SCREEN=$SCREEN VAULT_BRIEF=$BRIEF /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
   elif version_lt "$(chrome_version "$APP/chrome/Google Chrome.app")" "$(chrome_version "/Applications/Google Chrome.app")"; then
     # Chrome updated itself to a newer version: give the vault's browser the same fixes. (Never an older one.)
-    if repair; then log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
+    mark ok "Vault $cur is the newest; its browser gets your newer Google Chrome"
+    if repair; then mark end browser; log "browser updated to $(chrome_version "$APP/chrome/Google Chrome.app")"; else log "browser update failed"; return 1; fi
   elif [ "$mode" = --or-repair ]; then
     echo "Vault $cur is the newest; repairing it."
     repair
   else
+    mark end newest "version=$cur"
     echo "Vault $cur is the newest."
   fi
 }
@@ -107,11 +147,29 @@ update() {
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   add)
-    [ $# -ge 2 ] || fail "usage: vault add https://site.example you@example.com [label]"
-    printf 'Password for %s on %s (not shown): ' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+    [ $# -ge 1 ] || fail "usage: vault add https://site.example [you@example.com] [label]"
+    if [ "${2:-}" = --same-as ]; then   # the logins saved for one address of a site go in for another address of it; nothing is typed
+      [ $# -eq 3 ] || fail "usage: vault add https://new.site.example --same-as https://old.site.example"
+      [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault add in your own Terminal"
+      admin same "$1" "$3"; exit
+    fi
+    user=${2:-}
+    if [ -z "$user" ]; then   # so a line Vault printed for you (vault missing) can be pasted whole
+      printf 'Username or email for %s: ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+      IFS= read -r user </dev/tty || user=''
+      [ -n "$user" ] || fail "no username typed; nothing saved"
+    fi
+    printf 'Password for %s on %s (not shown): ' "$(printf '%s' "$user" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
     IFS= read -rs secret </dev/tty || secret=''; printf '\n' >/dev/tty
     [ -n "$secret" ] || fail "no password typed; nothing saved"
-    printf '%s' "$secret" | admin add "$1" "$2" ${3:+"$3"}; secret=''
+    printf '%s' "$secret" | admin add "$1" "$user" ${3:+"$3"}; secret=''
+    ;;
+  how)   # how you sign in to sites that have no password to save: site, way, account (or -), for each; nothing after it lists them
+    [ $(( $# % 3 )) -eq 0 ] || fail "usage: vault how [https://site.example <way> [account]]"
+    # Saving needs a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only stops
+    # accidents: the Touch ID prompt is what decides.
+    [ $# -eq 0 ] || [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault how in your own Terminal"
+    admin how "$@"
     ;;
   2fa)
     { [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = off ]; }; } || fail "usage: vault 2fa https://site.example you@example.com [off]"
@@ -159,6 +217,33 @@ case "$cmd" in
     # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
+    # A window on the owner's own screen, as them: the site and the documents about to be allowed, each with whose it is.
+    # The site stands above the names, so nothing a name holds can move it or pass for it.
+    # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
+    # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
+    # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
+    owner_says() {
+      [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo unseen; return 0; }   # nobody, or someone else, is at the screen
+      launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$@" 2>/dev/null <<'EOS' || echo failed
+on run argv
+	set names to ""
+	repeat with i from 3 to (count of argv)
+		set names to names & "    " & (item i of argv) & linefeed
+	end repeat
+	set what to "a document"
+	set listed to "The document:"
+	if (count of argv) > 3 then
+		set what to "documents"
+		set listed to "The documents:"
+	end if
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOS
+    }
     case "${1:-}" in
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
         [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]"
@@ -174,10 +259,59 @@ case "$cmd" in
         ;;
       open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; you_here open; admin docs open "$2" "$3" | yours write ;;
       remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; you_here remove; admin docs remove "$2" "$3" ;;
-      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may put into upload boxes on that site
+      number)   # docs number <whose|-> [name]: save or change a document's number; with no name, every document that has none yet
+        { [ $# -eq 2 ] || [ $# -eq 3 ]; } || fail "usage: vault docs number [\"PAN card\"] [--for <company>]"
+        you_here number
+        # Typed twice, so a slip is caught: nothing shows what was typed. Leaves it in $number (empty: skipped); fails if the two differ.
+        ask_number() {
+          local again
+          printf 'Number on %s (not shown; Enter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+          IFS= read -rs number </dev/tty || number=''; printf '\n' >/dev/tty
+          number=$(printf '%s' "$number" | LC_ALL=C tr -d '\000-\037\177')
+          [ -n "$number" ] || return 0
+          printf 'Once more, to be sure: ' >/dev/tty
+          IFS= read -rs again </dev/tty || again=''; printf '\n' >/dev/tty
+          [ "$number" = "$(printf '%s' "$again" | LC_ALL=C tr -d '\000-\037\177')" ] && return 0
+          number=''; echo "Those two were not the same. Again." >/dev/tty; return 1
+        }
+        if [ $# -eq 3 ]; then
+          until ask_number "$3"; do :; done
+          [ -n "$number" ] || fail "no number typed; nothing saved"
+          printf '%s' "$number" | admin docs number "$3" "$2"; number=''
+        else
+          list=$(admin docs unnumbered "$2")   # $2: whose (--for), or - for everyone's
+          [ -n "$list" ] || { echo "Every document$([ "$2" = - ] || { [ "$2" = me ] && printf ' of yours'; } || printf ' for %s' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')") has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          missed=0
+          while IFS=$'\t' read -r name whose <&3; do
+            until ask_number "$name$([ "$whose" = me ] || printf ' (%s)' "$whose")"; do :; done
+            [ -n "$number" ] || continue
+            printf '%s' "$number" | admin docs number "$name" "$whose" || missed=$((missed + 1)); number=''
+          done 3<<<"$list"
+          [ "$missed" = 0 ] || fail "$missed of those numbers could not be saved: the reason is above each. Run vault docs number again for them"
+        fi
+        ;;
+      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
-        you_here allow; shift; admin docs allow "$@" ;;
-      *) fail "usage: vault docs add | open | remove | allow" ;;
+        shift
+        # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
+        # Terminal then, and the log says an agent started it. The Touch ID prompt does not say what it is for, and an
+        # agent with a terminal of its own can pass for the owner typing. So after the fingerprint, whoever started it,
+        # Vault itself shows the owner the documents and the site, as they will be saved, and waits for their Allow.
+        # The words in that window are Vault's, never the agent's.
+        if [ "$1" = --owner-asked ]; then shift; ASKED=1; else you_here allow; fi
+        if ! { [ $# -eq 3 ] && [ "$3" = off ]; }; then   # stopping a site needs no second yes
+          saved=$(admin docs allow-check "$@") || exit 2   # the site, then each document: a name the vault doesn't have ends it here
+          what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
+          case "$(owner_says "${what[@]}")" in
+            Allow) ;;
+            "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was allowed." >&2; exit 3 ;;
+            'timed out') echo "vault: Vault's window got no answer in two minutes. Nothing was allowed." >&2; exit 4 ;;
+            unseen) echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was allowed." >&2; exit 4 ;;
+            *) echo "vault: Vault's window could not be shown. Nothing was allowed." >&2; exit 4 ;;
+          esac
+        fi
+        admin docs allow "$@" ;;
+      *) fail "usage: vault docs add | open | number | remove | allow" ;;
     esac
     ;;
   import)
@@ -191,7 +325,10 @@ case "$cmd" in
       | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-chrome.mjs" \
       | admin import
     ;;
-  update) update "${1:-}" ;;
+  update)
+    if [ "${1:-}" = --screen ]; then SCREEN=1; shift; fi   # --screen: said by `vault update`, never by the self-update job
+    update "${1:-}"
+    ;;
   updates)
     mkdir -p "$STATE"
     case "${1:-}" in
@@ -200,7 +337,10 @@ case "$cmd" in
       *) fail "usage: vault updates on|off" ;;
     esac
     ;;
-  repair) take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair ;;
+  repair)
+    if [ "${1:-}" = --screen ]; then SCREEN=1; fi
+    take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair
+    ;;
   uninstall)
     if [ -n "$INST" ] && [ "${1:-}" = --yes ]; then ok=DELETE   # test copies only
     else printf 'This deletes Vault and every password in it. Type DELETE to go on: ' >/dev/tty; IFS= read -r ok </dev/tty || ok=''; fi
@@ -216,5 +356,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

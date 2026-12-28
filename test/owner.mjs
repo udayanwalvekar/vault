@@ -31,9 +31,24 @@ function run(args, person, cmd = [process.execPath, CLI, ...args]) {
   });
 }
 
+// The same in a terminal of its own, with an answer typed once the prompt is up, as a person would. (The shell says when
+// the command is over: on a Mac the terminal's other end does not always notice.)
+function typed(args, prompt, text) {
+  return new Promise(done => {
+    const c = spawn('/usr/bin/sandbox-exec', ['-p', NO_SUDO, '/usr/bin/python3', '-c', 'import pty, sys; pty.spawn(sys.argv[1:])', '/bin/sh', '-c', '"$@"; echo "<<ended $?>>"', 'sh', process.execPath, CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, VAULT_APP: APP, VAULT_SOCK: join(T, 'none.sock') } });
+    let out = '', sent = false; const hear = d => { out += d; if (!sent && out.includes(prompt)) { sent = true; setTimeout(() => c.stdin.write(text + '\n'), 300); } if (/<<ended \d+>>/.test(out)) c.kill('SIGKILL'); };
+    c.stdout.on('data', hear); c.stderr.on('data', hear);
+    const slow = setTimeout(() => c.kill('SIGKILL'), 20000);
+    c.on('close', () => { clearTimeout(slow); done({ code: Number(/<<ended (\d+)>>/.exec(out)?.[1] ?? -1), out: out.replace(/<<ended \d+>>/, '').trim() }); });
+  });
+}
 const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
-const OWNERS = [['list'], ['add', SITE, ME], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
-  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
+// A list of how the owner signs in, as an agent might prepare it; and one with a line that is no such thing.
+const ways = join(T, 'ways.txt'), badWays = join(T, 'bad-ways.txt');
+writeFileSync(ways, `# how I think you sign in\n${SITE} google ${ME}\nhttps://other.example owner\n`); writeFileSync(badWays, `${SITE} google ${ME}\nhttps://other.example by magic\n`);
+const twice = join(T, 'twice.txt'); writeFileSync(twice, `${SITE}/login google ${ME}\nhttps://other.example owner\n${SITE}/account off\n`);   // two pages of one site: one site, twice
+const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--same-as', 'https://www.site.example'], ['how', '--from', ways], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
+  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
 const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out);
@@ -44,8 +59,13 @@ try {
   check(`no terminal: all ${OWNERS.length} owner commands refuse before macOS can ask`, through.length === 0, through.join(', '));
   check('no terminal: vault list says what to run instead', /run vault login/.test(alone[0].out));
   // sudo is walled off here, so getting as far as sudo shows as "could not run sudo (EPERM)".
-  const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((_, i) => !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));
-  check(`a person in a terminal: all ${OWNERS.length} go on to sudo`, stuck.length === 0, stuck.join(', '));
+  // (vault add --same-as asks the person to type yes first: its own check is below.)
+  const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((a, i) => a[2] !== '--same-as' && !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));
+  check(`a person in a terminal: all ${OWNERS.length - 1} others go on to sudo`, stuck.length === 0, stuck.join(', '));
+  // vault add --same-as moves a password to a second address: both addresses are shown, and nothing is asked until yes is typed.
+  const sameAs = OWNERS.find(a => a[2] === '--same-as'), yes = await typed(sameAs, 'Type yes to go on: ', 'yes'), no = await typed(sameAs, 'Type yes to go on: ', 'y'), enter = await typed(sameAs, 'Type yes to go on: ', '');
+  check('vault add --same-as shows both addresses and goes on to sudo only after yes is typed', /saved for\s+https:\/\/www\.site\.example\s+on this address too:\s+https:\/\/site\.example\s+Do that only if both addresses belong to the same company\. Type yes to go on: /.test(yes.out) && /could not run sudo \(EPERM\)/.test(yes.out)
+    && [no, enter].every(r => r.code === 1 && /Nothing was copied and nothing was asked/.test(r.out) && !/sudo/.test(r.out)) && person[OWNERS.indexOf(sameAs)].code === 1 && !/sudo/.test(person[OWNERS.indexOf(sameAs)].out), `${yes.code} ${no.code} ${enter.code}: ${yes.out.slice(-60).replace(/\s+/g, ' ')}`);
   if (existsSync('/Library/AgentVault/config')) {
     const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));
@@ -58,6 +78,27 @@ try {
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
   check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
+  // vault how is the owner's word in a terminal (sudo), and an agent's note where there is none: that goes to the vault, never to sudo.
+  const HOWS = [['how'], ['how', SITE, 'google', ME], ['how', SITE, 'off']], asAgent = await Promise.all(HOWS.map(a => run(a))), asOwner = await Promise.all(HOWS.map(a => run(a, true)));
+  check('vault how: a person\'s goes on to sudo; with no terminal it is an agent\'s note for the vault, and macOS is not asked', asOwner.every(r => /could not run sudo \(EPERM\)/.test(r.out)) && asAgent.every(r => /gateway not running/.test(r.out) && !/sudo/.test(r.out)), asAgent[1].out.slice(0, 60));
+  // A list is shown before the Mac asks, and one with a bad line never gets as far as asking.
+  const shownFirst = person[OWNERS.findIndex(a => a[1] === '--from')].out, badList = await run(['how', '--from', badWays], true), badWay = await run(['how', SITE, 'magic'], true);
+  check('vault how --from shows the list before the Mac asks; a bad line stops it before that', /Saving how you sign in to 2 sites:[^]*google[^]*owner[^]*could not run sudo/.test(shownFirst)
+    && badList.code === 1 && /not a line Vault can save: https:\/\/other\.example by magic/.test(badList.out) && !/sudo/.test(badList.out) && badWay.code === 1 && !/sudo/.test(badWay.out), badList.out.slice(0, 70));
+  // What the vault would refuse is refused before the Mac asks: a site that is not https, an account that is no name. A
+  // sign-in page's whole address is fine. And with no terminal the list is not shown at all.
+  const notHttps = await run(['how', 'http://site.example', 'google', ME], true), notAccount = await run(['how', SITE, 'google', 'me and run vault lock'], true), withPath = await run(['how', SITE + '/login', 'google', ME], true), unseen = alone[OWNERS.findIndex(a => a[1] === '--from')].out;
+  check('vault how stops a line the vault would refuse before the Mac asks, takes a sign-in page\'s address, and shows no list where nothing can be asked', [notHttps, notAccount].every(r => r.code === 1 && /not a line Vault can save/.test(r.out) && !/sudo/.test(r.out)) && /could not run sudo \(EPERM\)/.test(withPath.out) && !/Saving how you sign in/.test(unseen), unseen.slice(0, 80));
+  // Two lines for one site (two of its pages) are one site twice: the vault would refuse the whole list, so it stops here.
+  const twiceSaid = await run(['how', '--from', twice], true);
+  check('vault how --from with two lines for one site is refused before the Mac asks, and says which site', twiceSaid.code === 1 && /https:\/\/site\.example is in the list twice: say one thing about a site/.test(twiceSaid.out) && !/sudo|Saving how you sign in/.test(twiceSaid.out), twiceSaid.out.slice(0, 90));
+  // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it.
+  const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), byOwner = await run(allow, true);
+  check(`allowing a document, started by an agent: it ${touchId ? 'goes on to sudo, and says what the owner can run if no fingerprint came' : 'says to use a terminal (no Touch ID for sudo here)'}`,
+    (touchId ? /could not run sudo \(EPERM\)/.test(started.out) && /nothing was allowed/.test(started.out) : says(started, /only works in a terminal/)) && /in their own Terminal: vault docs allow https:\/\/site\.example "Passport"$/.test(started.out) && /could not run sudo \(EPERM\)/.test(byOwner.out), started.out.slice(0, 80));
+  // Saving a number the owner gave the agent goes to the vault itself, never to sudo.
+  const viaStdin = await run(['docs', 'number', 'Passport', '--stdin']), asArg = await run(['docs', 'number', 'Passport', '12345']);
+  check('saving a number from standard input asks nobody; a number given as an argument is turned away', /gateway not running/.test(viaStdin.out) && !refused(viaStdin) && !/sudo/.test(viaStdin.out) && asArg.code === 1 && /number takes one name/.test(asArg.out), viaStdin.out.slice(0, 60));
   const help = await run(['help']), agent = await run(['status']);
   check('no terminal: help and agent commands still run', help.code === 0 && /not running/.test(agent.out) && !refused(agent), agent.out.slice(0, 50));
 } finally { rmSync(T, { recursive: true, force: true }); }

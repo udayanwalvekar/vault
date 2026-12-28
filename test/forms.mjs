@@ -1,0 +1,76 @@
+// Fake forms for the number tests (test/numbers.mjs, test/chrome.mjs), built like the real ones that ask for an ID number:
+// the income tax page (a PAN box of 10, an Aadhaar box of 12, sent by script), Udyam (a box whose only label is a grey
+// hint), PM-Kisan (an Aadhaar box of the password kind) and the licence portal (a dropdown first, then a box of 30).
+// Plus the wrong places a number must never go.
+// Each page tells its server what its boxes hold, as a site's own scripts could: that is how a test reads a box.
+import http from 'node:http';
+
+const STATES = ['Andhra Pradesh', 'Assam', 'Bihar', 'Delhi', 'Goa', 'Gujarat', 'Karnataka', 'Kerala', 'Maharashtra', 'Punjab', 'Tamil Nadu', 'West Bengal'];
+export const COUNTER = 'Counter for renewals and duplicate licences, the first floor';   // 60 characters exactly: a longer label begins with it
+const TELL = `<script>for (const t of ['input', 'change']) addEventListener(t, e => { if (e.target.name) navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() })); });</script>`;   // after the page's own handlers: what the box holds now
+const page = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}${TELL}</body></html>`;
+
+const PAGES = other => ({
+  // Income tax, "Link Aadhaar status": no method on the form, a script sends it. The PAN box puts letters in capitals.
+  '/tax': page('Link Aadhaar Status', `<form id="f" novalidate><label>PAN <input name="pan" maxlength="10" oninput="this.value = this.value.toUpperCase()"></label>
+    <label>Aadhaar Number <input name="aadhaar" maxlength="12"></label><button type="submit">View Link Aadhaar Status</button></form><p id="o"></p>
+    <script>f.onsubmit = async e => { e.preventDefault(); await fetch('/tax', { method: 'POST', body: new URLSearchParams(new FormData(f)) }); o.textContent = 'Checked.'; };</script>`),
+  // Udyam: the Aadhaar box has only a grey hint. The mobile box drops everything but digits.
+  '/udyam': page('Udyam Registration', `<form method="post" action="/udyam"><input name="aadhaar" maxlength="12" placeholder="XXXXXXXXXXXX">
+    <label>Name as per Aadhaar <input name="name"></label><label>Mobile <input name="mobile" type="tel" maxlength="10" oninput="this.value = this.value.replace(/\\D/g, '')"></label>
+    <label><input type="checkbox" name="consent"> I consent</label><button type="submit">Validate &amp; Generate OTP</button></form>`),
+  // PM-Kisan: the Aadhaar box is a password box, with a button that shows it.
+  '/kisan': page('New Farmer Registration', `<form method="post" action="/kisan"><label>Aadhaar Number <input name="aadhaar" type="password" maxlength="12" id="a"></label>
+    <button type="button" onclick="a.type = a.type === 'password' ? 'text' : 'password'">Show</button><label>Bank account <input name="account" type="number"></label><button type="submit">Send OTP</button></form>`),
+  // The licence portal: nothing works until a state is chosen, then the licence number in a box of 30.
+  '/licence': page('Online Services', `<label>Select State Name <select name="state" onchange="if (this.value) location = '/licence/' + this.value"><option value="">-- Select State Name --</option>${STATES.map(s => `<option value="${s.slice(0, 2).toUpperCase()}">${s}</option>`).join('')}</select></label>
+    <div role="combobox" aria-label="Language" tabindex="0">English</div>
+    <label>Office <select name="office"><option value="">-- Select --</option>${['North', 'South'].map(w => `<option value="${w[0]}">Regional Transport Office for the Bengaluru Central division of Karnataka: ${w} wing</option>`).join('')}</select></label>
+    <label>Counter <select name="counter"><option value="">-- Select --</option><option value="D">${COUNTER}</option><option value="E">${COUNTER} (evenings only)</option><option value="H">Help&#x200b;desk&#x7; for&#x2028;visitors</option></select></label>`),
+  // A dropdown that sends the tab to an address on this Mac where nothing listens, as the last page of a tool's sign-in does.
+  '/leaves': page('Leaving', `<label>Go <select name="go" onchange="if (this.value) location = this.value"><option value="">-- Select --</option><option value="http://127.0.0.1:1/callback?code=abc">Back to the tool</option></select></label>`),
+  '/licence/KA': page('Services on Driving Licence', `<form method="post" action="/licence/KA"><label>Driving Licence Number <input name="dl" maxlength="30"></label><p>DL Number can be entered in any format</p>
+    <label>Date of Birth <input name="dob" maxlength="10" placeholder="DD-MM-YYYY"></label><label>Enter Captcha <input name="captcha" maxlength="6"></label><button type="submit">Get DL Details</button></form>`),
+  // Boxes that change or refuse what is typed.
+  '/boxes': page('Boxes', `<form method="post" action="/boxes"><label>Spaced <input name="spaced" maxlength="14" oninput="this.value = (this.value.replace(/\\s/g, '').match(/.{1,4}/g) || []).join(' ')"></label>
+    <label>Short <input name="short" maxlength="8"></label><label>Cut <input name="cut" oninput="this.value = this.value.slice(0, 6)"></label><label>Digits only <input name="digits" oninput="this.value = this.value.replace(/\\D/g, '')"></label>
+    <label>Fixed <input name="fixed" readonly></label><label>Email <input name="mail" type="email"></label><button type="submit">Send</button></form>`),
+  // A page that moves the cursor away the moment a box gets it, and one that carries what is typed off into another box.
+  '/jump': page('Jump', `<form method="post" action="/jump"><label>ID number <input name="id" onfocus="note.focus()"></label><label>Carried <input name="hop" oninput="note.value += this.value; note.dispatchEvent(new Event('input', { bubbles: true })); this.value = ''"></label>
+    <label>Public note <input name="note" id="note"></label>
+    <label>Copied <input name="cp" oninput="memo.value += this.value; this.value = ''"></label><label>Memo <textarea name="memo" id="memo"></textarea></label>
+    <label>Slides <input name="sl" onbeforeinput="board.focus()"></label><label>Board <input name="board" id="board" value="on the board"></label><button type="submit">Send</button></form>`),
+  // A box inside a web component, which already holds something and keeps letters only. It tells the server itself: what
+  // happens inside a component is not heard outside it.
+  '/part': page('Part', `<acme-member></acme-member><script>customElements.define('acme-member', class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<label>Member name <input name="member" value="Asha Rao"></label>'; const b = r.querySelector('input'); b.addEventListener('input', () => { b.value = b.value.replace(/[^a-z ]/gi, ''); });
+    for (const t of ['input', 'change']) r.addEventListener(t, e => navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() }))); } });</script>`),
+  // The wrong places: a search form sent by address, search boxes, free text, a button that sends by address, a form for another site.
+  '/wrong': page('Wrong places', `<form method="get" action="/find"><label>Find <input name="q"></label><button type="submit">Find</button></form>
+    <label>Site search <input name="s" type="search"></label><form role="search" method="post" action="/find"><label>Look up <input name="r"></label></form>
+    <label>Suggest <input name="c" role="combobox"></label><label>Message <textarea name="msg"></textarea></label>
+    <form method="post" action="/wrong"><label>By button <input name="fm"></label><button type="submit" formmethod="get" formaction="/find">Go</button></form>
+    <form method="post" action="${other()}/steal"><label>Elsewhere <input name="away"></label><button type="submit">Go</button></form><a href="/tax">A link</a>`),
+  // A form that says nothing about how it is sent, and has no script: the browser would send it by address.
+  '/plain': page('Plain', `<form action="/plain"><label>ID number <input name="id"></label><label>Tiny <input name="tiny" maxlength="3"></label><label>Odd <input name="odd" oninput="this.value = this.value.slice(0, 2)"></label><button type="submit">Send</button></form>`),
+  // The allowed site's page with another site's form inside it, and with its own form inside it.
+  '/framed': page('Framed', `<iframe src="${other()}/udyam" width="600" height="200"></iframe><iframe src="/udyam" width="600" height="200"></iframe>`),
+  '/opens': page('Opens', '<a href="/udyam" target="_blank">Open the form</a>'),
+  // A page that prints back what is typed, as a "check your details" page does.
+  '/echo': page('Echo', `<label>ID number <input name="id" oninput="o.textContent = 'You typed: ' + this.value"></label><p id="o"></p>`),
+});
+
+// saw: what each box of each page holds now ("/tax pan" -> value). asked: every address asked for. posts: every form sent.
+export function startForms(other = () => '') {
+  const saw = new Map(), when = new Map(), asked = [], posts = [], pages = () => PAGES(other);
+  const server = http.createServer((req, res) => {
+    const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8'), path = req.url.split('?')[0];
+      asked.push(req.url);
+      if (path === '/saw') { try { const { p, n, v, at } = JSON.parse(body), k = `${p} ${n}`; if (!(at < when.get(k))) { saw.set(k, v); when.set(k, at); } } catch {} res.writeHead(204); return res.end(); }   // the latest, in whatever order they arrive
+      if (req.method === 'POST') { posts.push({ path, fields: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page('Received', '<p>Thank you.</p>')); }
+      res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages()[path] || page('Hello', '<p>Nothing here.</p>'));
+    });
+  });
+  return new Promise(done => server.listen(0, '127.0.0.1', () => done({ origin: `http://127.0.0.1:${server.address().port}`, saw, asked, posts, close: () => server.close() })));
+}

@@ -31,6 +31,12 @@ const saveList = (file, list) => {
   renameSync(tmp, file);
 };
 
+// How the owner signs in to a site, when they said so (vault how). owner: only they can; none: they have no account there.
+export const WAYS = ['password', 'google', 'github', 'apple', 'microsoft', 'email', 'phone', 'owner', 'none'];
+// An agent may leave a note too (by: 'agent'), only of a way in it has just used. That the owner alone can sign in, or has
+// no account, is the owner's to say: a tricked agent could otherwise tell every other agent to stop.
+export const NOTED = ['google', 'github', 'apple', 'microsoft', 'email'];
+
 export class Store {
   constructor(dir) { this.dir = dir; this.indexFile = join(dir, 'index.json'); this.lockFile = join(dir, 'LOCKED'); }
 
@@ -54,12 +60,18 @@ export class Store {
     const a = String(account).toLowerCase();
     return all.filter(e => e.username === account || e.tag === account || e.username.toLowerCase().endsWith('@' + a));
   }
+  // How the owner signs in to each site (vault how): names only, like the index. An entry is the owner's own word, or an
+  // agent's note (by: 'agent'), which the owner's word replaces and an agent can never put in an owner's place.
+  // A damaged list reads as empty for a sign-in, but stops a save: saving must never drop what the owner said.
+  hows(strict = false) { const f = join(this.dir, 'how.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch (e) { if (strict) throw new Error('the list of how you sign in (how.json) is damaged, so nothing was changed'); return []; } }
+  how(origin) { return this.hows().find(h => h.origin === origin) || null; }
+  setHows(entries) { const list = this.hows(true).filter(h => !entries.some(e => e.origin === h.origin)); saveList(join(this.dir, 'how.json'), [...list, ...entries.filter(e => e.how)]); }
 
   async add({ origin, username, secret, tag, madeByAgent = false }) {
     await exec(['put', this.dir, origin, username], secret);
     const all = this.index(); const old = all.find(e => e.origin === origin && e.username === username);
     const list = all.filter(e => e !== old);
-    list.push({ origin, username, tag, madeByAgent, added: new Date().toISOString(), ...(old && old.totp ? { totp: true } : {}), ...(old && old.shared ? { shared: true } : {}) });   // a new password keeps its authenticator key
+    list.push({ origin, username, tag: tag ?? old?.tag, madeByAgent, added: new Date().toISOString(), ...(old && old.totp ? { totp: true } : {}), ...(old && old.shared ? { shared: true } : {}) });   // a new password keeps its authenticator key, and its label
     this.saveIndex(list);
   }
 
@@ -151,7 +163,19 @@ export class Store {
     for (const [i, f] of d.files.entries()) if (!page || page === i + 1) out.push({ type: f.type, page: i + 1, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
     return out;
   }
-  // The sites a document may be put into an upload box on. Owner only.
+  // A document's number, saved or changed by the owner for a document that is already there (vault docs number).
+  // byAgent: an agent put it in (it may, where there was none): remembered until the owner types the number themselves.
+  async setDocNumber(d, number, byAgent = false) {
+    await exec(['put', this.dir, DOCNAME(d.id), 'number'], number);
+    const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
+    e.number = true; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
+  }
+  // Only the number, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
+  async docNumber(d) {
+    if (this.locked) throw new Error('vault is locked');
+    return (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8');
+  }
+  // The sites a document may be uploaded on, or have its number typed on. Owner only.
   allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }
   stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; n++; } if (n) this.saveDocs(list); return n; }
   async removeDoc(d) { this.saveDocs(this.docs().filter(x => x.id !== d.id)); await this.dropDocRecords(d); }
