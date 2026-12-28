@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BROWSERS } from './hook.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MARK = '<!-- From Vault (vault nudges off removes it). Edits here are replaced when Vault updates. -->';
@@ -19,7 +20,7 @@ export const note = (cmd = '/usr/local/bin/vault') => `# Vault: sign-ins and the
 
 Vault is installed on this Mac. It signs you in to websites with the owner's saved passwords and authenticator codes, and you never see them. Use it by yourself, before you ask the owner for anything.
 
-When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper), or its number typed (a PAN, an Aadhaar, passport or licence number): Vault types it, so you don't, and you don't ask the owner for it.
+When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. A tool that only says to run its login command, and a connector (an MCP server) that says it needs authentication or gives you a link to authorize it, are sign-ins too. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper), or its number typed (a PAN, an Aadhaar, passport or licence number): Vault types it, so you don't, and you don't ask the owner for it.
 
 Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign-in page>\`, then \`vault login tab=N\`, and carry on in that tab with \`vault see\`, \`click\` and \`type\`. For a job that has to stay in another browser: \`vault login in=<its debugging port, or chrome> url=<the sign-in page>\`. For a document: \`vault attach\`; for its number: \`vault fill\`, in Vault's browser or in the owner's own Chrome.
 
@@ -48,10 +49,13 @@ const odd = f => { try { return !statSync(f).isFile(); } catch { return false; }
 
 // The check, as Claude Code's settings.json takes it. `cmd` is Vault's own command, in its root-owned folder.
 // Only browser-like tools, web fetches and the shell are looked at: that is where sign-in walls turn up.
-const TOOLS = 'Bash|WebFetch|mcp__.*(chrome|brows|playwright|puppeteer|devtools|computer|navigate|snapshot|page|fetch).*';
+// Connectors (MCP servers) sign out too, but their answers hold the owner's mail and files. So of those only two things
+// are looked at: a call that failed, and the tools that start a sign-in (`authenticate`, Composio's connections tool).
+const TOOLS = `Bash|WebFetch|mcp__.*(${BROWSERS}).*`;
+const WATCH = { PostToolUse: TOOLS + '|mcp__.*(__authenticate|MANAGE_CONNECTIONS)$', PostToolUseFailure: 'Bash|WebFetch|mcp__.*' };
 const ours = h => typeof h?.command === 'string' && /^\S+\/bin\/vault hook post$/.test(h.command);   // the whole command, so nothing of the owner's that mentions it
 // A tool call that ends badly is a different event, and a tool that says "not logged in" usually ends badly.
-const EVENTS = ['PostToolUse', 'PostToolUseFailure'];
+const EVENTS = Object.keys(WATCH);
 // The owner's settings with Vault's check taken out (and put in again, if `cmd` is given), in the owner's own indent.
 // null: it can't be read as JSON, or has a shape Vault doesn't know, and is left as it is.
 export function withHooks(text, cmd) {
@@ -65,7 +69,7 @@ export function withHooks(text, cmd) {
     hooks[ev] = hooks[ev].flatMap(g => { if (!g || !Array.isArray(g.hooks)) return [g]; const kept = g.hooks.filter(h => !ours(h)); return kept.length === g.hooks.length ? [g] : kept.length ? [{ ...g, hooks: kept }] : []; });
     if (had && !hooks[ev].length) delete hooks[ev];
   }
-  if (cmd) for (const ev of EVENTS) { if (hooks[ev] !== undefined && !Array.isArray(hooks[ev])) return null; hooks[ev] = [...(hooks[ev] || []), { matcher: TOOLS, hooks: [{ type: 'command', command: `${cmd} hook post`, timeout: 5 }] }]; }
+  if (cmd) for (const ev of EVENTS) { if (hooks[ev] !== undefined && !Array.isArray(hooks[ev])) return null; hooks[ev] = [...(hooks[ev] || []), { matcher: WATCH[ev], hooks: [{ type: 'command', command: `${cmd} hook post`, timeout: 5 }] }]; }
   if (Object.keys(hooks).length) s.hooks = hooks; else delete s.hooks;
   const indent = text ? (/^([ \t]+)"/m.exec(text) || [])[1] ?? 2 : 2;
   return JSON.stringify(s, null, indent) + (text === null || !text.trim() || text.endsWith('\n') ? '\n' : '');

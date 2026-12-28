@@ -55,12 +55,26 @@ export class Tab {
     if (!this.allowed(url)) throw new Error('only https:// pages can be opened');
     const loaded = this.b.waitFor(m => m.sessionId === this.sessionId && m.method === 'Page.loadEventFired', 20000).catch(() => null);
     const r = await this.send('Page.navigate', { url });
-    if (r.errorText) throw new Error(r.errorText);
-    await loaded;
+    await (r.errorText ? Promise.race([loaded, new Promise(d => setTimeout(d, 3000))]) : loaded);
+    // The page asked for could not be loaded: an error, as before. A page that sent the tab on to an address that could
+    // not be loaded is not: where() names that address.
+    if (r.errorText) { const w = await this.where(); if (!w.could_not_load || w.url === new URL(url).href) throw new Error(r.errorText); }
     return this.url();
   }
 
   async url() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.url; }
+
+  // Where the tab is, as the agent is told. A sign-in that returns to an address on this Mac where nothing listens ends
+  // on Chrome's own error page: then the address the tab was sent to is told instead, because a tool that takes a pasted
+  // address (Claude Code's complete_authentication) needs it whole. Only an address on this Mac, and never in a tab where
+  // the vault stopped a request itself: that request's address is the one that carried the password (the first version
+  // named every address that failed to load, and the GET-form check found the password in `see`).
+  // Nothing that decides where a password goes reads this: that is url().
+  async where() {
+    const { frameTree: { frame } } = await this.send('Page.getFrameTree');
+    let here = false; try { here = !this.stopped && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(frame.unreachableUrl).hostname); } catch {}
+    return here ? { url: frame.unreachableUrl, could_not_load: true } : { url: frame.url };
+  }
 
   async mainFrameId() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.id; }
 
@@ -95,7 +109,7 @@ export class Tab {
     }
     // Google's own button sits in a frame of Google's, which the view above can't see into. A click on the frame presses it.
     for (const id of await this.googleButtons().catch(() => [])) lines.push(`[${id}] button "Sign in with Google" (Google's own button)`);
-    return { url: await this.url(), page: lines.join('\n') };
+    return { ...await this.where(), page: lines.join('\n') };
   }
 
   // The names of the page's buttons, links and words, for the gateway's own reading (fill.mjs: which ways in a page
@@ -299,7 +313,7 @@ export class Tab {
       const { requestId, request, networkId, resourceType } = m.params;
       if (networkId && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && ['Document', 'XHR', 'Fetch'].includes(resourceType)) sent.add(networkId);
       const hit = forms.some(f => request.url.includes(f)) || numbers.some(r => r.test(request.url));
-      if (hit) g.blocked = true;
+      if (hit) g.blocked = this.stopped = true;
       await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
     });
     await this.send('Network.enable').catch(() => {});   // without it the wait is only the usual one
