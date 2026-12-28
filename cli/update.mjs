@@ -179,6 +179,7 @@ const SLOW = {
 };
 const hint = (s, now) => (!s.note && !s.bytes && SLOW[s.id] && now - s.t0 > 10000 ? SLOW[s.id] : '');
 
+const UNCOUNTED = 'The saved logins could not be counted before this (Vault took the call and did not answer), so the check that none went missing was off this time. Run vault list to see what is there.';
 // How it ended, in plain words: { good, main, details, more }. `details` are short facts for the same line, `more`
 // are full sentences for the lines under it.
 export function ending(story, { cmd, version, stopped = '' }) {
@@ -193,8 +194,9 @@ export function ending(story, { cmd, version, stopped = '' }) {
   if (stopped) return bad(`Stopped before it finished (${stopped})`, early ? 'Nothing changed.' : story.settled ? 'Vault itself is whole: the part that changes it had finished, and it answers.' : 'If Vault does not answer now, run: vault repair');
   const failed = story.code !== 0;
   switch (story.how) {
-    case 'updated': if (!failed) return good(`Updated Vault ${[ver(f.from) || here, ver(f.to)].filter(Boolean).join(' → ')}`, logins(f.logins), secs); break;
-    case 'repaired': if (!failed) return good(`Vault ${ver(f.version) || here} is back in place`, logins(f.logins), secs); break;
+    // uncounted: the old version took the call and never said how many logins it held, so nothing was compared afterwards.
+    case 'updated': if (!failed) return { ...good(`Updated Vault ${[ver(f.from) || here, ver(f.to)].filter(Boolean).join(' → ')}`, logins(f.logins), secs), more: f.uncounted ? [UNCOUNTED] : [] }; break;
+    case 'repaired': if (!failed) return { ...good(`Vault ${ver(f.version) || here} is back in place`, logins(f.logins), secs), more: f.uncounted ? [UNCOUNTED] : [] }; break;
     case 'browser': if (!failed) return good(`Vault ${ver(f.version) || here} is the newest; its browser now has your newer Google Chrome`, logins(f.logins), secs); break;
     case 'newest': if (!failed) return good(`Vault ${ver(f.version) || here} is the newest`, 'nothing to do'); break;
     case 'busy': return bad('Another update or repair is running', 'Nothing was changed by this one. Try again in a few minutes.');

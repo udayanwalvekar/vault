@@ -125,9 +125,11 @@ function reader() {
     [ends('', 1), /^bad: Vault was not updated \| The lines above say why\.$/],
     [ends('', 1, {}, []), /^bad: vault update did not start \| Nothing changed\.$/],
     [ends('updated', 0, { from: 'x;rm', to: `1.2.3${ESC}[31m`, logins: 'many' }), /^good: Updated Vault 0\.9\.0 → 1\.2\.3 \| \d+s$/],
+    [ends('updated', 0, { from: '0.9.0', to: '0.9.1', logins: '214', uncounted: '1' }), /^good: Updated Vault 0\.9\.0 → 0\.9\.1 \| 214 saved logins \| \d+s \| The saved logins could not be counted before this \(Vault took the call and did not answer\), so the check that none went missing was off this time\. Run vault list to see what is there\.$/],
+    [ends('repaired', 0, { version: '0.9.0', logins: '214', uncounted: '1' }), /^good: Vault 0\.9\.0 is back in place \| 214 saved logins \| \d+s \| The saved logins could not be counted before this /],
   ];
   const off = want.filter(([got, re]) => !re.test(got)).map(([got]) => got);
-  check(`endings: all ${want.length} are said in plain words (updated, newest, repaired, busy, offline, unsigned, mismatch, Chrome too old, old version put back, ...)`, off.length === 0, off.join('\n'));
+  check(`endings: all ${want.length} are said in plain words (updated, newest, repaired, busy, offline, unsigned, mismatch, Chrome too old, old version put back, logins that could not be counted first, ...)`, off.length === 0, off.join('\n'));
 
   // What's new, from the installed manifest.
   const app = join(DIR, 'notes-app'); mkdirSync(join(app, 'release'), { recursive: true });
@@ -285,6 +287,12 @@ async function scripts() {
   world.reset(); world.serve('0.0.3'); r = await root(['update', '--background']);
   check('self-update in the background, a release that does not start: why, and that the old version is back, are still written', r.code === 1 && world.version() === '0.0.1' && /\n6 of 6 {2}Waiting for Vault 0\.0\.3 to answer\nPutting the old version back\n {8}The old version is running again\.\n$/.test(r.out)
     && /^The new version did not answer with every login \(before: 214, after: none\)\nIts last errors:\n.*broken on purpose/.test(r.err), r.out + r.err);
+  // A download that takes a while: a person at a terminal is told how much has come, the hourly job's file is not.
+  world.reset(); world.serve('0.0.4'); r = await root(['update', '--background'], { env: { FAKE_SLOW_NODE: '6', FAKE_SLEEP: '' } });
+  world.reset(); world.serve('0.0.4'); const watched = await root(['update'], { env: { FAKE_SLOW_NODE: '6', FAKE_SLEEP: '' } });
+  check('self-update in the background, a release whose Node.js takes a while to download: still one line a part, with no "MB so far" lines (a person at a terminal gets them)', r.code === 0 && world.version() === '0.0.4' && r.err === ''
+    && seconds(r.out) === "1 of 6  Checking the release\n2 of 6  Checking Node.js and Google Chrome\n3 of 6  Getting Vault 0.0.4 ready\n4 of 6  Checking the vault's hidden account\n5 of 6  Putting Vault 0.0.4 in place and starting it\n6 of 6  Waiting for Vault 0.0.4 to answer\nVault 0.0.4 is in place (it was 0.0.1): 214 saved logins. It took Ns.\n"
+    && watched.code === 0 && /\n {8}downloading Node\.js v99\.0\.0\n {8}\d+ MB so far\n/.test(watched.out), r.out + r.err + watched.out.slice(0, 400));
   r = await both('the installer run again (update --or-repair)', ['update', '--or-repair'], () => {});
   check('the installer run again: says it repairs, and does', r.code === 0 && /^Vault 0\.0\.1 is the newest; repairing it\.\n1 of 6 /.test(r.out) && /\nVault 0\.0\.1 is in place: 214 saved logins\./.test(r.out), r.out);
   r = await both('the owner\'s Chrome has updated itself', ['update'], () => world.systemChrome('160.0.1.0'));
@@ -326,7 +334,7 @@ async function scripts() {
   check('a failed update whose old version answers with fewer logins than before: the count said is the one it answers with now, and it says there were more', lowered && r.code === 1 && /\n@vault bad The new version did not answer with every login \(before: 214, after: none\)\n@vault step back Putting the old version back\n@vault ok The old version is running again, but it answers with 200 saved logins: there were 214 before\.\n@vault end kept to=0\.0\.3 logins=200 before=214\n$/.test(r.out), r.out.slice(-400) + r.err);
   // The version string of the Chrome in /Applications (a folder the owner's account can write) is printed: digits and dots only.
   world.reset(); world.systemChrome('161.0.1.0\n@vault end updated from=0.0.1 to=6.6.6 logins=999'); r = await root(['update', '--screen']);
-  check('a Chrome whose version string holds a line of its own: only its digits and dots are printed, so no line passes for the updater\'s', r.code === 0 && !/^@vault end updated/m.test(r.out) && /\n@vault note making the vault's own copy of Google Chrome [\d.]+\n/.test(r.out) && /\n@vault end browser\n$/.test(r.out) && r.out.split('\n').every(l => l === '' || l.startsWith('@vault ')) && /^\S+ browser updated to [\d.]+$/.test(readFileSync(join(world.STATE, 'update.log'), 'utf8').trim().split('\n').pop()), r.out + r.err);
+  check('a Chrome whose version string holds a line of its own: only its first line\'s digits and dots are the version (161.0.1.0), so no line passes for the updater\'s and no later digits for the version\'s', r.code === 0 && !/^@vault end updated/m.test(r.out) && /\n@vault note making the vault's own copy of Google Chrome 161\.0\.1\.0\n/.test(r.out) && /\n@vault end browser\n$/.test(r.out) && r.out.split('\n').every(l => l === '' || l.startsWith('@vault ')) && /^\S+ browser updated to 161\.0\.1\.0$/.test(readFileSync(join(world.STATE, 'update.log'), 'utf8').trim().split('\n').pop()), r.out + r.err);
 
   // Interrupted while the versions are being swapped: it cannot be, and Vault ends whole, of one version or the other.
   for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
@@ -385,17 +393,38 @@ async function silentGateway() {
     c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d);
     c.on('close', code => { clearInterval(tick); clearTimeout(late); done({ code, out, err, secs: Math.round((Date.now() - t0) / 1000) }); });
   });
+  // Before the swap the old version is asked how many logins it holds, up to three times of ten seconds, where the update
+  // can still be stopped. It never answers: the update goes on, and says that the check on the count is off this time, in
+  // a note and in how it ended (the screen), and in a line of its own and the closing line (plain lines).
+  const OFF = 'the saved logins could not be counted before this (Vault took the call and did not answer), so the check that none went missing is off this time';
   world.reset(); world.serve('0.0.2'); await world.silent(true);
-  let r = await run(['update', '--screen'], { on: out => { if (/@vault hold on/.test(out)) world.silent(false); }, limit: 90000 });
-  check('a gateway that takes the call and never answers, before the versions are swapped: the look gives up after ten seconds and the update goes on', r.code === 0 && r.secs >= 9 && r.secs < 60 && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-300)}${r.err}`);
+  let r = await run(['update', '--screen'], { on: out => { if (/@vault hold on/.test(out)) world.silent(false); }, limit: 120000 });
+  check('a gateway that takes the call and never answers, before the versions are swapped: three looks of ten seconds, each given up, and the update goes on, saying on the screen that the logins could not be counted first', r.code === 0 && r.secs >= 28 && r.secs < 90
+    && r.out.includes(`\n@vault step swap Putting Vault 0.0.2 in place and starting it\n@vault note ${OFF}\n@vault hold on\n`) && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214 uncounted=1\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
+  world.reset(); world.serve('0.0.2'); await world.silent(true); let let_go = false;
+  r = await run(['update'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!let_go && world.swapping()) { let_go = true; world.silent(false); } }, limit: 120000 });
+  check('the same in plain lines: a line of its own says the logins could not be counted, and so does the closing line', let_go && r.code === 0 && r.secs >= 28 && r.secs < 90 && r.out.includes(`\n5 of 6  Putting Vault 0.0.2 in place and starting it\n        ${OFF}\n`)
+    && /\nVault 0\.0\.2 is in place \(it was 0\.0\.1\): 214 saved logins\. It took \d+s\. The logins could not be counted before it, so the check that none went missing was off this time: vault list shows what is there\.\n$/.test(r.out) && r.err === '', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-500)}${r.err}`);
   world.reset(); world.serve('0.0.2'); let went = false;
   r = await run(['update', '--screen'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!went && world.swapping()) { went = true; world.silent(true); } }, limit: 300000 });
   await world.silent(false); const back = world.answers();
   check('the same from the swap on, for good: the wait for the new version ends after a minute, the old one is put back, the wait for it ends after a minute too, and it says what to run', went && r.code === 1 && r.secs >= 100 && r.secs < 240
     && /\n@vault bad The new version did not answer with every login \(before: 214, after: none\)\n@vault step back Putting the old version back\n@vault bad The old version did not answer either\. Run: vault repair\n@vault end broken to=0\.0\.2\n$/.test(r.out), `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
   check('... and the old version is whole in its place: it answers with every login as soon as the gateway does', back?.version === '0.0.1' && back.logins === 214 && world.stages().length === 0 && !existsSync(join(world.STATE, 'lock')), JSON.stringify(back));
-  world.reset(); await world.silent(true); r = await run(['update', '--background'], { limit: 90000 }); await world.silent(false);
-  check('the hourly job with a gateway that never answers: its look gives up after ten seconds, and it carries on as ever', r.code === 0 && r.secs >= 9 && r.secs < 60 && r.out === 'Vault 0.0.1 is the newest.\n' && r.err === '', `exit ${r.code} after ${r.secs}s: ${r.out}${r.err}`);
+  // The hourly job. A gateway that takes the call and never answers may be busy with an agent's work, so there is no
+  // update that hour, though a new release is out. Three such hours in a row, and the next one goes on. Any answer
+  // starts the count again. (No gateway there at all is not this: then it goes on at once, as ever.)
+  const count = () => { try { return readFileSync(join(world.STATE, 'silent'), 'utf8').trim(); } catch { return ''; } }, hours = [];
+  world.reset(); world.serve('0.0.2'); await world.silent(true);
+  for (let i = 0; i < 3; i++) { r = await run(['update', '--background'], { limit: 60000 }); hours.push({ ...r, count: count(), version: world.version(), checked: existsSync(join(world.STATE, 'checked')) }); }
+  world.serve('0.0.1'); const fourth = await run(['update', '--background'], { limit: 60000 }), after4 = count(), logged = readFileSync(join(world.STATE, 'update.log'), 'utf8');
+  await world.silent(false);
+  check('the hourly job with a gateway that takes the call and never answers: its look gives up after ten seconds and there is no update that hour, three hours in a row; the fourth goes on', hours.every((h, i) => h.code === 0 && h.secs >= 9 && h.secs < 40 && h.out === '' && h.err === '' && h.count === String(i + 1) && h.version === '0.0.1' && !h.checked)
+    && fourth.code === 0 && fourth.secs >= 9 && fourth.out === 'Vault 0.0.1 is the newest.\n' && fourth.err === '' && after4 === '' && (logged.match(/did not answer: no update this hour/g) || []).length === 3 && /three hours in a row: going on/.test(logged), JSON.stringify([hours.map(h => [h.code, h.secs, h.out, h.count, h.version]), fourth.code, fourth.out, after4]));
+  world.reset(); writeFileSync(join(world.STATE, 'silent'), '2\n'); writeFileSync(join(world.SB, 'tabs'), '2'); writeFileSync(join(world.SB, 'idle'), '30'); world.serve('0.0.2');
+  const answered = await run(['update', '--background'], { limit: 60000 }), cleared = count(); rmSync(join(world.STATE, 'lock'), { recursive: true, force: true });
+  world.reset(); rmSync(join(world.SB, 'launchd/club.udayan.agent-vault.t'), { force: true }); const none = await run(['update', '--background'], { limit: 60000 });
+  check('any answer starts the count again; and no gateway there at all is not a silent one: the job goes on at once', answered.code === 0 && answered.out === '' && cleared === '' && none.code === 0 && none.secs < 9 && none.out === 'Vault 0.0.1 is the newest.\n' && count() === '', JSON.stringify([answered.code, answered.out, cleared, none.code, none.secs, none.out]));
 }
 
 // ---- D. the real command in a terminal ----

@@ -73,7 +73,7 @@ fetch() {   # fetch <url> <file> <its size, or 0>: download it, while a helper b
       got=$(stat -f %z "$2" 2>/dev/null || echo 0)
       case "$got" in ''|*[!0-9]*) got=0 ;; esac
       if [ -n "$SCREEN" ]; then say "@vault bytes $got $3"
-      elif [ $((SECONDS - said)) -ge 5 ]; then said=$SECONDS; say "        $((got / 1048576)) MB so far"; fi
+      elif [ -z "$BRIEF" ] && [ $((SECONDS - said)) -ge 5 ]; then said=$SECONDS; say "        $((got / 1048576)) MB so far"; fi
     done
   ) &
   local helper=$! rc=0
@@ -129,9 +129,9 @@ GOOGLE_TEAM=EQHXZ8M8AV
 NODE_TEAM=HX7739G8FX
 
 team_of() { codesign -dv "$1" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}'; }
-# Digits and dots only: /Applications is writable by your account, and this string is printed (a line break in it could
-# pass for a line of this script's own).
-chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C tr -cd '0-9.'; }
+# Its first line, and of that digits and dots only: /Applications is writable by your account, and this string is
+# printed (a line break in it could pass for a line of this script's own, and a second line's digits for the version's).
+chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C sed -n 1p | LC_ALL=C tr -cd '0-9.'; }
 version_lt() {   # is dotted version $1 below $2? (any number of parts)
   local IFS=.; local -a a=($1) b=($2); local i
   for i in 0 1 2 3; do
@@ -169,12 +169,13 @@ stop() {
     for _ in $(seq 1 30); do launchctl print "system/$1" >/dev/null 2>&1 || break; sleep 0.5; done
   fi
 }
-status_of() {   # what the gateway answers to "status", or nothing
+status_of() {   # what the gateway answers to "status"; nothing if no gateway is there; "silent" if it never answered
   # It gets ten seconds by this script's own clock and is then stopped, whatever the gateway does: one that takes the
   # call and never answers must not hold up a part that cannot be interrupted (the command itself would wait for ever).
   VAULT_SOCK="$RUN/gateway.sock" "$1/node" "$1/cli/vault.mjs" status 2>/dev/null &
   local pid=$! end=$((SECONDS + 10))
   while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
+  if kill -0 "$pid" 2>/dev/null; then echo silent; fi
   kill -9 "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
@@ -397,7 +398,19 @@ rollback() {
   fi
   exit 1
 }
-BEFORE=$(status_of "$APP" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
+# How many logins the old version holds, to see afterwards that none went missing. Asked here, where the update can still
+# be stopped, and up to three times: a busy gateway can be slow to answer once. One that takes the call and still never
+# answers is not the same as none being there (a first install, a stopped Vault): then the update goes on, and says
+# plainly that this check is off, now and in its last line.
+BEFORE='' UNCOUNTED=''
+for _ in 1 2 3; do
+  UNCOUNTED=''; S=$(status_of "$APP")
+  if [ "$S" = silent ]; then UNCOUNTED=1; else BEFORE=$(printf '%s' "$S" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p'); break; fi
+done
+if [ -n "$UNCOUNTED" ]; then
+  COULD_NOT="the saved logins could not be counted before this (Vault took the call and did not answer), so the check that none went missing is off this time"
+  if [ -n "$SCREEN" ]; then say "@vault note $COULD_NOT"; else say "        $COULD_NOT"; fi
+fi
 AFTER=''
 guard   # from here until unguard (or the end of rollback): not to be interrupted
 stop "$LABEL"
@@ -479,6 +492,6 @@ if [ -z "$INST" ] && [ -n "${OWNER:-}" ] && [ "$OWNER" != root ] && id "$OWNER" 
     ( cd / && sudo -u "$OWNER" env HOME="$OWNER_HOME" VAULT_APP="$APP" "$APP/node" "$APP/cli/agents.mjs" sync --quiet </dev/null >/dev/null 2>&1 ) || true
   fi
 fi
-if [ -n "$WAS" ]; then finish updated "from=$WAS" "to=$V" "logins=${AFTER:-0}"
-elif [ -n "$CUR" ]; then finish repaired "version=$V" "logins=${AFTER:-0}"; fi
-if [ -z "$SCREEN" ]; then say "Vault $V is in place${WAS:+ (it was $WAS)}: ${AFTER:-0} saved logins. It took $((SECONDS - BEGAN))s."; fi
+if [ -n "$WAS" ]; then finish updated "from=$WAS" "to=$V" "logins=${AFTER:-0}" ${UNCOUNTED:+uncounted=1}
+elif [ -n "$CUR" ]; then finish repaired "version=$V" "logins=${AFTER:-0}" ${UNCOUNTED:+uncounted=1}; fi
+if [ -z "$SCREEN" ]; then say "Vault $V is in place${WAS:+ (it was $WAS)}: ${AFTER:-0} saved logins. It took $((SECONDS - BEGAN))s.${UNCOUNTED:+ The logins could not be counted before it, so the check that none went missing was off this time: vault list shows what is there.}"; fi

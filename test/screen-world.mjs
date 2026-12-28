@@ -84,6 +84,7 @@ curl() {   # releases come from the scratch folder (the real curl reads them); N
   if [ -f "$SB/offline" ]; then pace 2; echo "curl: (6) Could not resolve host: github.com" >&2; return 6; fi
   case "$url" in
     https://nodejs.org/*)
+      [ -z "\${FAKE_SLOW_NODE:-}" ] || /bin/sleep "$FAKE_SLOW_NODE"   # a download that takes a while, when a test asks for one
       cp "$SB/nodes/$(basename "$url")" "$out" ;;
     *) pace 1.2; /usr/bin/curl "$@" ;;
   esac
@@ -222,7 +223,7 @@ export function makeWorld(dir) {
   w('sudo', `#!/bin/bash
 # A stand-in for sudo (test/screen-world.mjs): the root side runs as you, inside ${SB}.
 if [ -n "\${FAKE_ASK:-}" ]; then printf 'Password:' > /dev/tty; IFS= read -rs _ < /dev/tty || true; printf '\\n' > /dev/tty; fi
-exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_PACE="\${FAKE_PACE:-}" FAKE_SLEEP="\${FAKE_SLEEP-0}" FAKE_BOOT="\${FAKE_BOOT:-}" FAKE_SWAP_WAIT="\${FAKE_SWAP_WAIT:-}" FAKE_NO_PUT_BACK="\${FAKE_NO_PUT_BACK:-}" /bin/bash "$@"
+exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_PACE="\${FAKE_PACE:-}" FAKE_SLEEP="\${FAKE_SLEEP-0}" FAKE_BOOT="\${FAKE_BOOT:-}" FAKE_SWAP_WAIT="\${FAKE_SWAP_WAIT:-}" FAKE_NO_PUT_BACK="\${FAKE_NO_PUT_BACK:-}" FAKE_SLOW_NODE="\${FAKE_SLOW_NODE:-}" /bin/bash "$@"
 `, 0o755);
 
   const world = openWorld(SB), APP = world.APP;

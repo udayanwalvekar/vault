@@ -39,7 +39,7 @@ newer() {   # is version $1 above $2?
   [ "$a2" -gt "$b2" ] && return 0; [ "$a2" -lt "$b2" ] && return 1
   [ "$a3" -gt "$b3" ]
 }
-chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C tr -cd '0-9.'; }   # digits and dots only: it is printed
+chrome_version() { { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || echo 0; } | LC_ALL=C sed -n 1p | LC_ALL=C tr -cd '0-9.'; }   # its first line, digits and dots only: it is printed
 version_lt() {   # is dotted version $1 below $2?
   local IFS=.; local -a a=($1) b=($2); local i
   for i in 0 1 2 3; do
@@ -78,9 +78,24 @@ update() {
     # Never in the middle of an agent's work: only with no tab open, or after 30 minutes with no command.
     local s tabs idle
     # Ten seconds by this script's own clock: a gateway that takes the call and never answers must not stop the
-    # self-update for good.
+    # self-update for good. "silent" is said for that one, so it is not taken for no gateway being there at all.
     s=$(VAULT_SOCK="$RUN/gateway.sock" "$APP/node" "$APP/cli/vault.mjs" status 2>/dev/null & pid=$!; end=$((SECONDS + 10))
-      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true)
+      while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.2; done
+      if kill -0 "$pid" 2>/dev/null; then echo silent; fi; kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true)
+    # A gateway that took the call and did not answer may be busy with an agent's work: no update this hour. Three such
+    # hours in a row and it goes on at the next: a gateway silent that long is doing nobody's work, and an update or the
+    # repair in it is what brings it back. Any answer starts the count again.
+    if [ "$s" = silent ]; then
+      local quiet; quiet=$(cat "$STATE/silent" 2>/dev/null || true)
+      case "$quiet" in ''|*[!0-9]*) quiet=0 ;; esac
+      if [ "$quiet" -lt 3 ]; then
+        echo $((quiet + 1)) > "$STATE/silent"
+        log "the gateway took the call and did not answer: no update this hour ($((quiet + 1)) of 3 in a row)"
+        return 0
+      fi
+      log "the gateway has not answered for three hours in a row: going on"
+    fi
+    rm -f "$STATE/silent"
     tabs=$(printf '%s' "$s" | sed -n 's/.*"tabs":\([0-9]*\).*/\1/p'); idle=$(printf '%s' "$s" | sed -n 's/.*"idle":\([0-9]*\).*/\1/p')
     if [ "${tabs:-0}" -gt 0 ] && [ "${idle:-0}" -lt 1800 ]; then return 0; fi
   fi
