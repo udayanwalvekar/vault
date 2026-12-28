@@ -1,6 +1,7 @@
 // Signing in inside the owner's everyday Chrome (vault browser chrome), through Vault's own add-on there (addon/).
 // Chrome's debugging port stays shut: the add-on connects out to the gateway on 127.0.0.1 over a paired, encrypted line
-// (addon/link.mjs) and can only do the steps of a sign-in. What it finds comes back in a few fixed words, never the page.
+// (addon/link.mjs) and can only do the steps of a sign-in, and type a document's number into the box that has the cursor
+// on a page the owner has open (vault fill). What it finds comes back in a few fixed words, never the page.
 // Same rules as for any other browser (outside.mjs): the owner allows it once, and some logins never go there.
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -193,4 +194,13 @@ async function after(act, store, entry, origin, typed = false) {
 async function fresh(store, { origin, username }) {   // a code about to run out may be stale when the site checks it
   const c = await store.code(origin, username); if (c.left >= 4) return c.code;
   await sleep(c.left * 1000 + 500); return (await store.code(origin, username)).code;
+}
+
+// A document's number into the box that has the cursor, on the one tab of the owner's Chrome that is on that address
+// (vault fill in=chrome). The add-on checks the site and the box and types in one step, and answers in one fixed word.
+// As for a password, the typing has a deadline the page checks, and a busy page is asked again. clear: empty what it typed.
+export async function chromeFill(line, { url, origin, value, clear = false }) {
+  const on = line.live;
+  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
+  return 'late';
 }

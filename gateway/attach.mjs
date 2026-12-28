@@ -7,7 +7,7 @@
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { originOf } from './fill.mjs';
+import { originOf, whereIs } from './fill.mjs';
 
 const EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp', 'image/tiff': 'tiff', 'image/gif': 'gif' };
 const KEEP_MS = Number(process.env.VAULT_ATTACH_KEEP_MS) || 10 * 60e3;
@@ -15,25 +15,6 @@ const PICKER_MS = Number(process.env.VAULT_ATTACH_PICKER_MS) || 4000;   // how l
 // The site sees a plain file name made from the document's name, never the one the owner's scan had.
 const slug = name => String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'document';
 
-// Where a node sits: the frame and the address of the document it belongs to. null if it is not on the page.
-async function whereIs(tab, backendNodeId) {
-  const mainFrame = await tab.mainFrameId();
-  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true });
-  let found = null;
-  const walk = (n, frameId, docUrl) => {
-    if (found) return;
-    if (n.nodeName === '#document' && n.documentURL) docUrl = n.documentURL;
-    if (n.backendNodeId === backendNodeId) {
-      const a = {}; const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) a[l[i].toLowerCase()] = l[i + 1];
-      found = { docUrl, name: n.nodeName, attrs: a, main: frameId === mainFrame }; return;
-    }
-    for (const c of n.children || []) walk(c, frameId, docUrl);
-    for (const c of n.shadowRoots || []) walk(c, frameId, docUrl);
-    if (n.contentDocument) walk(n.contentDocument, n.frameId || frameId, n.contentDocument.documentURL);
-  };
-  walk(root, mainFrame, root.documentURL);
-  return found;
-}
 const isFileBox = w => !!w && w.name === 'INPUT' && (w.attrs.type || '').toLowerCase() === 'file';
 
 // The upload boxes of the page itself, for vault see: the agent is told which refs take a document.

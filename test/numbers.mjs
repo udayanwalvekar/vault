@@ -1,0 +1,206 @@
+// vault fill: the vault types a saved document's number into a form, and the agent never gets it. And vault choose, for
+// dropdowns. Run end to end against fake forms on this Mac (test/forms.mjs), with a gateway of its own.
+// Exits non-zero if any check fails.
+//   TEST_DIR=<empty scratch folder> node test/numbers.mjs
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes, randomInt } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startForms } from './forms.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
+const SOCK = join(homedir(), `.avtn-${process.pid}.sock`);
+const results = [], replies = [];
+const check = (name, pass, detail = '') => { results.push({ name, pass }); console.log((pass ? 'PASS ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const freePort = () => new Promise(done => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
+const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), letters = n => Array.from({ length: n }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[randomInt(24)]).join('');
+
+// Made-up numbers of the real shapes, new on every run. The Aadhaar starts with 0, which no real one does.
+const PAN = letters(5) + digits(4) + letters(1), AADHAAR = '0' + digits(11), AADHAAR_SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
+const LICENCE = 'ZZ00 ' + digits(11), GSTIN = '00' + letters(5) + digits(4) + letters(1) + '1Z5', ECHOED = 'ZX' + digits(8);
+const bare = s => s.replace(/[^A-Za-z0-9]/g, '');
+const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
+
+// Two sites: one the owner allows, and another one.
+let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
+const anywhere = s => [...A.asked, ...B.asked].some(u => u.includes(s) || decodeURIComponent(u).includes(s));
+
+mkdirSync(DIR, { recursive: true, mode: 0o700 });
+const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_CODES_PORT: String(await freePort()), VAULT_CHROME_PORT: String(await freePort()) };
+const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
+let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
+for (let i = 0; i < 360 && !gwOut.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
+const FILES = DIR.replace(/\/?$/, '') + '-files';
+const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
+if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); await done(1); }
+
+function call(cmd, args = {}, keep = true) {
+  return new Promise((resolve, reject) => {
+    const c = net.createConnection(SOCK, () => c.write(JSON.stringify({ cmd, caller: 'test', ...args }) + '\n'));
+    let out = ''; c.on('data', d => out += d); c.on('end', () => { if (keep) replies.push(out); try { resolve(JSON.parse(out)); } catch (e) { reject(e); } }); c.on('error', reject);
+  });
+}
+const admin = (args, input) => { try { return execFileSync('node', [join(ROOT, 'cli/vault-admin.mjs'), ...args], { env, input: input ?? '', maxBuffer: 64 << 20, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } };
+const refOf = (view, re) => { const m = re.exec(view.page || ''); return m ? Number(m[1]) : null; };
+// Opens a page of a site in the tab, and gives the ref of each box asked for (by a pattern on its line in vault see).
+const at = async (t, url, ...boxes) => { await call('goto', { tab: t, url }); const view = await call('see', { tab: t }); return [view, ...boxes.map(re => refOf(view, re))]; };
+const box = name => new RegExp(`\\[(\\d+)\\] (?:textbox|spinbutton|searchbox|combobox) "${name}`);
+const held = async (site, key) => { await sleep(300); return site.saw.get(key); };   // what that box of that page holds now
+const fill = (t, ref, doc, more = {}) => call('fill', { tab: t, ref, doc, ...more });
+
+try {
+  // The owner's documents. One number comes in the old way (with the files), the rest the new way (vault docs number).
+  mkdirSync(FILES, { recursive: true, mode: 0o700 }); writeFileSync(join(FILES, 'scan.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(2000)]));
+  const scan = execFileSync('node', [join(ROOT, 'cli/docs-files.mjs'), 'read', join(FILES, 'scan.pdf')], { env, maxBuffer: 64 << 20 });
+  const addDoc = (name, whose, number = '') => admin(['docs', 'add', name, whose, '2031-01-01'], Buffer.concat([Buffer.from(number + '\n'), scan]));
+  addDoc('PAN card', 'me', PAN); for (const n of ['Aadhaar', 'Driving licence', 'Passport', 'Echo card']) addDoc(n, 'me'); addDoc('GST certificate', 'Acme');
+
+  // 1. The owner saves a number for a document that is already there, and changes one.
+  const before = admin(['docs', 'unnumbered']).trim().split('\n').sort().join('|');
+  const saved = admin(['docs', 'number', 'Aadhaar', 'me'], '0000 0000 0000'), changed = admin(['docs', 'number', 'aadhaar', '-'], AADHAAR_SAVED + '\n');
+  admin(['docs', 'number', 'Driving licence', 'me'], LICENCE); admin(['docs', 'number', 'GST certificate', 'Acme'], GSTIN); admin(['docs', 'number', 'Echo card', 'me'], ECHOED);
+  const opened = JSON.parse(admin(['docs', 'open', 'Aadhaar', 'me'])), kept = JSON.parse(admin(['docs', 'open', 'PAN card', 'me']));
+  const bad = [admin(['docs', 'number', 'Passport', 'me'], 'rm -rf $(x)'), admin(['docs', 'number', 'Passport', 'me'], ' . - '), admin(['docs', 'number', 'Passport', 'me'], ''), admin(['docs', 'number', 'No such paper', 'me'], '123')];
+  const list = (await call('docs')).documents, left = admin(['docs', 'unnumbered']).trim();
+  check('the owner saves a number for a document that is already there, and changes it; its files stay', /^Saved the number on Aadhaar/.test(saved) && /^Changed the number on Aadhaar/.test(changed) && opened.number === AADHAAR_SAVED && opened.files.length === 1 && kept.number === PAN
+    && before === 'Aadhaar\tme|Driving licence\tme|Echo card\tme|GST certificate\tAcme|Passport\tme' && left === 'Passport\tme' && list.find(d => d.name === 'Aadhaar').number_saved === true && list.find(d => d.name === 'Passport').number_saved === false, `${saved.slice(0, 30)} | ${changed.slice(0, 32)} | left: ${left}`);
+  check('a number with anything but letters, digits, spaces, dots, dashes or slashes is not saved, nor an empty one', bad.every(x => /^ERR/.test(x)) && left === 'Passport\tme', bad.map(x => x.slice(0, 24)).join(' | '));
+
+  // 2. Nothing is typed until the owner allows the document on the site; the agent gets the owner's command, ready to paste.
+  let t = (await call('open', { url: A.origin + '/tax' })).tab, [view, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number'));
+  let r = await fill(t, pan, 'PAN card');
+  const both = await fill(t, pan, 'Passport');
+  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
+  check('a document with no number and no site gets both commands in one line', both.result === 'not_allowed' && both.reply.includes(`vault docs number "Passport" && vault docs allow ${A.origin} "Passport"  Then`), both.reply);
+
+  // 3. An agent can't allow a site or save a number for itself: the agents' door has no such thing.
+  await call('docs', { action: 'allow', site: A.origin, names: 'PAN card' }); await call('docs', { action: 'number', name: 'Passport', whose: 'me', number: '12345' });
+  const after = (await call('docs')).documents;
+  check('an agent cannot allow a site or save a number for itself', (await fill(t, pan, 'PAN card')).result === 'not_allowed' && !after.some(d => d.use_on) && after.find(d => d.name === 'Passport').number_saved === false);
+
+  // 4. The owner allows documents on site A only. One allow is for the scan and the number, and it says so.
+  const allowed = admin(['docs', 'allow', A.origin, '-', 'PAN card', 'Aadhaar', 'Driving licence', 'Passport', 'Echo card']); admin(['docs', 'allow', A.origin, 'Acme', 'GST certificate']);
+  check('the owner\'s allow says it covers the upload and the number, and which documents have no number yet', /Agents can now upload "PAN card".* on .*, and have Vault type their numbers into a form there\. They never get the file or the number from Vault/.test(allowed) && /No number is saved yet for "Passport"\. Save it with: vault docs number/.test(allowed), allowed.slice(0, 90));
+
+  // 5. The income tax form: a PAN box of 10 that puts letters in capitals, an Aadhaar box of 12. Saved with spaces, typed without.
+  r = await fill(t, pan, 'pan CARD'); const r2 = await fill(t, aad, 'Aadhaar');
+  view = await call('see', { tab: t });
+  const sawPan = await held(A, '/tax pan'), sawAad = await held(A, '/tax aadhaar');
+  check('the number goes into the box, and the site has it', r.result === 'filled' && r.document === 'PAN card' && r.origin === A.origin && sawPan === PAN && r2.result === 'filled' && sawAad === AADHAAR, `${r.result} ${r2.result} ${sawPan === PAN} ${sawAad === AADHAAR}`);
+  check('vault see shows the box as filled by the vault, never what is in it', new RegExp(`\\[${pan}\\] textbox "PAN" \\(filled by the vault\\)`).test(view.page) && new RegExp(`\\[${aad}\\] [^\\n]*\\(filled by the vault\\)`).test(view.page) && !SECRETS.some(s => view.page.includes(s)));
+
+  // 6. An agent can't type over a box the vault filled, and can have it emptied if it pointed at the wrong one.
+  const over = await call('type', { tab: t, ref: pan, text: 'x' }), still = await held(A, '/tax pan');
+  const emptied = await fill(t, pan, undefined, { clear: 'yes' }), gone = await held(A, '/tax pan'), again = await call('type', { tab: t, ref: pan, text: 'mine' }), notMine = await fill(t, pan, undefined, { clear: 'yes' });
+  check('a box the vault filled can\'t be typed over; clear=yes empties it, and only a box the vault filled', /can't be typed over/.test(over.error || '') && still === PAN && emptied.result === 'cleared' && gone === '' && again.ok === true && notMine.result === 'not_a_box' && await held(A, '/tax pan') === 'MINE', `${over.error?.slice(0, 30)} ${emptied.result} ${notMine.result}`);
+  // The form is sent by the page's own script: the site receives both numbers.
+  await fill(t, pan, 'PAN card'); await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "View Link Aadhaar Status"/) }); await sleep(600);
+  const got = A.posts.find(p => p.path === '/tax');
+  check('a form the page\'s own script sends carries the numbers to the site', got?.fields.pan === PAN && got?.fields.aadhaar === AADHAAR, JSON.stringify(Object.keys(got?.fields || {})));
+
+  // 7. The kinds of box real forms use: one with only a grey hint, a password box, a number box, one that adds spaces.
+  let [, hint] = await at(t, A.origin + '/udyam', /\[(\d+)\] textbox "XXXXXXXXXXXX"/); r = await fill(t, hint, 'Aadhaar');
+  const udyam = r.result === 'filled' && await held(A, '/udyam aadhaar') === AADHAAR;
+  let [kv, pw, num] = await at(t, A.origin + '/kisan', box('Aadhaar Number'), box('Bank account')); const typedPw = await call('type', { tab: t, ref: pw, text: '123' });
+  r = await fill(t, pw, 'Aadhaar'); const r3 = await fill(t, num, 'Aadhaar'); view = await call('see', { tab: t });
+  await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Show"/) }); const shown = await call('see', { tab: t });
+  check('a box with only a grey hint, a password box and a number box all take it; an agent still can\'t type into a password box', udyam && /password boxes are filled by the vault only/.test(typedPw.error || '') && r.result === 'filled' && await held(A, '/kisan aadhaar') === AADHAAR && r3.result === 'filled' && await held(A, '/kisan account') === AADHAAR && num !== null, `${udyam} ${r.result} ${r3.result} number box ref ${num}`);
+  check('a number box and a password box pressed to "show" still show nothing of the number', /spinbutton "Bank account" \(filled by the vault\)/.test(view.page) && new RegExp(`\\[${pw}\\] [^\\n]*\\(filled by the vault\\)`).test(shown.page) && ![kv, view, shown].some(v => SECRETS.some(s => v.page.includes(s))));
+  let [, spaced, short, cut, digitsOnly, fixed, mail] = await at(t, A.origin + '/boxes', box('Spaced'), box('Short'), box('Cut'), box('Digits only'), box('Fixed'), box('Email'));
+  r = await fill(t, spaced, 'Aadhaar'); const asSaved = await fill(t, spaced, 'Aadhaar', { as: 'saved' });
+  check('a box that adds spaces of its own keeps it; as=saved types it as the owner saved it', r.result === 'filled' && asSaved.result === 'filled' && await held(A, '/boxes spaced') === AADHAAR_SAVED, `${r.result} ${asSaved.result}`);
+
+  // 8. A box that would cut the number gets nothing. A box that did not keep it is emptied again.
+  r = await fill(t, short, 'PAN card'); const noFit = r.result === 'does_not_fit' && !A.saw.has('/boxes short');
+  await at(t, A.origin + '/tax'); [, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number'));
+  const tooLong = await fill(t, aad, 'Aadhaar', { as: 'saved' }), nothing = await held(A, '/tax aadhaar');
+  check('a box that would cut the number gets nothing', noFit && tooLong.result === 'does_not_fit' && nothing === AADHAAR /* from before: this page load typed nothing */ && !(await call('see', { tab: t })).page.includes('(has text)'), `${r.result} ${tooLong.result}`);
+  [, spaced, short, cut, digitsOnly, fixed, mail] = await at(t, A.origin + '/boxes', box('Spaced'), box('Short'), box('Cut'), box('Digits only'), box('Fixed'), box('Email'));
+  r = await fill(t, cut, 'PAN card'); const r4 = await fill(t, digitsOnly, 'PAN card');
+  check('a box that did not keep the number is emptied again', r.result === 'not_taken' && await held(A, '/boxes cut') === '' && r4.result === 'not_taken' && await held(A, '/boxes digits') === '' && !(await call('see', { tab: t })).page.includes('(filled by the vault)'), `${r.result} ${r4.result} "${A.saw.get('/boxes cut')}" "${A.saw.get('/boxes digits')}"`);
+  const kinds = [await fill(t, fixed, 'PAN card'), await fill(t, mail, 'PAN card')];
+
+  // 9. A page that moves the cursor away, or carries what is typed into another box: nothing of the number stays anywhere.
+  let [, id, hop] = await at(t, A.origin + '/jump', box('ID number'), box('Carried'));
+  r = await fill(t, id, 'PAN card'); const r5 = await fill(t, hop, 'PAN card'); await sleep(300);
+  const stays = [...A.saw].filter(([k, v]) => k.startsWith('/jump ') && v);
+  check('a page that moves the cursor or carries the number off: nothing of it stays in any box', r.result === 'not_taken' && r5.result === 'not_taken' && stays.length === 0, `${r.result} ${r5.result} left in: ${stays.map(([k]) => k).join() || 'no box'}`);
+
+  // 10. The wrong places: every part of that page is tried, and none takes it.
+  [view] = await at(t, A.origin + '/wrong'); const tries = [];
+  for (const m of view.page.matchAll(/^\[(\d+)\] (\w+)(?: "([^"]*)")?/gm)) tries.push({ what: `${m[2]} ${m[3] || ''}`, r: await fill(t, Number(m[1]), 'PAN card') });
+  const why = what => tries.find(x => x.what === what)?.r.why || '';
+  check('a search box, a form sent by address, free text, a form for another site, a link: none gets the number', tries.length >= 8 && tries.every(x => x.r.result === 'not_a_box') && kinds.every(x => x.result === 'not_a_box') && ![...A.saw.keys()].some(k => k.startsWith('/wrong ')) && !B.posts.length
+    && /sends its fields in the page address/.test(why('textbox Find')) && /search box/.test(why('searchbox Site search')) && /search box/.test(why('textbox Look up')) && /search box/.test(why('combobox Suggest')) && /text area/.test(why('textbox Message')) && /page address/.test(why('textbox By button')) && /another site/.test(why('textbox Elsewhere')), tries.map(x => `${x.what.trim()}: ${x.r.result}`).join(', '));
+
+  // 11. A frame never gets it: not another site's, and not the allowed site's own. Nor does another site directly.
+  const tf = (await call('open', { url: A.origin + '/framed' })).tab; await sleep(600); const inFrames = [];   // a new tab: its parts are numbered from 1
+  for (let ref = 1; ref <= 200; ref++) inFrames.push(await fill(tf, ref, 'Aadhaar'));
+  await call('close', { tab: tf });
+  const tb = (await call('open', { url: B.origin + '/udyam' })).tab, direct = await fill(tb, refOf(await call('see', { tab: tb }), /\[(\d+)\] textbox "XXXXXXXXXXXX"/), 'Aadhaar');
+  check('a box in a frame gets nothing, whoever the frame belongs to; another site gets nothing', inFrames.filter(x => /frame inside the page/.test(x.why || '')).length >= 6 && !inFrames.some(x => x.result === 'filled') && direct.result === 'not_allowed' && !B.saw.size && !B.posts.length, `refused as a frame: ${inFrames.filter(x => /frame inside/.test(x.why || '')).length}, direct: ${direct.result}`);
+  await call('close', { tab: tb });
+
+  // 12. A window another page opened, an unknown name, a name two documents share, a document with no number.
+  [view] = await at(t, A.origin + '/opens');
+  const w = (await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] link "Open the form"/) })).opened_tabs?.[0]; await sleep(500);
+  const inWindow = w ? await fill(w, refOf(await call('see', { tab: w }), /\[(\d+)\] textbox "XXXXXXXXXXXX"/), 'Aadhaar') : {}; if (w) await call('close', { tab: w });
+  addDoc('PAN card', 'Acme'); [, hint] = await at(t, A.origin + '/udyam', /\[(\d+)\] textbox "XXXXXXXXXXXX"/);
+  const unknown = await fill(t, hint, 'Voter card'), which = await fill(t, hint, 'PAN card'), mine = await fill(t, hint, 'PAN card', { for: 'me' }), noNumber = await fill(t, hint, 'Passport'), gst = await fill(t, hint, 'GST certificate', { for: 'acme' });
+  check('a window another page opened, an unknown name and a name two documents share are refused; for= picks one', inWindow.result === 'own_tab_first' && unknown.result === 'no_document' && which.result === 'which_document' && mine.result === 'filled' && gst.result === 'does_not_fit', `${inWindow.result} ${unknown.result} ${which.result} ${mine.result} ${gst.result}`);
+  check('a document saved without its number: nothing typed, and the owner\'s command to save it', noNumber.result === 'no_number' && noNumber.reply.includes('run this in your own Terminal: vault docs number "Passport"  Then tell me') && !/docs allow/.test(noNumber.reply), noNumber.reply);
+  // The line the owner pastes: whatever a document's name holds reaches their shell as that one name and nothing else.
+  const ODD = `Bob's "ID" $(touch ran) \`id\`; x && y`; addDoc(ODD, 'me');
+  const odd = await fill(t, hint, ODD), line = /in your own Terminal: (.*)  Then tell me/.exec(odd.reply || '')?.[1] || 'true';
+  const ran = execFileSync('sh', ['-c', `vault() { printf '%s\\n' "$#" "$@"; }; ${line}`], { cwd: FILES }).toString().split('\n');
+  check('an odd document name in the owner\'s command cannot run anything in their shell', odd.result === 'not_allowed' && ran.slice(0, 4).join('|') === `3|docs|number|${ODD}` && ran.slice(4, 9).join('|') === `4|docs|allow|${A.origin}|${ODD}` && !existsSync(join(FILES, 'ran')), line);
+
+  // 13. A form that says nothing about how it is sent, and that the browser itself sends: the number never gets into an address.
+  [view, id] = await at(t, A.origin + '/plain', box('ID number')); r = await fill(t, id, 'PAN card', { for: 'me' });
+  await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Send"/) }); await sleep(700);
+  check('a form the browser would send by address is sent in the body instead: no address ever carries a number', r.result === 'filled' && A.posts.some(p => p.path === '/plain' && p.fields.id === PAN) && !SECRETS.some(anywhere) && !(await call('tabs')).tabs.some(x => SECRETS.some(s => x.url.includes(s))), `${r.result}; sent as a POST: ${A.posts.some(p => p.path === '/plain')}`);
+
+  // 14. A dropdown: vault see lists its choices, vault choose picks one, and the page moves on as it would for a person.
+  [view] = await at(t, A.origin + '/licence'); const state = refOf(view, /\[(\d+)\] combobox "Select State Name" \(dropdown, now "-- Select State Name --": vault choose picks one of: [^\n]*Karnataka \| Kerala/);
+  const lang = refOf(view, /\[(\d+)\] combobox "Language"/), wrongOne = await call('choose', { tab: t, ref: state, option: 'Atlantis' }), notOne = await call('choose', { tab: t, ref: lang, option: 'English' });
+  r = await call('choose', { tab: t, ref: state, option: ' karnataka ' });
+  for (let i = 0; i < 40 && (await call('tabs')).tabs.find(x => x.tab === t)?.url !== A.origin + '/licence/KA'; i++) await sleep(250);
+  check('vault see lists a dropdown\'s choices, and vault choose picks one', state !== null && r.chosen === 'Karnataka' && (await call('tabs')).tabs.find(x => x.tab === t)?.url === A.origin + '/licence/KA' && /no choice "Atlantis" in that dropdown\. It has: .*Goa/.test(wrongOne.error || '') && /not a dropdown of the page/.test(notOne.error || ''), `${r.chosen} -> ${r.url}; ${wrongOne.error?.slice(0, 40)}`);
+  // The licence form behind it: a box of 30 that takes the number in any format.
+  view = await call('see', { tab: t }); r = await fill(t, refOf(view, box('Driving Licence Number')), 'Driving licence');
+  check('the licence number goes into the form behind the dropdown', r.result === 'filled' && await held(A, '/licence/KA dl') === bare(LICENCE), r.result);
+
+  // 15. The site may show the number back, and then the agent can read it: this is the limit SECURITY.md states.
+  [, id] = await at(t, A.origin + '/echo', box('ID number')); r = await fill(t, id, 'Echo card');
+  const echoed = await call('see', { tab: t }, false);
+  check('a page that prints the box back shows the number to the agent (the stated limit), and the box itself still does not', r.result === 'filled' && echoed.page.includes('You typed: ' + ECHOED) && new RegExp(`\\[${id}\\] [^\\n]*\\(filled by the vault\\)\\n`).test(echoed.page + '\n'));
+
+  // 16. A locked vault types nothing, and locking empties what the vault typed that is still on a page.
+  [, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number')); await fill(t, pan, 'PAN card', { for: 'me' }); const onPage = await held(A, '/tax pan');
+  await call('lock'); const locked = await fill(t, aad, 'Aadhaar'), wiped = await held(A, '/tax pan'); admin(['unlock']);
+  check('a locked vault types nothing, and locking empties the boxes it filled', onPage === PAN && locked.result === 'locked' && wiped === '', `${locked.result} "${wiped === '' ? '' : 'still there'}"`);
+  const stopped = admin(['docs', 'allow', A.origin, '-', 'off']), off = await fill(t, pan, 'PAN card', { for: 'me' }); admin(['docs', 'allow', A.origin, '-', 'Aadhaar']);
+  check('off stops it for that site', /No document goes to/.test(stopped) && off.result === 'not_allowed' && await held(A, '/tax pan') === '', off.result);
+
+  // 17. At most 30 numbers an hour.
+  const log0 = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), used = replies.filter(x => /"result":"(filled|not_taken|does_not_fit)"/.test(x)).length; let n = used, last;
+  for (; n < 40; n++) { last = await fill(t, aad, 'Aadhaar'); if (last.result !== 'filled') break; }
+  await fill(t, aad, undefined, { clear: 'yes' }); const capped = await fill(t, aad, 'Aadhaar');
+  check('at most 30 numbers an hour are typed; after that nothing is', used < 30 && n === 30 && last.result === 'capped' && capped.result === 'capped' && await held(A, '/tax aadhaar') === '', `${used} before, capped at ${n}: ${last?.why}`);
+
+  // 18. The agent never got a number: not in any reply, the log, or what the gateway printed. The log names the document.
+  const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
+  const leaks = all.filter(x => [...SECRETS, ECHOED].some(s => x.includes(s))), lines = log0.split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
+  check('no reply, log line or gateway output ever holds a number, or how long one is', leaks.length === 0 && !all.some(x => /"(length|digits|characters)":\s*\d/.test(x)) && A.saw.size > 8, `leaks ${leaks.length}`);
+  check('the log has a line for each try, with the document, the site and what happened', lines.some(l => l.result === 'filled' && l.doc === 'pan CARD' && l.origin === A.origin && l.tab === t && l.caller === 'test') && lines.some(l => l.result === 'not_allowed') && lines.some(l => l.result === 'not_taken') && lines.some(l => l.result === 'does_not_fit'), `${lines.length} lines`);
+} catch (e) { check('the checks ran to the end', false, e.stack || String(e)); }
+
+const failed = results.filter(x => !x.pass).length;
+console.log(`${results.length - failed} of ${results.length} passed`);
+if (failed) console.log(gwOut.split('\n').slice(-15).join('\n'));
+await done(failed ? 1 : 0);

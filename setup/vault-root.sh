@@ -174,10 +174,39 @@ case "$cmd" in
         ;;
       open) [ $# -eq 3 ] || fail "usage: vault docs open \"PAN card\" [--for <company>]"; you_here open; admin docs open "$2" "$3" | yours write ;;
       remove) [ $# -eq 3 ] || fail "usage: vault docs remove \"PAN card\" [--for <company>]"; you_here remove; admin docs remove "$2" "$3" ;;
-      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may put into upload boxes on that site
+      number)   # docs number <whose|-> [name]: save or change a document's number; with no name, every document that has none yet
+        { [ $# -eq 2 ] || [ $# -eq 3 ]; } || fail "usage: vault docs number [\"PAN card\"] [--for <company>]"
+        you_here number
+        # Typed twice, so a slip is caught: nothing shows what was typed. Leaves it in $number (empty: skipped); fails if the two differ.
+        ask_number() {
+          local again
+          printf 'Number on %s (not shown; Enter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+          IFS= read -rs number </dev/tty || number=''; printf '\n' >/dev/tty
+          number=$(printf '%s' "$number" | LC_ALL=C tr -d '\000-\037\177')
+          [ -n "$number" ] || return 0
+          printf 'Once more, to be sure: ' >/dev/tty
+          IFS= read -rs again </dev/tty || again=''; printf '\n' >/dev/tty
+          [ "$number" = "$(printf '%s' "$again" | LC_ALL=C tr -d '\000-\037\177')" ] && return 0
+          number=''; echo "Those two were not the same. Again." >/dev/tty; return 1
+        }
+        if [ $# -eq 3 ]; then
+          until ask_number "$3"; do :; done
+          [ -n "$number" ] || fail "no number typed; nothing saved"
+          printf '%s' "$number" | admin docs number "$3" "$2"; number=''
+        else
+          list=$(admin docs unnumbered)
+          [ -n "$list" ] || { echo "Every document has its number saved. To change one: vault docs number \"<its name>\""; exit 0; }
+          while IFS=$'\t' read -r name whose <&3; do
+            until ask_number "$name$([ "$whose" = me ] || printf ' (%s)' "$whose")"; do :; done
+            [ -n "$number" ] || continue
+            printf '%s' "$number" | admin docs number "$name" "$whose" || true; number=''
+          done 3<<<"$list"
+        fi
+        ;;
+      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
         you_here allow; shift; admin docs allow "$@" ;;
-      *) fail "usage: vault docs add | open | remove | allow" ;;
+      *) fail "usage: vault docs add | open | number | remove | allow" ;;
     esac
     ;;
   import)

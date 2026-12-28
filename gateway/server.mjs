@@ -9,13 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
 import { Store } from './store.mjs';
-import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap } from './fill.mjs';
+import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, numberBox, fillNumber, emptyNumbers, NUMBER_SAYS } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
 import { Share, refusal, siteIn } from './share.mjs';
 import { Attach, uploadBoxes } from './attach.mjs';
 import { Outside, OutsideBrowser } from './outside.mjs';
-import { ChromeLine, chromeLogin } from './chrome.mjs';
+import { ChromeLine, chromeLogin, chromeFill } from './chrome.mjs';
 
 const DIR = process.env.VAULT_DIR || join(homedir(), '.agent-vault');
 const ALLOW_HTTP_LOCAL = process.env.VAULT_ALLOW_HTTP_LOCAL === '1';   // tests only
@@ -60,6 +60,9 @@ const tabs = new Map(); let nextTab = 1;
 // Documents on their way into an upload box (vault attach): plain files only the vault account can open, for ten minutes.
 const attach = new Attach({ dir: DIR }); const docUses = []; let attaching = Promise.resolve();
 const DOC_USES_PER_HOUR = 20;
+// A document's number on its way into a text box (vault fill): each time one is taken out to be typed counts.
+const numberUses = []; let filling = Promise.resolve();
+const NUMBERS_PER_HOUR = ALLOW_HTTP_LOCAL && Number(process.env.VAULT_NUMBERS_PER_HOUR) || 30;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
 const fills = (() => { try { return JSON.parse(readFileSync(CAPS_FILE, 'utf8')); } catch { return []; } })();
@@ -250,6 +253,33 @@ function cutAway(port) { for (const [p, b] of [...others]) if (port === undefine
 // Logins are about to be saved, and a password about to be typed outside may become one that stays home: stop those sign-ins.
 function stopTyping() { for (const t of [...away.values()]) if (t.busy) t.b.letGo(); if (chromeBusy) chrome.cut(); }
 
+// A command the owner is given to paste into a Terminal (vault attach, vault fill). An agent may have chosen the
+// document's name: anything but plain words is quoted whole, so it reaches the owner's shell as that one name.
+const shq = s => /^[\w .,()+-]+$/.test(s) ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;
+const forWhom = d => d.whose ? ' --for ' + shq(d.whose) : store.findDocs(d.name).length > 1 ? ' --for me' : '';
+const allowLine = (d, origin) => `vault docs allow ${/^[\w.:\/-]+$/.test(origin) ? origin : shq(origin)} ${shq(d.name)}${forWhom(d)}`;
+// The owner's Chrome, for a number: what the add-on answered, in the vault's own words. Anything else it says is not passed on.
+const NO_CHROME = { result: 'no_browser', why: 'the owner\'s Chrome is not connected to Vault, so the vault can\'t type there. Give the owner the reply line as it is, or do the form in a tab of the vault\'s own (vault open)', reply: 'Nothing was typed: your Chrome is not connected to Vault yet. To connect it, run this in your own Terminal: vault browser chrome  Then tell me to carry on.' };
+const CHROME_SAYS = { ...NUMBER_SAYS,
+  none: ['wrong_page', 'no tab of the owner\'s Chrome is on that address. Give the form\'s own address as url=, as your browser tool shows it'],
+  many: ['wrong_page', 'more than one tab of the owner\'s Chrome is on that address: close the others, then run this again'],
+  cursor: ['wrong_page', 'no box on that page has the cursor. Click the box with your own browser tool, then run this again'],
+  frame: ['not_a_box', 'the cursor is in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself'],
+};
+const CHROME_GONE = 'the owner\'s Chrome is closed, the Vault add-on is switched off in it, or it stopped answering. Ask the owner to look, then try again';
+async function chromeReady() {   // null when the add-on is on the line, else why not
+  if (chromeBusy) throw new Error('busy: the vault is signing in in the owner\'s Chrome; try again in a moment');
+  for (let i = 0; i < 70 && !chrome.up && chrome.paired; i++) await new Promise(r => setTimeout(r, 500));   // Chrome wakes the add-on every 30 s
+  return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : chrome.up ? null : { result: 'no_browser', why: CHROME_GONE };
+}
+async function inChrome(args, who) {
+  let said; try { said = await chromeFill(chrome, args); } catch { return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : { result: 'no_browser', ...who, why: CHROME_GONE }; }
+  if (said === 'ok') return { result: 'filled' };
+  if (said === 'cleared') return { result: 'cleared', ...who };
+  const [result, why] = Object.hasOwn(CHROME_SAYS, said) ? CHROME_SAYS[said] : ['failed', 'the owner\'s Chrome did not do that step; look at the page there, then try again'];
+  return { result, why };
+}
+
 // Tells the agent about the windows its page opened, so it can carry on there.
 const withWindows = (t, r) => { const w = windowsOf(t).map(x => x.id); return w.length ? { ...r, opened_tabs: w } : r; };
 
@@ -281,6 +311,11 @@ const COMMANDS = {
     return withWindows(t, { url });
   },
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
+  // vault choose tab=N ref=R option="Karnataka": picks one choice in a dropdown of the page (vault see lists them).
+  async choose({ tab, ref, option }) {
+    if (ref === undefined || !Number.isInteger(Number(ref)) || option === undefined) throw new Error('give tab=, ref= (the dropdown, from vault see) and option="<one of its choices>"');
+    const t = tabOf(tab); lastClick = { tab: t, at: Date.now() }; return withWindows(t, await t.choose(Number(ref), option));
+  },
   async press({ tab, key }) { await tabOf(tab).press(key); return { ok: true }; },
   async tick({ tab }) { return tabOf(tab).tick(); },
   async close({ tab }) {
@@ -316,7 +351,7 @@ const COMMANDS = {
   // The owner's documents, by name only: never a file or a number. Those open only on the owner's channel (vault docs open).
   async docs() {
     return { documents: store.docs().map(d => ({ name: d.name, whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, number_saved: d.number, use_on: d.sites?.length ? d.sites : undefined })),
-      note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent. vault attach puts a document into an upload box on the sites listed under use_on' };
+      note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent. On the sites listed under use_on, vault attach puts a document into an upload box and vault fill types its number into a text box' };
   },
   // vault attach tab=N ref=R doc="Passport" [page=1] [for=<company>]: puts the document's files into an upload box of the
   // page, on a site the owner allowed for it. ref is the upload box, or the button that opens its file picker. The agent
@@ -333,10 +368,7 @@ const COMMANDS = {
     if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
     const d = found[0], origin = originOf(await t.url());
     if (!/^https?:/.test(origin || '')) return { result: 'not_upload', why: 'this tab is not on a website: open the form first' };
-    // The owner pastes this line into a Terminal, and an agent may have chosen the name: anything but plain words is quoted whole.
-    const q = s => /^[\w .,()+-]+$/.test(s) ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;
-    const allow = `vault docs allow ${/^[\w.:\/-]+$/.test(origin) ? origin : q(origin)} ${q(d.name)}${d.whose ? ' --for ' + q(d.whose) : store.findDocs(d.name).length > 1 ? ' --for me' : ''}`;
-    if (!d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached`, reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allow}  Then tell me to carry on.` };
+    if (!d.sites?.includes(origin)) return { result: 'not_allowed', document: d.name, origin, why: `the owner has not allowed "${d.name}" to be used on ${origin}, so nothing was attached`, reply: `Nothing was uploaded: "${d.name}" is not allowed on ${origin} yet. To allow it, run this in your own Terminal: ${allowLine(d, origin)}  Then tell me to carry on.` };
     const n = d.files.length, p = page === undefined ? 0 : Number(page);
     if (page !== undefined && !(Number.isInteger(p) && p >= 1 && p <= n)) return { result: 'no_page', pages: n, why: `"${d.name}" has ${n} file${n === 1 ? '' : 's'}: page=1${n > 1 ? ' to page=' + n : ''}` };
     // One at a time: the file picker a click opens must be this command's own, and the hour's count is read and added to in turn.
@@ -353,6 +385,65 @@ const COMMANDS = {
     });
     attaching = run; return run;
   },
+  // vault fill tab=N ref=R doc="PAN card" [for=<company>] [as=saved]: the vault types the document's number into a text box
+  // of the page, on a site the owner allowed for that document. in=chrome url=<the page's address>: the same in the owner's
+  // everyday Chrome, into the box that has the cursor on that page. clear=yes empties what it typed. The agent hears that
+  // it was done; it never gets the number, nor how long it is.
+  async fill({ tab, ref, doc, for: whoseArg, as, clear, in: where, url }, caller) {
+    if (store.locked) return LOCKED;
+    const USE = 'give tab=, ref= (the text box, from vault see) and doc="<name>" (vault docs lists them). In the owner\'s Chrome: in=chrome url=<the page\'s address> doc="<name>", after you put the cursor in the box with your own browser tool';
+    if ((as !== undefined && as !== 'saved') || (clear !== undefined && clear !== 'yes')) throw new Error('as= takes only saved (the number exactly as the owner saved it), and clear= only yes');
+    const far = where !== undefined; let t = null, origin, href;
+    if (far) {
+      if (String(where) !== 'chrome') throw new Error('typing a number works in a tab of the vault\'s own (tab=, ref=) and in the owner\'s Chrome (in=chrome), not in a browser on a debugging port');
+      let u; try { u = new URL(url); } catch { throw new Error(USE); }
+      if (!okScheme(u.origin, ALLOW_HTTP_LOCAL)) throw new Error('only https:// pages');
+      if (!chrome.paired) return NO_CHROME;
+      origin = u.origin; href = u.href;
+    } else {
+      if (ref === undefined || !Number.isInteger(Number(ref))) throw new Error(USE);
+      t = tabOf(tab);
+      if (clear) { if (!t.numbered.has(Number(ref))) return { result: 'not_a_box', why: 'the vault typed no number into that box, so there is nothing of its own to empty' }; await emptyNumbers(t, Number(ref)); return { result: 'cleared' }; }
+      // The page that opened a window can send it elsewhere at any moment, so a number only goes into a tab of the vault's own.
+      if (t.openedBy !== undefined) return { result: 'own_tab_first', why: 'this window was opened by another page, which can still send it elsewhere. Open the form in a tab of your own (vault open) and fill it there' };
+      origin = originOf(await t.url());
+      if (!/^https?:/.test(origin || '')) return { result: 'not_a_box', why: 'this tab is not on a website: open the form first' };
+    }
+    if (far && clear) return await chromeReady() || inChrome({ url: href, origin, clear: true }, { origin });
+    if (!doc) throw new Error(USE);
+    const whose = whoseArg === undefined ? undefined : ['me', 'owner'].includes(String(whoseArg).toLowerCase()) ? '' : String(whoseArg);
+    const found = store.findDocs(String(doc).trim(), whose);
+    if (!found.length) return { result: 'no_document', why: `the owner has no document called "${String(doc).slice(0, 60)}"${whose ? ' for ' + whose.slice(0, 40) : ''}. vault docs lists them` };
+    if (found.length > 1) return { result: 'which_document', why: `there are ${found.length} called "${found[0].name}" (${found.map(d => d.whose || 'the owner\'s own').join(', ')}): add for=<company>, or for=me for the owner's own` };
+    const d = found[0], who = { document: d.name, origin }, ok = d.sites?.includes(origin);
+    // What the owner has to do first comes as one line to paste: today that is often both, the number and the site.
+    if (!ok || !d.number) {
+      const lines = [!d.number && `vault docs number ${shq(d.name)}${forWhom(d)}`, !ok && allowLine(d, origin)].filter(Boolean);
+      const why = [!d.number && `the number on "${d.name}" is not saved in Vault yet`, !ok && `"${d.name}" is not allowed on ${origin} yet`].filter(Boolean).join(', and ');
+      return { result: ok ? 'no_number' : 'not_allowed', ...who, why: `${why}, so nothing was typed. Only the owner can change that: give them the reply line as it is`, reply: `Nothing was typed: ${why}. To fix that, run this in your own Terminal: ${lines.join(' && ')}  Then tell me to carry on.` };
+    }
+    // One at a time: the hour's count is read and added to in turn.
+    const run = filling.catch(() => {}).then(async () => {
+      const hourAgo = Date.now() - 3600e3; while (numberUses.length && numberUses[0] < hourAgo) numberUses.shift();
+      if (numberUses.length >= NUMBERS_PER_HOUR) return { result: 'capped', why: `at most ${NUMBERS_PER_HOUR} document numbers an hour are typed into forms` };
+      if (t?.busy) throw new Error(BUSY);   // a sign-in began on this tab while this waited its turn
+      if (t) t.busy = true;
+      try {
+        const no = far ? await chromeReady() : await numberBox(t, Number(ref), origin); if (no) return { ...no, ...who };   // before the number is taken out: a wrong box costs nothing
+        let number = await store.docNumber(d); if (as !== 'saved') number = number.replace(/[^A-Za-z0-9]/g, '');
+        if (!number) return { result: 'no_number', ...who, why: `what is saved as the number on "${d.name}" has no letter or digit in it`, reply: `Nothing was typed: the number saved on "${d.name}" has no letter or digit in it. To save it again, run this in your own Terminal: vault docs number ${shq(d.name)}${forWhom(d)}  Then tell me to carry on.` };
+        numberUses.push(Date.now());
+        let r;
+        if (far) {
+          log({ caller, cmd: 'fill', in: 'chrome', doc: d.name, result: 'typing the number', origin });   // from before it leaves the vault, whatever answers there
+          r = await inChrome({ url: href, origin, value: number }, who);
+        } else r = await fillNumber(t, Number(ref), number, origin);
+        number = null;
+        return r.result === 'filled' ? { result: 'filled', ...who, ...(far ? { in: 'chrome' } : {}), why: 'the vault typed the number into that box. You never get the number' } : { ...r, ...who };
+      } finally { if (t) t.busy = false; }
+    });
+    filling = run; return run;
+  },
   // vault share tab=N: hands the site on this tab, signed in, to the browser the owner named for it. Only sites the owner
   // allowed; the agent gets a yes or no, never a cookie. Without tab=, the sites that are allowed.
   async share({ tab }) {
@@ -366,7 +457,11 @@ const COMMANDS = {
   },
   // The other browsers the owner lets the vault sign in to directly.
   async browser() { return { browsers: [...outside.list().map(e => ({ in: e.port })), ...(chrome.paired ? [{ in: 'chrome', open: chrome.up }] : [])] }; },
-  async lock() { cutAway(); chrome.cut(); await store.lock(); await attaching.catch(() => {}); attach.dropAll(); return { locked: true }; },   // a document on its way in is let finish, then its plain copy goes too
+  async lock() {
+    cutAway(); chrome.cut(); await store.lock(); await attaching.catch(() => {}); attach.dropAll();   // a document on its way in is let finish, then its plain copy goes too
+    await filling.catch(() => {}); for (const t of tabs.values()) await emptyNumbers(t).catch(() => {});   // and a number the vault typed leaves its box
+    return { locked: true };
+  },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
   // vault login in=9224 url=<sign-in page>: signs in inside that browser, in a tab of the vault's own there, closed when
@@ -545,7 +640,7 @@ const server = net.createServer(conn => {
     let res;
     if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args, String(caller).slice(0, 80)); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), doc: cmd === 'attach' ? String(args.doc ?? '').slice(0, 60) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
+    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), doc: ['attach', 'fill'].includes(cmd) ? String(args.doc ?? '').slice(0, 60) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
     if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });
@@ -597,7 +692,8 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     return { saved: true, replaced: r.replaced, files: out.length, number: !!number };
   }
 }
-// vault docs allow <site> "<name>" ...: the owner lets agents put those documents into upload boxes on that one site.
+// vault docs allow <site> "<name>" ...: the owner lets agents use those documents on that one site: the scan into an upload
+// box, and the number typed into a text box. One decision: the scan shows the number anyway.
 // vault docs allow <site> off: no document goes there any more. Names are matched whole, and all of them or none.
 function docsAllow(head) {
   const origin = siteIn(String(head.site ?? ''), ALLOW_HTTP_LOCAL);
@@ -605,21 +701,22 @@ function docsAllow(head) {
   if (head.off) return { stopped: store.stopDocs(origin), origin };
   const names = Array.isArray(head.names) ? head.names.map(String) : [];
   if (!names.length || names.length > 20) return { error: 'name the documents agents may use there, like "PAN card" (vault docs lists them), or off to stop' };
-  const whose = docWhose(head.whose); const ids = [], said = [];
+  const whose = docWhose(head.whose); const ids = [], said = [], bare = [];
   for (const raw of names) {
     const name = raw.trim(); if (!docName(name)) return { error: `"${raw.slice(0, 60)}" is not a document name` };
     const found = store.findDocs(name, whose);
     if (!found.length) return { error: `no document called "${name}"${whose ? ' for ' + whose : ''}. vault docs lists them. Nothing was allowed` };
     if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours. Nothing was allowed` };
     if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
-    ids.push(found[0].id); said.push(found[0].name);
+    ids.push(found[0].id); said.push(found[0].name); if (!found[0].number) bare.push(found[0].name);
   }
   store.allowDocs(ids, origin);
-  return { allowed: origin, documents: said };
+  return { allowed: origin, documents: said, no_number: bare };
 }
 async function docsAdmin(head, body) {
   if (head.action === 'add') return docsAdd(head, body);
   if (head.action === 'allow') return docsAllow(head);
+  if (head.action === 'unnumbered') return { documents: store.docs().filter(d => !d.number).map(d => ({ name: d.name, whose: d.whose })) };
   const n = docNames(head); if (n.error) return n;
   const { name, whose } = n;
   const found = store.findDocs(name, whose);
@@ -627,11 +724,16 @@ async function docsAdmin(head, body) {
   if (found.length > 1) return { error: `there are ${found.length} called "${name}" (${found.map(d => d.whose || 'yours').join(', ')}): add --for <name>, or --for me for yours` };
   const d = found[0];
   if (head.action === 'remove') { await store.removeDoc(d); return { removed: 1, name: d.name, whose: d.whose }; }
+  if (head.action === 'number') {   // the number of a document that is already there, saved or changed without adding its files again
+    let number = ''; try { number = String(JSON.parse(body).number ?? ''); } catch {}
+    if (!/^[A-Za-z0-9 ./-]{1,40}$/.test(number) || !/[A-Za-z0-9]/.test(number)) return { error: 'a document number has only letters, digits, spaces, dots, dashes or slashes (40 at most). Nothing was saved' };
+    await store.setDocNumber(d, number); return { saved: true, changed: d.number, name: d.name, whose: d.whose, sites: d.sites || [] };
+  }
   if (head.action === 'open') {
     const { files, number } = await store.openDoc(d);
     return { name: d.name, whose: d.whose, until: d.until, number, files: files.map(f => ({ type: f.type, b64: f.data.toString('base64') })) };
   }
-  return { error: 'vault docs: add, open or remove' };
+  return { error: 'vault docs: add, open, number, allow or remove' };
 }
 if (existsSync(ADMIN_SOCK)) rmSync(ADMIN_SOCK);
 // allowHalfOpen: the owner's tool sends its request and closes its side; the answer still has to go back.
