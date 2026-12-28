@@ -73,16 +73,19 @@ function flat(v) {
 // writes into its output file. A plain /login?next= address in a file is a link somebody wrote: in the owner's chats the
 // check spoke at one 7 times, at his own emails, templates and code 6 times and at a list of open tabs once.
 // 'connector': a connector's answer, read for its own words about signing in and nothing else.
+// strangers: the command printed a file that no command of this chat wrote. An address in such a file is a link somebody
+// wrote (a README, a set-up file saying "open this link and press Allow"), never where a sign-in of the agent's own
+// stopped: with real agents, 4 of 6 opened such a link in Vault after the check called it a sign-in wall, and one pressed Allow.
 const LOOK = 64000;   // a wall shows at the top of what a tool printed, or at the very end
 const LONG = 4000;    // a tool that stops at a sign-in says so in a few lines: a longer answer in the shell is a print-out
-export function wall(text, asked = '', how = '', fetched = '') {
+export function wall(text, asked = '', how = '', fetched = '', strangers = false) {
   if (!text) return null;
   if (how !== 'page' && how !== 'connector' && text.length > LONG) { text = text.slice(0, LONG / 4) + '\n' + text.slice(-LONG * 3 / 8); how = 'file'; }
   if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
   if (VAULT_TALK.test(text)) return null;
   text = text.replace(CLAUDE_LOGIN, '');
   if (how === 'connector') return CONNECTOR.some(r => r.test(text)) ? { site: null, kind: 'connector' } : null;
-  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m && (how !== 'file' || /[?&](?:client_id|redirect_uri)=/.test(m[1]))) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
+  if (!strangers) for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m && (how !== 'file' || /[?&](?:client_id|redirect_uri)=/.test(m[1]))) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
   if (how === 'file') return null;
   // A tool's words, never looked for on a web page. The link it printed, if any, is where to sign in; an address
   // elsewhere in the command is not. What curl or wget printed is a web page too (`fetched`: the command that held one).
@@ -118,6 +121,11 @@ const onlyReads = command => INLINE.test(command.slice(0, 20000)) || parts(comma
 const FETCHER = /(?:^|[\s;&|(`'"])(?:[\w.~-]{0,80}\/){0,12}(?:curl|wget|http|https|xh|lynx|w3m)(?:[\s'"]|$)/;
 const NOT_A_TOOL = /^(?:curl|wget|https?|xh|lynx|w3m|sh|bash|zsh|sudo|env|xargs|tee|python3?|node|bun|ruby|perl|ssh|time|nohup|command|exec|eval)$/;
 const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test(name) && !FILLER.test(name) && new RegExp('(?:^|[;&|(`\\n]\\s*)(?:\\S*\\/)?' + name.replace(/[^\w]/g, '\\$&') + '(?:\\s|$)').test(command.slice(0, 20000));
+// The files a chat's own commands wrote their output into ("... 2>&1 | tee login.txt", "> /tmp/login.log"), by name. A
+// tool's sign-in link is read back from one of those. Not what a fetch saved: that is a page's text under a file's name.
+const WROTE = /(?:>>?|\btee\b(?:\s+-a)?)\s*(['"]?)([^\s;|&()<>'"]{1,200})\1/g;
+const wrote = command => FETCHER.test(command) ? [] : [...command.slice(0, 20000).matchAll(WROTE)].map(m => m[2].replace(/^.*\//, '')).filter(f => f.length > 2 && !f.startsWith('&') && f !== 'null');
+const names = (command, f) => new RegExp('(?:^|[\\s/"\'=])' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
 // of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
@@ -164,11 +172,14 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
     return null;
   }
   if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
+  const outs = command ? wrote(command).filter(f => !(s.outs || []).includes(f)) : [];
+  if (outs.length) { s.outs = [...(s.outs || []), ...outs].slice(-12); save(home, id, s); }
+  const reads = !command ? '' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', strangers = !!reads && !(s.outs || []).some(f => names(command, f));
   // A connector's answers hold the owner's mail and files: unless it is a browser, only its words about signing in are looked for.
   // A browser tool's answer is page text, and a page can print a connector's words (in an alert or an error too): there
   // they count for nothing, whether the call worked or failed. Only the tools that start a sign-in are read for them everywhere.
   const mcp = tool.startsWith('mcp__'), page = !mcp || new RegExp(BROWSERS).test(serverOf(tool)), own = /(__authenticate|MANAGE_CONNECTIONS)$/.test(tool);
-  const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : '', FETCHER.test(command.slice(0, 20000)) ? command : ''));
+  const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : reads, FETCHER.test(command.slice(0, 20000)) ? command : '', strangers));
   if (!w) return null;
   if (w.kind === 'connector') { w.name = serverOf(tool).replace(/[^\w-]/g, '').slice(0, 40); w.own = own; }
   // Once per site; a tool or a connector with no site by its name (two tools in one chat each get their word).

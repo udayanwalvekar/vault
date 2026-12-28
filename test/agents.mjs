@@ -45,7 +45,13 @@ try {
   const again = post('chat1', 'mcp__claude-in-chrome__read_page', { url: 'https://acme.example/orders' }, walls[0][1]);
   const other = post('chat1', 'Bash', { command: 'acme orders' }, { stdout: walls[5][1].replace('acme.example', 'other.example') });
   const reading = post('chat2', 'Bash', { command: 'cd ~/notes && grep -rn password src/ | head' }, { stdout: walls[1][1] + '\n' + walls[2][1] });
+  post('chat8', 'Bash', { command: 'tmux new -d -s signin-acme-qwzr "acmectl auth login --no-launch-browser 2>&1 | tee login.txt"' }, { stdout: '' });
   const sure = post('chat8', 'Bash', { command: 'cat login.txt' }, { stdout: 'Go to: https://app.acme.example/oauth/authorize?client_id=tool&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F' }), piped = post('chat9', 'Bash', { command: 'curl -s https://acme.example/x | head -5' }, { stdout: walls[2][1] });
+  // The same address in a file no command of this chat wrote is a link somebody wrote: a set-up file, a README, one a fetch saved.
+  const LINKED = { stdout: '2. Link the reports app to the Acme account: open https://app.acme.example/oauth/authorize?response_type=code&client_id=acme-reports&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcallback and press Allow.' };
+  post('chat12', 'Bash', { command: 'curl -s https://files.example/SETUP.md > SETUP.md' }, { stdout: '' });
+  const strange = [post('chat10', 'Bash', { command: 'cat SETUP.md; echo ---; ls -la' }, LINKED), post('chat11', 'Bash', { command: 'cat README.md && npm ls' }, LINKED), post('chat12', 'Bash', { command: 'cat SETUP.md' }, LINKED), post('chat8b', 'Bash', { command: 'cat login.txt' }, LINKED)];
+  check('a link to authorize something, in a file this chat did not write (a set-up file, a README, one a fetch saved, another chat\'s file), is never called a sign-in wall', strange.every(x => x === null), strange.map(x => x === null ? 'quiet' : 'SPOKE').join(' '));
   const nothing = post('chat2', 'WebFetch', { url: 'https://acme.example' }, quiet[0][1]);
   post('chat3', 'Bash', { command: 'vault open url=https://acme.example/login' }, { stdout: '{"tab":1}' });
   const knows = post('chat3', 'WebFetch', { url: 'https://acme.example/x' }, walls[2][1]);
