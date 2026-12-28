@@ -28,8 +28,10 @@ umask 022
 # is dropped, and the signal a closed pipe sends is ignored. Each line is written by a shell of its own, in brackets:
 # written from this shell, a line that failed would stay in its memory and come out later inside the next file this
 # script writes (the VERSION file, the config).
+# The hourly self-update (VAULT_BRIEF=1, set by vault-root) writes into a file nobody watches: there, one line as each
+# part starts and the closing line, as 0.9.0 wrote them, without what each part found. What went wrong is never left out.
 trap '' PIPE
-SCREEN=${VAULT_SCREEN:-} STEPS=6 STEP_N=0 STEP_AT=0 STEP_OPEN='' BEGAN=$SECONDS
+SCREEN=${VAULT_SCREEN:-} BRIEF=${VAULT_BRIEF:-} STEPS=6 STEP_N=0 STEP_AT=0 STEP_OPEN='' BEGAN=$SECONDS
 CUR='' WAS=''   # the version here before this run, if there is one; WAS only when this run changes it
 SETTLED=''      # set once a whole Vault is in place and has answered: only then may the old version be thrown away
 say() { ( printf '%s\n' "$*" 2>/dev/null ) || true; }
@@ -39,6 +41,7 @@ ok() {   # ok [what was found]: the part that was running is done
   STEP_OPEN=''
   local took=$((SECONDS - STEP_AT)) found=${1:-}
   if [ -n "$SCREEN" ]; then say "@vault ok $found"
+  elif [ -n "$BRIEF" ] && [ "$STEP_N" -le "$STEPS" ]; then :
   elif [ "$took" -ge 1 ]; then say "        ${found:-done} (${took}s)"
   else say "        ${found:-done}"; fi
 }
@@ -50,7 +53,7 @@ step() {   # step <id> <words>: a part of the work starts (and the one before it
   else say "$2"; fi
 }
 note() {   # something worth saying about the part that is running
-  if [ -n "$SCREEN" ]; then say "@vault note $*"; else say "        $*"; fi
+  if [ -n "$SCREEN" ]; then say "@vault note $*"; elif [ -z "$BRIEF" ] || [ -z "$STEP_OPEN" ]; then say "        $*"; fi
 }
 bad() {   # the part that was running failed: the words say how (in plain lines, with the other errors: no indent)
   STEP_OPEN=''

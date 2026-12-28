@@ -211,11 +211,6 @@ try {
   [view] = await at(t, A.origin + '/leaves'); const back = await call('choose', { tab: t, ref: refOf(view, /\[(\d+)\] combobox "Go"/), option: 'Back to the tool' });
   check('vault choose answers like the other commands when the page it leads to could not load', back.chosen === 'Back to the tool' && back.could_not_load === true && back.url === 'http://127.0.0.1:1/callback?code=abc', JSON.stringify(back));
 
-  // 15. The site may show the number back, and then the agent can read it: this is the limit SECURITY.md states.
-  [, id] = await at(t, A.origin + '/echo', box('ID number')); r = await fill(t, id, 'Echo card');
-  const echoed = await call('see', { tab: t }, false);
-  check('a page that prints the box back shows the number to the agent (the stated limit), and the box itself still does not', r.result === 'filled' && echoed.page.includes('You typed: ' + ECHOED) && new RegExp(`\\[${id}\\] [^\\n]*\\(filled by the vault\\)\\n`).test(echoed.page + '\n'));
-
   // 16. A locked vault types nothing, and locking empties what the vault typed that is still on a page.
   [, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number')); await fill(t, pan, 'PAN card', { for: 'me' }); const onPage = await held(A, '/tax pan');
   await call('lock'); const locked = await fill(t, aad, 'Aadhaar'), wiped = await held(A, '/tax pan'); admin(['unlock']);

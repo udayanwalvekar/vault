@@ -24,20 +24,8 @@ const check = (name, pass, detail = '') => { results.push({ name, pass }); conso
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const PAGES = JSON.parse(readFileSync(join(ROOT, 'test/sign-in-pages.json'), 'utf8'));
 
-// The 31 real sign-in pages of the survey (28 Dec 2026), as the page reader gets them. Scored against what each really offers.
-const isName = b => b.type === 'email' || /username|email|webauthn|tel/.test(b.autocomplete || '') || (['text', 'tel'].includes(b.type) && /e-?mail|user|log-?in|identi|account|phone|mobile/i.test([b.name, b.placeholder].join(' ')) && !/search/i.test([b.name, b.placeholder].join(' ')));
-const isEmail = b => b.type === 'email' || /email/.test(b.autocomplete || '') || /e-?mail/i.test([b.name, b.placeholder].join(' '));
-function read(p) {
-  const parts = [...p.buttons.map((name, i) => ({ ref: 100 + i, role: 'button', name })), ...(p.words || []).map(name => ({ ref: 0, role: 'text', name }))];
-  const pw = p.boxes.some(b => b.type === 'password'), name = p.boxes.findIndex(isName), email = p.boxes.findIndex(b => isName(b) && isEmail(b));
-  const google = (p.frames || []).some(f => f.origin === 'https://accounts.google.com' && f.buttons.some(b => /with Google/.test(b))) ? 999 : null;
-  if (!pw && name < 0 && (p.frames || []).some(f => f.boxes.some(b => b.type === 'password' || /username|webauthn/.test(b.autocomplete || '')))) return { answer: 'in_frame', ways: [] };
-  const o = waysIn(parts, { password: pw, name: name < 0 ? null : name, email: email < 0 ? null : email, google }), ways = Object.keys(o).filter(k => k !== 'more');
-  return { answer: o.password ? 'no_login' : ways.length ? 'other_way' : 'not_found', ways };
-}
+// The 31 real sign-in pages of the survey (28 Dec 2026): each is built as a page further down and read by the gateway itself.
 const same = (got, want) => got.answer === want.answer && [...got.ways].sort().join() === [...want.ways].sort().join();
-const missedOnPaper = PAGES.filter(p => !same(read(p), p.expect)).map(p => p.name);
-check(`the 31 real sign-in pages, read from their buttons and boxes: ${PAGES.length - missedOnPaper.length} of ${PAGES.length} right (26 needed)`, PAGES.length === 31 && PAGES.length - missedOnPaper.length >= 26, missedOnPaper.length ? 'missed: ' + missedOnPaper.join(', ') : '');
 // A page decides the names: a footer link, a long name, or a sentence that only mentions a company is not a way in.
 const none = waysIn([{ ref: 1, role: 'link', name: 'Star us on GitHub' }, { ref: 2, role: 'link', name: 'Google Cloud' }, { ref: 3, role: 'link', name: 'X' }, { ref: 4, role: 'link', name: 'GitHub' }, { ref: 5, role: 'button', name: 'Continue with Google ' + 'and more '.repeat(9) }, { ref: 6, role: 'text', name: 'Continue with Apple' }]);
 const own = waysIn([{ ref: 1, role: 'link', name: 'Apple' }, { ref: 2, role: 'link', name: 'GitHub' }], { password: true, host: 'signin.apple.example' });
@@ -207,7 +195,7 @@ try {
   const start = await on('fb.localhost', '/start');
   check('no boxes yet on a site with a saved login: not_found says what the page offers', start.r.result === 'not_found' && keys(start.r.offers) === 'email google' && /a login is saved for this site/.test(start.r.why), `${start.r.result} ${JSON.stringify(start.r.offers)}`);
 
-  // 5. The 31 real pages again, this time each built as a page and read by the gateway itself.
+  // 5. The 31 real pages, each built as a page and read by the gateway itself.
   const off = [];
   for (const p of PAGES) {
     const tab = (await call('open', { url: at(local(p.origin), '/page/' + p.name) })).tab, r = await call('login', { tab }); await call('close', { tab });

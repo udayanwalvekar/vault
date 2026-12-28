@@ -13,7 +13,6 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
-# --- screen: begin (test/screen.mjs runs these lines as they are) ---
 # `vault update` and `vault repair` draw a live screen (cli/update.mjs), and ask for it with the word --screen. Only
 # then does this side say where it is, in lines like "@vault step download Downloading Vault 1.2.3" that the screen
 # reads. Without the word nothing here prints, so the hourly self-update and the installer see what they always saw.
@@ -22,9 +21,9 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 # from this shell, a mark that failed would stay in its memory and come out later in the update log.
 SCREEN=''
 mark() { [ -z "$SCREEN" ] || ( printf '@vault %s\n' "$*" 2>/dev/null ) || true; }
-# --- screen: end ---
 
 ASKED=''   # set below when an agent started the command for the owner (--owner-asked): the log then says so
+BRIEF=''   # set for the hourly self-update: apply.sh then writes one line a part into the job's output file
 admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" ${ASKED:+VAULT_ASKED=1} "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
@@ -65,7 +64,7 @@ repair() {
   local R; R=$(mktemp -d /Library/.AgentVault-repair.XXXXXX)
   cp "$APP/setup/apply.sh" "$R/apply.sh"
   trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
-  local rc=0; VAULT_SCREEN=$SCREEN /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
+  local rc=0; VAULT_SCREEN=$SCREEN VAULT_BRIEF=$BRIEF /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
   rm -rf "$R"; return $rc
 }
 
@@ -73,6 +72,7 @@ update() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   local mode=${1:-}
   if [ "$mode" = --background ]; then
+    BRIEF=1
     [ -f "$STATE/updates-off" ] && return 0
     [ -n "$(find "$STATE/checked" -mmin -1200 2>/dev/null)" ] && return 0   # once a day is enough
     # Never in the middle of an agent's work: only with no tab open, or after 30 minutes with no command.
@@ -115,7 +115,7 @@ update() {
     # The new release's own apply step runs (it is signed); it checks everything again against the pinned keys.
     mkdir "$W/x"; tar -xzf "$W/vault-$v.tar.gz" -C "$W/x" --no-same-owner setup/apply.sh
     trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
-    if VAULT_SCREEN=$SCREEN /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
+    if VAULT_SCREEN=$SCREEN VAULT_BRIEF=$BRIEF /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
   elif version_lt "$(chrome_version "$APP/chrome/Google Chrome.app")" "$(chrome_version "/Applications/Google Chrome.app")"; then
     # Chrome updated itself to a newer version: give the vault's browser the same fixes. (Never an older one.)
     mark ok "Vault $cur is the newest; its browser gets your newer Google Chrome"

@@ -84,11 +84,7 @@ curl() {   # releases come from the scratch folder (the real curl reads them); N
   if [ -f "$SB/offline" ]; then pace 2; echo "curl: (6) Could not resolve host: github.com" >&2; return 6; fi
   case "$url" in
     https://nodejs.org/*)
-      local from; from="$SB/nodes/$(basename "$url")"
-      if [ -n "\${FAKE_PACE:-}" ]; then   # a piece at a time, so there is something to watch
-        local n=0 size; size=$(/usr/bin/stat -f %z "$from"); : > "$out"
-        while [ "$n" -lt "$size" ]; do dd if="$from" bs=1048576 skip=$((n / 1048576)) count=3 2>/dev/null >> "$out"; n=$((n + 3145728)); /bin/sleep 0.35; done
-      else cp "$from" "$out"; fi ;;
+      cp "$SB/nodes/$(basename "$url")" "$out" ;;
     *) pace 1.2; /usr/bin/curl "$@" ;;
   esac
 }
@@ -130,8 +126,8 @@ function setChrome(where, v) {
   writeFileSync(f, chromePlist(v).replace('com.google.Chrome', id));
 }
 
-// A world that is already there: what the tests and the hand runs do with it.
-export function openWorld(dir) {
+// A world that is already there: what the tests do with it.
+function openWorld(dir) {
   const SB = realpathSync(dir);
   if (!existsSync(join(SB, '.scratch'))) throw new Error('screen-world: not a scratch world: ' + SB);
   const APP = join(SB, 'Library/AgentVault-t'), STATE = join(SB, 'Library/AgentVault-t-update'), DATA = join(SB, 'Library/AgentVault-t-data'), REL = join(SB, 'Library/AgentVault-testrel');
@@ -167,8 +163,6 @@ export function openWorld(dir) {
     vaultChrome: () => execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', join(APP, 'chrome/Google Chrome.app/Contents/Info.plist')], { encoding: 'utf8' }).trim(),
     // The updater that is on people's Macs today (0.9.0's), in place of this folder's: it knows nothing of the screen.
     oldUpdater() { writeFileSync(join(APP, 'bin/vault-root'), moved(readFileSync(join(ROOT, 'test/old/vault-root-0.9.0.sh'), 'utf8'), SB), { mode: 0o755 }); },
-    // The root side, run the way sudo runs it. Returns { status, stdout, stderr }.
-    asRoot: (args, more = {}) => spawnSync(join(SB, 'sudo'), args, { env: world.env(more), encoding: 'utf8' }),
     // Back to the moment after the first install.
     reset() {
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) rmSync(join(SB, d), { recursive: true, force: true });
@@ -182,8 +176,9 @@ export function openWorld(dir) {
 
 // Builds the world in an empty folder: four signed test releases (0.0.1; 0.0.2 with notes; 0.0.3 whose gateway can't
 // start; 0.0.4 on a newer Node.js, which an update then has to download), then a first install of 0.0.1 by the real
-// apply.sh. `nodeMB` is how big the stand-in Node.js download is.
-export function makeWorld(dir, { node = process.execPath, logins = 214, nodeMB = 0.2, chrome = '159.0.7632.5' } = {}) {
+// apply.sh.
+export function makeWorld(dir) {
+  const node = process.execPath, logins = 214, nodeMB = 0.2, chrome = '159.0.7632.5';   // the stand-in Node.js download is 0.2 MB
   mkdirSync(dir, { recursive: true });
   const SB = realpathSync(dir);
   if (!/^\/[A-Za-z0-9_.\/-]+$/.test(SB) || SB.split('/').length < 4) throw new Error('screen-world: give a whole path of a scratch folder with plain letters: ' + SB);
@@ -244,18 +239,4 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=
   for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) if (existsSync(join(SB, d))) execFileSync('/bin/cp', ['-Rc', join(SB, d), join(SB, 'snap', d)]);
   world.serve('0.0.1');
   return world;
-}
-
-// By hand, for looking at the screens in a hidden terminal:
-//   node test/screen-world.mjs <empty folder> make [MB of stand-in Node.js]
-//   node test/screen-world.mjs <folder> reset | serve <version> | tamper <version> | offline on|off | busy on|off | chrome <version> | old-updater
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [dir, what = 'make', arg] = process.argv.slice(2);
-  if (what === 'make') { const w = makeWorld(dir, { nodeMB: Number(arg || 0.2) }); process.stdout.write(w.first.stdout); console.log(`\nThe world is in ${w.SB}. Its vault command: ${w.vault}`); }
-  else {
-    const w = openWorld(dir);
-    if (what === 'reset') w.reset(); else if (what === 'serve') w.serve(arg); else if (what === 'tamper') w.tamper(arg);
-    else if (what === 'offline') w.offline(arg === 'on'); else if (what === 'busy') w.busy(arg === 'on'); else if (what === 'chrome') w.chrome(arg);
-    else if (what === 'old-updater') w.oldUpdater(); else { console.error('no such thing to do: ' + what); process.exit(2); }
-  }
 }
