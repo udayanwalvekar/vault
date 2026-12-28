@@ -146,7 +146,7 @@ try {
   let x = await on('fb.localhost', '/login', 'personal');
   check('an account that matches no saved login: which_account with the saved ones, never "not saved"', x.r.result === 'which_account' && list(x.r.accounts) === list(OTHERS) && /3 logins are saved for this site, none under account=personal/.test(x.r.why), `${x.r.result}: ${x.r.why || ''}`);
   // A username with no @ (a phone number) is hidden by an email-domain filter too.
-  const byDomain = await call('login', { tab: x.tab, account: 'growthx.club' });
+  const byDomain = await call('login', { tab: x.tab, account: 'company.example' });
   const one = await on('hf.localhost', '/', 'personal');
   check('the same for an email domain that matches none, and for a site with one login', byDomain.result === 'which_account' && byDomain.accounts.includes(PHONE) && one.r.result === 'which_account' && list(one.r.accounts) === USER && /1 login is saved/.test(one.r.why), `${byDomain.result}; ${one.r.result}`);
   const picked = await call('login', { tab: x.tab, account: 'second@example.com' });
