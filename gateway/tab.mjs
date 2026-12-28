@@ -53,11 +53,17 @@ export class Tab {
 
   async url() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.url; }
 
-  // Where the tab is, as the agent is told. A page that could not be loaded is named by the address the tab was sent to,
-  // not by Chrome's own error page: a sign-in that returns to an address on this Mac where nothing listens ends there,
-  // and a tool that takes a pasted address (Claude Code's complete_authentication) needs it whole. Nothing that decides
-  // where a password goes reads this: that is url().
-  async where() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return frame.unreachableUrl ? { url: frame.unreachableUrl, could_not_load: true } : { url: frame.url }; }
+  // Where the tab is, as the agent is told. A sign-in that returns to an address on this Mac where nothing listens ends
+  // on Chrome's own error page: then the address the tab was sent to is told instead, because a tool that takes a pasted
+  // address (Claude Code's complete_authentication) needs it whole. Only an address on this Mac, and never in a tab where
+  // the vault stopped a request itself: that request's address is the one that carried the password (the first version
+  // named every address that failed to load, and the GET-form check found the password in `see`).
+  // Nothing that decides where a password goes reads this: that is url().
+  async where() {
+    const { frameTree: { frame } } = await this.send('Page.getFrameTree');
+    let here = false; try { here = !this.stopped && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(frame.unreachableUrl).hostname); } catch {}
+    return here ? { url: frame.unreachableUrl, could_not_load: true } : { url: frame.url };
+  }
 
   async mainFrameId() { const { frameTree } = await this.send('Page.getFrameTree'); return frameTree.frame.id; }
 
@@ -261,7 +267,7 @@ export class Tab {
       const { requestId, request, networkId, resourceType } = m.params;
       if (networkId && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && ['Document', 'XHR', 'Fetch'].includes(resourceType)) sent.add(networkId);
       const hit = forms.some(f => request.url.includes(f)) || numbers.some(r => r.test(request.url));
-      if (hit) g.blocked = true;
+      if (hit) g.blocked = this.stopped = true;
       await this.send(hit ? 'Fetch.failRequest' : 'Fetch.continueRequest', hit ? { requestId, errorReason: 'BlockedByClient' } : { requestId }).catch(() => {});
     });
     await this.send('Network.enable').catch(() => {});   // without it the wait is only the usual one
