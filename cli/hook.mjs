@@ -111,9 +111,11 @@ const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s
 const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, ''));
 const printsFile = command => parts(command).some(p => READER.test(p));
 const onlyReads = command => INLINE.test(command.slice(0, 20000)) || parts(command).every(p => READER.test(p) || FILLER.test(p));
-// A command that fetches a web page: what it prints is the page's text. And is that tool one of the commands run on this
-// line? Never a fetcher, a filter, a shell or the like: a page knows those are there and could name one.
-const FETCHER = /(?:^|[;&|(`\n]\s*)(?:\S*\/)?(?:curl|wget|http|https|xh|lynx|w3m)(?:\s|$)/;
+// A command that fetches a web page: what it prints is the page's text. The fetcher counts wherever it stands as a word
+// of its own (after "time", "sudo", a setting, inside quotes for a shell), since missing one is the costly side. And is
+// that tool one of the commands run on this line? Never a fetcher, a filter, a shell or the like: a page knows those are
+// there and could name one.
+const FETCHER = /(?:^|[\s;&|(`'"])(?:[\w.~-]{0,80}\/){0,12}(?:curl|wget|http|https|xh|lynx|w3m)(?:[\s'"]|$)/;
 const NOT_A_TOOL = /^(?:curl|wget|https?|xh|lynx|w3m|sh|bash|zsh|sudo|env|xargs|tee|python3?|node|bun|ruby|perl|ssh|time|nohup|command|exec|eval)$/;
 const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test(name) && !FILLER.test(name) && new RegExp('(?:^|[;&|(`\\n]\\s*)(?:\\S*\\/)?' + name.replace(/[^\w]/g, '\\$&') + '(?:\\s|$)').test(command.slice(0, 20000));
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
