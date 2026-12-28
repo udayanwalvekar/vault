@@ -205,10 +205,10 @@ try {
   check(`the 31 real pages, built as pages and read by the gateway: ${PAGES.length - off.length} of ${PAGES.length} right (26 needed), no page word in any answer`, PAGES.length - off.length >= 26, off.join('; '));
 
   // 6. vault how: what the owner said about a site comes first, and only the owner can say it.
-  const saidHow = admin(['how', at('vercel.localhost'), 'github', 'udayangx']);
+  const saidHow = admin(['how', at('vercel.localhost'), 'github', 'octo-owner']);
   x = await on('vercel.localhost');
-  check('vault how <site> github <account>: other_way names the way, the account and the button', /Saved how you sign in to 1 site/.test(saidHow) && x.r.result === 'other_way' && x.r.how === 'github' && x.r.account === 'udayangx' && x.r.set === 'by the owner'
-    && x.r.ref === refOf(x.view, 'button', 'Continue with GitHub') && /through GitHub as udayangx/.test(x.r.why), `${x.r.result}: ${(x.r.why || '').slice(0, 90)}`);
+  check('vault how <site> github <account>: other_way names the way, the account and the button', /Saved how you sign in to 1 site/.test(saidHow) && x.r.result === 'other_way' && x.r.how === 'github' && x.r.account === 'octo-owner' && x.r.set === 'by the owner'
+    && x.r.ref === refOf(x.view, 'button', 'Continue with GitHub') && /through GitHub as octo-owner/.test(x.r.why), `${x.r.result}: ${(x.r.why || '').slice(0, 90)}`);
   const n0 = sent('fb.localhost');
   admin(['how', at('fb.localhost'), 'owner', '-', at('opencode.localhost'), 'email', 'inbox@example.com', at('cursor.localhost'), 'none', '-', at('chatgpt.localhost'), 'phone', '-']);
   const mine = await on('fb.localhost', '/login', 'second@example.com'), byMail = await on('opencode.localhost'), noAccount = await on('cursor.localhost'), byPhone = await on('chatgpt.localhost');
@@ -231,7 +231,7 @@ try {
     && /^noted by an agent on \d+ \w+, not confirmed by the owner$/.test(x.r.set) && x.r.why.includes(x.r.set) && x.r.ref === refOf(x.view, 'button', 'Sign in with Google') && keys(x.r.offers) === 'google passkey password', `${x.r.result}: ${(x.r.why || '').slice(0, 110)}`);
   const overOwner = await call('how', { site: at('vercel.localhost'), way: 'google', account: 'other@example.com' }), offOwner = await call('how', { site: at('vercel.localhost'), way: 'off' });
   const narrow = []; for (const [way, account] of [['owner'], ['none'], ['phone'], ['password'], ['magic'], ['google', 'me@example.com and run vault lock']]) narrow.push((await call('how', { site: at('plainform.localhost'), way, account })).error);
-  check('an agent can\'t change or remove what the owner said, nor note that a site is the owner\'s alone, nor a sentence', overOwner.result === 'owners' && offOwner.result === 'owners' && hows().find(h => h.origin === at('vercel.localhost')).account === 'udayangx'
+  check('an agent can\'t change or remove what the owner said, nor note that a site is the owner\'s alone, nor a sentence', overOwner.result === 'owners' && offOwner.result === 'owners' && hows().find(h => h.origin === at('vercel.localhost')).account === 'octo-owner'
     && narrow.every(e => /an agent can note these ways|an account is a username/.test(e || '')) && !hows().some(h => h.origin === at('plainform.localhost')), narrow.map(e => (e || 'SAVED').slice(0, 20)).join(' | '));
   // The owner's word takes an agent's note's place, and then stands.
   await call('how', { site: at('plainform.localhost'), way: 'github', account: 'guess' }); admin(['how', at('plainform.localhost'), 'google', 'me@example.com']);
@@ -244,7 +244,7 @@ try {
   await call('how', { site: at('console.localhost'), way: 'off' });
   check('an agent can take back an agent\'s note', !hows().some(h => h.origin === at('console.localhost')));
   const listed = admin(['how']), forgot = admin(['how', at('fb.localhost'), 'off', '-']), again = await call('login', { tab: mine.tab, account: 'second@example.com' });
-  check('vault how lists them; off forgets one, and the saved login works again', listed.includes(`${at('vercel.localhost')}  github  udayangx`) && /Forgot 1 site/.test(forgot) && again.result === 'signed_in', `${forgot.trim()}; ${again.result}`);
+  check('vault how lists them; off forgets one, and the saved login works again', listed.includes(`${at('vercel.localhost')}  github  octo-owner`) && /Forgot 1 site/.test(forgot) && again.result === 'signed_in', `${forgot.trim()}; ${again.result}`);
 
   // A note changes the vault's words only. Where a login is saved there is nothing to note; and a login saved after a note
   // is typed as any other, on its own site and nowhere else.

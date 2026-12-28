@@ -304,9 +304,9 @@ try {
   writeFileSync(join(FILES, 'w.applescript'), script);
   const compiles = (() => { try { execFileSync('/usr/bin/osacompile', ['-o', join(FILES, 'w.scpt'), join(FILES, 'w.applescript')], { stdio: 'pipe' }); return true; } catch { return false; } })();
   const words = (...a) => { try { return execFileSync('/usr/bin/osascript', ['-', 'say', ...a], { input: script, cwd: FILES, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + e.stderr; } };
-  const plainOne = words('https://venture.angellist.com', 'PAN card  (yours)'), nasty = words('https://x.example/"; do shell script "id', ...NASTY);
+  const plainOne = words('https://invest.acme.example', 'PAN card  (yours)'), nasty = words('https://x.example/"; do shell script "id', ...NASTY);
   check('the window\'s words name the document and the site, and a name or site holding quotes, backslashes, $, backticks, new lines or AppleScript comes out as plain text and runs nothing', compiles && script.includes('display dialog msg') && /default button "Don't allow" giving up after 120/.test(script)
-    && plainOne === 'Vault was asked to let your agents use this document on a website.\n\n    PAN card  (yours)\n\non    https://venture.angellist.com\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n'
+    && plainOne === 'Vault was asked to let your agents use this document on a website.\n\n    PAN card  (yours)\n\non    https://invest.acme.example\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n'
     && nasty === 'Vault was asked to let your agents use these documents on a website.\n\n' + NASTY.map(x => '    ' + x + '\n').join('') + '\non    https://x.example/"; do shell script "id\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n' && !existsSync(join(FILES, 'ran2')), `compiles ${compiles}; ${plainOne.split('\n')[0]}`);
 
   // A page too busy to take the number is asked once, not eight times thirty seconds (longer than a command may take).
