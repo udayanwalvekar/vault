@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -107,11 +107,29 @@ update() {
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   add)
-    [ $# -ge 2 ] || fail "usage: vault add https://site.example you@example.com [label]"
-    printf 'Password for %s on %s (not shown): ' "$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+    [ $# -ge 1 ] || fail "usage: vault add https://site.example [you@example.com] [label]"
+    if [ "${2:-}" = --same-as ]; then   # the logins saved for one address of a site go in for another address of it; nothing is typed
+      [ $# -eq 3 ] || fail "usage: vault add https://new.site.example --same-as https://old.site.example"
+      [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault add in your own Terminal"
+      admin same "$1" "$3"; exit
+    fi
+    user=${2:-}
+    if [ -z "$user" ]; then   # so a line Vault printed for you (vault missing) can be pasted whole
+      printf 'Username or email for %s: ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
+      IFS= read -r user </dev/tty || user=''
+      [ -n "$user" ] || fail "no username typed; nothing saved"
+    fi
+    printf 'Password for %s on %s (not shown): ' "$(printf '%s' "$user" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" >/dev/tty
     IFS= read -rs secret </dev/tty || secret=''; printf '\n' >/dev/tty
     [ -n "$secret" ] || fail "no password typed; nothing saved"
-    printf '%s' "$secret" | admin add "$1" "$2" ${3:+"$3"}; secret=''
+    printf '%s' "$secret" | admin add "$1" "$user" ${3:+"$3"}; secret=''
+    ;;
+  how)   # how you sign in to sites that have no password to save: site, way, account (or -), for each; nothing after it lists them
+    [ $(( $# % 3 )) -eq 0 ] || fail "usage: vault how [https://site.example <way> [account]]"
+    # Saving needs a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only stops
+    # accidents: the Touch ID prompt is what decides.
+    [ $# -eq 0 ] || [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault how in your own Terminal"
+    admin how "$@"
     ;;
   2fa)
     { [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = off ]; }; } || fail "usage: vault 2fa https://site.example you@example.com [off]"
@@ -216,5 +234,5 @@ case "$cmd" in
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

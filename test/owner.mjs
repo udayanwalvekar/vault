@@ -32,7 +32,10 @@ function run(args, person, cmd = [process.execPath, CLI, ...args]) {
 }
 
 const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
-const OWNERS = [['list'], ['add', SITE, ME], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
+// A list of how the owner signs in, as an agent might prepare it; and one with a line that is no such thing.
+const ways = join(T, 'ways.txt'), badWays = join(T, 'bad-ways.txt');
+writeFileSync(ways, `# how I think you sign in\n${SITE} google ${ME}\nhttps://other.example owner\n`); writeFileSync(badWays, `${SITE} google ${ME}\nhttps://other.example by magic\n`);
+const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--same-as', 'https://www.site.example'], ['how'], ['how', SITE, 'google', ME], ['how', SITE, 'off'], ['how', '--from', ways], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
   ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
@@ -58,6 +61,10 @@ try {
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
   check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
+  // A list is shown before the Mac asks, and one with a bad line never gets as far as asking.
+  const shownFirst = person[OWNERS.findIndex(a => a[1] === '--from')].out, badList = await run(['how', '--from', badWays], true), badWay = await run(['how', SITE, 'magic'], true);
+  check('vault how --from shows the list before the Mac asks; a bad line stops it before that', /Saving how you sign in to 2 sites:[^]*google[^]*owner[^]*could not run sudo/.test(shownFirst)
+    && badList.code === 1 && /not a line Vault can save: https:\/\/other\.example by magic/.test(badList.out) && !/sudo/.test(badList.out) && badWay.code === 1 && !/sudo/.test(badWay.out), badList.out.slice(0, 70));
   const help = await run(['help']), agent = await run(['status']);
   check('no terminal: help and agent commands still run', help.code === 0 && /not running/.test(agent.out) && !refused(agent), agent.out.slice(0, 50));
 } finally { rmSync(T, { recursive: true, force: true }); }

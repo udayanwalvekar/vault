@@ -4,6 +4,8 @@
 // `vault list`, `vault remove` and `vault unlock` run it for you as the vault account, after your Mac password or Touch ID.
 //   import                              JSON lines on stdin: { origin, username, secret[, tag] }
 //   add <origin> <username> [label]     the secret on stdin, never as an argument
+//   same <origin> <saved origin>        the logins saved for one address of a site go in for another address of it too
+//   how [<site> <way> <account|-> ...]  how the owner signs in to sites with no password to save; no arguments lists them
 //   2fa <origin> <username> [off]       the authenticator key on stdin (or off: forget it)
 //   codes [serve <host> <name> | from <host> <name> | stop]   authenticator codes between your Macs (from: pairing code on stdin)
 //   share <origin> <port> | share <origin> off   a site the vault may hand, signed in, to your browser on that port
@@ -18,7 +20,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove <name> <whose> [until] | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
@@ -43,6 +45,13 @@ c.on('end', () => {
   }
   else if (cmd === 'import') console.log(`Saved ${n(r.imported, 'login')} from ${n(r.sites, 'site')}${r.skipped ? ` (${r.skipped} skipped)` : ''}.`);
   else if (cmd === 'add') console.log(r.imported === 1 ? `Saved. Agents can now sign in to ${clean(origin)} as ${clean(username)}.` : 'Not saved: give the site as https://host, and a username.');
+  else if (cmd === 'same') console.log(`Copied ${n(r.copied, 'login')} from ${clean(r.from)} to ${clean(r.to)}: agents can now sign in on ${clean(r.to)} too. An authenticator key stays with the address it was saved for (vault 2fa adds it here).`);
+  else if (cmd === 'how' && r.how) {
+    if (!r.how.length) console.log('Nothing yet. Tell Vault how you sign in to a site that has no password to save:\n  vault how https://site.example google you@example.com\nThe ways: password, google, github, apple, microsoft, email, phone, owner (only you can), none (no account there).');
+    for (const h of r.how.sort((a, b) => a.origin.localeCompare(b.origin))) console.log(`${clean(h.origin)}  ${clean(h.how)}${h.account ? '  ' + clean(h.account) : ''}`);
+    if (r.how.length) console.log(`\n${n(r.how.length, 'site')}. Your agents hear this when they run vault login there. Forget one with: vault how <site> off`);
+  }
+  else if (cmd === 'how') console.log([r.saved ? `Saved how you sign in to ${n(r.saved, 'site')}: your agents hear it when they run vault login there.` : '', r.forgotten ? `Forgot ${n(r.forgotten, 'site')}.` : ''].filter(Boolean).join(' ') || 'Nothing changed.');
   else if (cmd === 'remove') console.log(r.removed ? `Removed ${clean(username)} on ${clean(origin)}.` : `No saved login for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === '2fa' && off) console.log(r.removed ? `Vault no longer types authenticator codes for ${clean(username)} on ${clean(origin)}.` : `No authenticator key was saved for ${clean(username)} on ${clean(origin)}.`);
   else if (cmd === '2fa') console.log((r.shared ? `Saved here, for your other Macs: when ${clean(origin)} asks ${clean(username)} for a code there, Vault gets it from this Mac.\n`
@@ -70,7 +79,9 @@ c.on('end', () => {
   process.exit(0);
 });
 c.on('connect', async () => {
-  c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === '2fa' ? { cmd, origin, username, off }
+  const rest = process.argv.slice(3);   // vault how: site, way, account (or -), again and again
+  c.write(JSON.stringify(cmd === 'remove' ? { cmd, origin, username } : cmd === 'same' ? { cmd, origin, from: username }
+    : cmd === 'how' ? (rest.length ? { cmd, entries: Array.from({ length: Math.ceil(rest.length / 3) }, (_, i) => ({ site: rest[3 * i], how: rest[3 * i + 1], account: rest[3 * i + 2] })) } : { cmd }) : cmd === '2fa' ? { cmd, origin, username, off }
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })

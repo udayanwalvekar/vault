@@ -8,8 +8,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
-import { Store } from './store.mjs';
-import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap } from './fill.mjs';
+import { Store, sameSite, WAYS } from './store.mjs';
+import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, sentBy } from './fill.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
 import { Share, refusal, siteIn } from './share.mjs';
@@ -367,6 +367,24 @@ const COMMANDS = {
   // The other browsers the owner lets the vault sign in to directly.
   async browser() { return { browsers: [...outside.list().map(e => ({ in: e.port })), ...(chrome.paired ? [{ in: 'chrome', open: chrome.up }] : [])] }; },
   async lock() { cutAway(); chrome.cut(); await store.lock(); await attaching.catch(() => {}); attach.dropAll(); return { locked: true }; },   // a document on its way in is let finish, then its plain copy goes too
+  // vault missing: the sites agents asked to sign in to in the last 30 days where the vault could not, from its own log,
+  // each with what would fix it as things stand now. Addresses and counts only, as vault log shows. Never pushed at anyone.
+  async missing() {
+    const since = Date.now() - 30 * 864e5, sites = new Map(); let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {}
+    for (const line of t.split('\n')) {
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      if (e.cmd !== 'login' || typeof e.origin !== 'string' || !(Date.parse(e.ts) > since)) continue;
+      if (e.result === 'signed_in') { sites.delete(e.origin); continue; }   // it has worked since
+      if (!e.missed && e.result !== 'no_login') continue;   // (lines from before 0.10 have no_login and no more)
+      const s = sites.get(e.origin) || { site: e.origin, asked: 0 }; sites.set(e.origin, s);
+      s.asked++; s.last = e.ts; s.missed = e.missed; s.offers = typeof e.offers === 'string' ? e.offers.split(' ').slice(0, 12) : s.offers;
+    }
+    return { days: 30, sites: [...sites.values()].map(({ missed, ...s }) => {
+      const how = store.how(s.site), saved = store.find(s.site).length, sisters = saved ? [] : store.savedFor(s.site);
+      const fix = how && how.how !== 'password' ? 'said' : saved ? 'saved' : missed === 'frame' ? 'frame' : sisters.length ? 'sister' : missed === 'other_way' ? 'other_way' : s.offers?.includes('password') ? 'password' : 'unknown';
+      return { ...s, fix, how: fix === 'said' ? how.how : undefined, account: fix === 'said' ? how.account : undefined, saved_for: sisters.length ? sisters : undefined };
+    }).sort((a, b) => b.asked - a.asked || (a.last < b.last ? 1 : -1)) };
+  },
   // The log, for "what did agents sign in to?" It never holds a password.
   async log({ lines = 50 }) { let t = ''; try { t = readFileSync(LOG, 'utf8'); } catch {} return { log: t.trim().split('\n').slice(-Math.min(Number(lines) || 50, 500)) }; },
   // vault login in=9224 url=<sign-in page>: signs in inside that browser, in a tab of the vault's own there, closed when
@@ -419,6 +437,9 @@ async function signInOn(t, origin, account, check) {
         }
       }
       if (t.outside && t.b.exited && r.result !== 'signed_in') throw new Error('that browser closed');   // cut off, which says nothing about the password
+      // Where the code went, when the page says so plainly: an emailed one the agent may be able to read, a texted one is the owner's.
+      const by = r.result === 'needs_code' ? sentBy(await pageText(t)) : null;
+      if (by) r = { ...r, sent_by: by, why: `the page says the code went by ${by === 'text' ? 'text message to the owner\'s phone' : 'email'}. ` + r.why[0].toUpperCase() + r.why.slice(1) };
       return counted(attempt, r);
     }
     catch (e) { if (e.own) { delete attempt.outside; saveFills(); } throw e; }   // the vault's own reason, from before the password
@@ -429,7 +450,7 @@ const notAllowed = where => ({ result: 'not_allowed', why: `the owner has not le
 // What a try counts as, once it is over.
 function counted(attempt, r) {
   if (r.result === 'not_signed_in') attempt.failed = true;
-  if (['which_account', 'no_login', 'vault_only', 'not_found', 'no_browser'].includes(r.result)) delete attempt.outside;   // nothing was typed there
+  if (['which_account', 'no_login', 'other_way', 'owner_only', 'vault_only', 'not_found', 'no_browser'].includes(r.result)) delete attempt.outside;   // nothing was typed there
   saveFills(); return r;
 }
 // Signing in outside the vault's own browser: an agent hears only the vault's own words, never that browser's, and the log
@@ -447,10 +468,10 @@ const halfway = (where, e) => stopped(where) || { result: 'failed', in: where, w
 const SIGNED_IN = { 'signed_in': 'the site took the password and its sign-in page is gone: reload the site in your own tab there, and check it is signed in', 'not_found': 'if the site is already signed in there, there is nothing to do' };
 function plain(where, asked, r) {
   const stop = r.result === 'vault_only' && stopped(where); if (stop) return stop;
-  const { result, account, accounts, two_step, authenticator } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
+  const { result, account, accounts, two_step, authenticator, sent_by } = r, known = r.origin === asked || store.index().some(e => e.origin === r.origin);
   // The page's own address is that browser's word too: only the site asked for, or one with a saved login, is named.
   const origin = known ? r.origin : undefined, why = known || result !== 'no_login' ? r.why : 'that page went on to another site, and the vault has no login for that one. Look at the address there, and give that site\'s sign-in page as url=';
-  return { result, origin, account, accounts, two_step, authenticator, why, in: where, note: SIGNED_IN[result] };
+  return { result, origin, account, accounts, two_step, authenticator, sent_by, why, in: where, note: SIGNED_IN[result] };
 }
 
 const AWAY_MS = ALLOW_HTTP_LOCAL && Number(process.env.VAULT_AWAY_MS) || 100e3;   // a sign-in that takes longer is no sign-in
@@ -502,6 +523,9 @@ async function loginInChrome(u, account, caller) {
   } catch (e) { return halfway('chrome', e); } finally { clearTimeout(late); chromeBusy = false; }
 }
 
+// For vault missing: in one word why a sign-in could not be done, and which ways in the page offered (the vault's own words).
+const missed = r => ({ missed: r.set ? 'said' : r.in_frame ? 'frame' : r.result === 'which_account' && r.why ? 'account' : r.saved_for ? 'sister' : ['other_way', 'no_login'].includes(r.result) ? r.result : undefined,
+  offers: r.offers ? Object.keys(r.offers).join(' ') : undefined });
 if (existsSync(SOCK)) rmSync(SOCK);
 let uploading = false;   // one document upload from agents at a time, so they can't fill the gateway's memory
 const server = net.createServer(conn => {
@@ -541,11 +565,11 @@ const server = net.createServer(conn => {
       return;
     }
     const fn = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
-    if (fn && !['status', 'log'].includes(cmd)) lastUsed = Date.now();
+    if (fn && !['status', 'log', 'missing'].includes(cmd)) lastUsed = Date.now();
     let res;
     if (!fn) res = { error: 'unknown command. Commands: ' + Object.keys(COMMANDS).join(', ') + '. There is no way to run code in a page.' };
     else { try { res = await fn(args, String(caller).slice(0, 80)); } catch (e) { res = { error: e.message }; } }
-    if (!['see', 'tabs', 'status', 'log', 'downloads'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), doc: cmd === 'attach' ? String(args.doc ?? '').slice(0, 60) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined });
+    if (!['see', 'tabs', 'status', 'log', 'downloads', 'missing'].includes(cmd)) log({ caller: String(caller).slice(0, 80), cmd: fn ? cmd : 'unknown', tab: Number.isInteger(Number(args.tab)) ? Number(args.tab) : undefined, url: args.url ? originOf(args.url) : undefined, in: args.in === undefined ? undefined : String(args.in).slice(0, 10), doc: cmd === 'attach' ? String(args.doc ?? '').slice(0, 60) : undefined, result: res.result || (res.error ? 'error: ' + res.error : 'ok'), origin: res.origin, why: cmd === 'login' && res.result !== 'signed_in' && res.why ? String(res.why).slice(0, 160) : undefined, ...(cmd === 'login' ? missed(res) : {}) });
     if (!conn.destroyed) conn.end(JSON.stringify(res) + '\n');
   });
 });
@@ -633,6 +657,39 @@ async function docsAdmin(head, body) {
   }
   return { error: 'vault docs: add, open or remove' };
 }
+// A site as the owner types it -> its exact address, or null.
+const siteArg = text => { try { const u = new URL(String(text)); return okScheme(u.origin, ALLOW_HTTP_LOCAL) && !u.username && !u.password && !u.hostname.endsWith('.') ? u.origin : null; } catch { return null; } };
+const shown = t => String(t ?? '').replace(/[^\x21-\x7e]/g, '?').slice(0, 80);
+// vault add <site> --same-as <saved site>: the owner copies the logins saved for one address of a site to another address
+// of it (Apple's sign-in moved from appleid.apple.com to account.apple.com), without typing a password again. Only between
+// two addresses of one site, so no password can end up under a stranger's address this way.
+async function sameAs(head) {
+  const to = siteArg(head.origin), from = siteArg(head.from);
+  if (!to || !from || to === from) return { error: 'give two addresses as https://host: vault add https://new.site.example --same-as https://old.site.example' };
+  if (!sameSite(to, from)) return { error: `${to} and ${from} are not two addresses of one site, so nothing was copied. Save it with: vault add ${to} <username>` };
+  const list = store.find(from); if (!list.length) return { error: `no login is saved for ${from}. vault list shows what is` };
+  outside.saving++; stopTyping();   // as with any save: nothing is typed outside meanwhile
+  try { for (const e of list) await store.add({ origin: to, username: e.username, secret: await store.secret(from, e.username), tag: e.tag, madeByAgent: false }); }
+  finally { outside.changed(); outside.saving--; }
+  return { copied: list.length, to, from };
+}
+// vault how: the owner says how they sign in to a site where there is no password of theirs to save (through Google, by an
+// emailed code, only by themselves). A whole list goes in with one approval. An agent can't set one: it only hears them, in
+// the answer to vault login, so the account is kept to the letters of a username or an email, never a sentence.
+function howAdmin(head) {
+  if (!Array.isArray(head.entries)) return { how: store.hows() };
+  if (!head.entries.length || head.entries.length > 200) return { error: 'give one to 200 sites' };
+  const out = [];
+  for (const e of head.entries) {
+    const origin = siteArg(e?.site), how = String(e?.how ?? ''), account = e?.account === undefined || e.account === '' || e.account === '-' ? undefined : String(e.account);
+    if (!origin) return { error: `"${shown(e?.site)}" is not a site: give it as https://host. Nothing was saved` };
+    if (how !== 'off' && !WAYS.includes(how)) return { error: `"${shown(how)}" is not a way to sign in. The ways: ${WAYS.join(', ')} (or off, to forget the site). Nothing was saved` };
+    if (account !== undefined && !/^[\w.@+-]{1,80}$/.test(account)) return { error: `"${shown(account)}" is not an account: give a username or an email address. Nothing was saved` };
+    out.push(how === 'off' ? { origin } : { origin, how, account, set: new Date().toISOString() });
+  }
+  store.setHows(out);
+  return { saved: out.filter(e => e.how).length, forgotten: out.filter(e => !e.how).length };
+}
 if (existsSync(ADMIN_SOCK)) rmSync(ADMIN_SOCK);
 // allowHalfOpen: the owner's tool sends its request and closes its side; the answer still has to go back.
 const admin = net.createServer({ allowHalfOpen: true }, conn => {
@@ -686,6 +743,8 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
           else { const { keyOnly, shared } = await store.setCode(head.origin, head.username, k, { share: codes.serving }); res = { saved: true, keyOnly, shared, ...totp(k) }; }
         }
       }
+      else if (head.cmd === 'same') res = await sameAs(head);
+      else if (head.cmd === 'how') res = howAdmin(head);
       else if (head.cmd === 'share') res = head.off ? share.stop(String(head.origin ?? '')) : share.allow(String(head.origin ?? ''), head.port);
       else if (head.cmd === 'browser') res = head.where === 'chrome' ? (head.off ? await chrome.stop() : await chrome.pair()) 
         : head.off ? (r => (cutAway(head.where), r))(outside.stop(head.where)) : outside.allow(head.where);
@@ -700,10 +759,10 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
         else if (head.action === 'stop') res = await codes.stop();
         else { await codes.sync(); res = codes.status(); }
       }
-      else res = { error: 'admin commands: import, remove, 2fa, codes, share, browser, docs, list, unlock, status' };
+      else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: head.cmd === 'share' ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
+    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries)) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: head.cmd === 'docs' ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });
