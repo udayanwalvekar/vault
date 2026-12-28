@@ -58,6 +58,13 @@ try {
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
   check('connecting Chrome: a person goes on to sudo either way', /could not run sudo \(EPERM\)/.test(byHand.out));
+  // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it.
+  const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), byOwner = await run(allow, true);
+  check(`allowing a document, started by an agent: it ${touchId ? 'goes on to sudo, and says what the owner can run if no fingerprint came' : 'says to use a terminal (no Touch ID for sudo here)'}`,
+    (touchId ? /could not run sudo \(EPERM\)/.test(started.out) && /nothing was allowed/.test(started.out) : says(started, /only works in a terminal/)) && /in their own Terminal: vault docs allow https:\/\/site\.example "Passport"$/.test(started.out) && /could not run sudo \(EPERM\)/.test(byOwner.out), started.out.slice(0, 80));
+  // Saving a number the owner gave the agent goes to the vault itself, never to sudo.
+  const viaStdin = await run(['docs', 'number', 'Passport', '--stdin']), asArg = await run(['docs', 'number', 'Passport', '12345']);
+  check('saving a number from standard input asks nobody; a number given as an argument is turned away', /gateway not running/.test(viaStdin.out) && !refused(viaStdin) && !/sudo/.test(viaStdin.out) && asArg.code === 1 && /number takes one name/.test(asArg.out), viaStdin.out.slice(0, 60));
   const help = await run(['help']), agent = await run(['status']);
   check('no terminal: help and agent commands still run', help.code === 0 && /not running/.test(agent.out) && !refused(agent), agent.out.slice(0, 50));
 } finally { rmSync(T, { recursive: true, force: true }); }

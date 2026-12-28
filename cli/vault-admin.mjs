@@ -71,6 +71,7 @@ c.on('end', () => {
   else if (cmd === 'docs' && action === 'allow') console.log(r.documents
     ? `Agents can now upload ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} on ${clean(r.allowed)}, and have Vault type ${r.documents.length > 1 ? 'their numbers' : 'its number'} into a form there. They never get the file or the number from Vault. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
       + (r.no_number?.length ? `\nNo number is saved yet for ${r.no_number.map(d => '"' + clean(d) + '"').join(', ')}. Save ${r.no_number.length > 1 ? 'them' : 'it'} with: vault docs number` : '')
+      + (r.number_by_agent?.length ? `\nThe number on ${r.number_by_agent.map(d => '"' + clean(d) + '"').join(', ')} was saved by an agent, not typed by you. Check it with vault docs open, or type it yourself with vault docs number "<name>"` : '')
     : r.stopped ? `No document goes to ${clean(r.origin)} any more (${n(r.stopped, 'document')} stopped).` : `No document was allowed on ${clean(r.origin)}.`);
   else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
@@ -81,7 +82,7 @@ c.on('connect', async () => {
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
-    : cmd === 'docs' && action === 'allow' ? (a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) })
+    : cmd === 'docs' && action === 'allow' ? { asked: process.env.VAULT_ASKED === '1' || undefined, ...(a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) }) }
     : cmd === 'docs' && action === 'unnumbered' ? { cmd, action }
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');

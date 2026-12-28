@@ -13,7 +13,7 @@ APP=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -f "$APP/config" ] && [ "$(stat -f %u "$APP/config")" = 0 ] || fail "$APP is not an installed vault"
 . "$APP/config"
 
-admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
+admin() { sudo -u "$ACCT" env VAULT_DIR="$DATA" VAULT_APP="$APP" HOME="$DATA/home" ${ASKED:+VAULT_ASKED=1} "$APP/node" "$APP/cli/vault-admin.mjs" "$@"; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/update.log"; }
 stop() {
   if launchctl print "system/$1" >/dev/null 2>&1; then
@@ -205,7 +205,11 @@ case "$cmd" in
         ;;
       allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
-        you_here allow; shift; admin docs allow "$@" ;;
+        shift
+        # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
+        # Terminal then, the Touch ID prompt is what decides, and the log says an agent started it.
+        if [ "$1" = --owner-asked ]; then shift; ASKED=1; else you_here allow; fi
+        admin docs allow "$@" ;;
       *) fail "usage: vault docs add | open | number | remove | allow" ;;
     esac
     ;;

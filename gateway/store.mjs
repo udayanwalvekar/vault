@@ -152,9 +152,11 @@ export class Store {
     return out;
   }
   // A document's number, saved or changed by the owner for a document that is already there (vault docs number).
-  async setDocNumber(d, number) {
+  // byAgent: an agent put it in (it may, where there was none): remembered until the owner types the number themselves.
+  async setDocNumber(d, number, byAgent = false) {
     await exec(['put', this.dir, DOCNAME(d.id), 'number'], number);
-    const list = this.docs(), e = list.find(x => x.id === d.id); if (e && !e.number) { e.number = true; this.saveDocs(list); }
+    const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
+    e.number = true; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
   }
   // Only the number, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
   async docNumber(d) {

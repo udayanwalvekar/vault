@@ -24,8 +24,9 @@ const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), let
 const PAN = letters(5) + digits(4) + letters(1), AADHAAR = '0' + digits(11), AADHAAR_SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
 const LICENCE = 'ZZ00 ' + digits(11), GSTIN = '00' + letters(5) + digits(4) + letters(1) + '1Z5', ECHOED = 'ZX' + digits(8);
 const bare = s => s.replace(/[^A-Za-z0-9]/g, '');
+const RATION = 'RC ' + digits(9);   // a number "the owner gave the agent", which the agent saves
 const TYPED = { passport: 'Z' + digits(7), voter: 'ZVT' + digits(7), trade: 'TL/' + digits(6), slip: 'SLIP' + digits(6), again: 'ZVT' + digits(8) };   // what "the owner" types at the prompt
-const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
+const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, RATION, bare(RATION), ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
 
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
@@ -76,13 +77,13 @@ try {
   let t = (await call('open', { url: A.origin + '/tax' })).tab, [view, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number'));
   let r = await fill(t, pan, 'PAN card');
   const both = await fill(t, pan, 'Passport');
-  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
+  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.start === `vault docs allow ${A.origin} "PAN card" --owner-asked` && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
   check('a document with no number and no site gets both commands in one line', both.result === 'not_allowed' && both.reply.includes(`vault docs number "Passport" && vault docs allow ${A.origin} "Passport"  Then`), both.reply);
 
-  // 3. An agent can't allow a site or save a number for itself: the agents' door has no such thing.
-  await call('docs', { action: 'allow', site: A.origin, names: 'PAN card' }); await call('docs', { action: 'number', name: 'Passport', whose: 'me', number: '12345' });
+  // 3. An agent can't allow a site at the agents' door, and can't change a number that is there.
+  await call('docs', { action: 'allow', site: A.origin, names: 'PAN card' }); const change = await call('docs', { action: 'number', name: 'PAN card', whose: 'me', number: '12345' });
   const after = (await call('docs')).documents;
-  check('an agent cannot allow a site or save a number for itself', (await fill(t, pan, 'PAN card')).result === 'not_allowed' && !after.some(d => d.use_on) && after.find(d => d.name === 'Passport').number_saved === false);
+  check('an agent cannot allow a site for itself, or change a number that is saved', (await fill(t, pan, 'PAN card')).result === 'not_allowed' && !after.some(d => d.use_on) && change.exists === true && /Only the owner can change it/.test(change.error) && JSON.parse(admin(['docs', 'open', 'PAN card', 'me'])).number === PAN, change.error);
 
   // 4. The owner allows documents on site A only. One allow is for the scan and the number, and it says so.
   const allowed = admin(['docs', 'allow', A.origin, '-', 'PAN card', 'Aadhaar', 'Driving licence', 'Passport', 'Echo card']); admin(['docs', 'allow', A.origin, 'Acme', 'GST certificate']);
@@ -161,6 +162,19 @@ try {
   const ran = execFileSync('sh', ['-c', `vault() { printf '%s\\n' "$#" "$@"; }; ${line}`], { cwd: FILES }).toString().split('\n');
   check('an odd document name in the owner\'s command cannot run anything in their shell', odd.result === 'not_allowed' && ran.slice(0, 4).join('|') === `3|docs|number|${ODD}` && ran.slice(4, 9).join('|') === `4|docs|allow|${A.origin}|${ODD}` && !existsSync(join(FILES, 'ran')), line);
 
+  // 12b. A number the owner gave the agent: the agent saves it for a document that has none (no fingerprint), through
+  // the command itself, on standard input. It can't change it afterwards, and the owner is told it was not typed by them.
+  addDoc('Ration card', 'me');
+  const cli = (args, input = '') => { try { return execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...args], { env: { ...env, VAULT_APP: '' }, input, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + String(e.stderr || e.message); } };
+  const asArg = cli(['docs', 'number', 'Ration card', RATION]), odd1 = cli(['docs', 'number', 'Ration card', '--stdin'], '$(id)'), put = cli(['docs', 'number', 'Ration card', '--stdin'], RATION + '\n'), twice = cli(['docs', 'number', 'ration card', '--stdin'], '999');
+  const marked = (await call('docs')).documents.find(d => d.name === 'Ration card'), told = admin(['docs', 'allow', A.origin, 'me', 'Ration card']);
+  [, hint] = await at(t, A.origin + '/udyam', /\[(\d+)\] textbox "XXXXXXXXXXXX"/); r = await fill(t, hint, 'Ration card');
+  check('an agent saves a number the owner gave it, for a document that has none: on standard input, once', /^ERR/.test(asArg) && /^ERR/.test(odd1) && /^Saved the number on Ration card/.test(put) && /already has a number\. Only the owner can change it/.test(twice)
+    && JSON.parse(admin(['docs', 'open', 'Ration card', 'me'])).number === RATION && r.result === 'filled' && await held(A, '/udyam aadhaar') === bare(RATION), `${asArg.slice(0, 30)} | ${put.slice(0, 40)} | ${twice.slice(0, 60)} | ${r.result}`);
+  const byOwner = admin(['docs', 'number', 'Ration card', 'me'], RATION);
+  check('a number an agent saved is marked as such until the owner types it', marked.number_saved === true && marked.number_saved_by === 'agent' && /The number on "Ration card" was saved by an agent, not typed by you/.test(told) && /^Changed the number/.test(byOwner) && (await call('docs')).documents.find(d => d.name === 'Ration card').number_saved_by === undefined
+    && readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').some(l => l.includes('"cmd":"docs number"') && l.includes('"doc":"Ration card"') && l.includes('"result":"ok"')), told.split('\n').pop().slice(0, 80));
+
   // 13. A form that says nothing about how it is sent, and that the browser itself sends: the number never gets into an address.
   [view, id] = await at(t, A.origin + '/plain', box('ID number')); r = await fill(t, id, 'PAN card', { for: 'me' });
   await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Send"/) }); await sleep(700);
@@ -195,9 +209,11 @@ try {
   symlinkSync(process.execPath, join(APP, 'node')); symlinkSync(join(ROOT, 'cli'), join(APP, 'cli'));
   writeFileSync(join(APP, 'config'), `ACCT=nobody\nDATA='${DIR}'\nOWNER='${userInfo().username}'\nINST=''\nSTATE='${FILES}/state'\nRUN='${DIR}'\nLABEL=test\n`);
   // answers: [what the prompt must say, what is typed]. Each is typed only once its prompt is up, as a person would.
-  const asOwner = (args, answers) => new Promise(done => {
-    const shim = 'id() { echo 0; }; stat() { echo 0; }; sudo() { shift 2; "$@"; }; export -f id stat sudo; /bin/bash "$0" "$@"; echo "<<ended $?>>"';
-    const p = spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', '/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args], { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES });   // python: a terminal of its own that takes typing from a pipe
+  const asOwner = (args, answers = [], terminal = true) => new Promise(done => {
+    const shim = 'id() { echo 0; }; stat() { echo 0; }; sudo() { shift 2; "$@"; }; export -f id stat sudo; /bin/bash "$0" "$@"; echo "<<ended $?>>"', run = ['/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args];
+    // python: a terminal of its own that takes typing from a pipe. Without one: a session with no terminal, like an agent's shell.
+    const p = terminal ? spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', ...run], { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES })
+      : spawn(run[0], run.slice(1), { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', seen = 0, busy = false; const late = setTimeout(() => p.kill('SIGKILL'), 60000);
     const next = async () => { if (busy || !answers.length || !out.slice(seen).includes(answers[0][0])) return; busy = true; const [ask, text] = answers.shift(); seen = out.indexOf(ask, seen) + ask.length; await sleep(400); p.stdin.write(text + '\n'); busy = false; next(); };
     const hear = d => { out += d; next(); if (/<<ended \d+>>/.test(out)) p.kill('SIGKILL'); };   // said by the shell itself once the command is over
@@ -211,6 +227,14 @@ try {
   check('vault docs number, with no name, goes through every document that has no number: typed twice, Enter skips one', round.code === 0 && round.unasked === 0 && numberOf('Passport', 'me') === TYPED.passport && numberOf('Trade licence', 'Acme') === TYPED.trade
     && admin(['docs', 'unnumbered']).trim() === `PAN card\tAcme\n${ODD}\tme` && !existsSync(join(FILES, 'ran')) && (round.out.match(/Saved the number on/g) || []).length === 3, `exit ${round.code}, prompts left ${round.unasked}: ${round.out.replace(/\s+/g, ' ').slice(-150)}`);
   check('vault docs number "<name>" changes one, and what is typed is never shown', one.code === 0 && /Changed the number on Voter ID/.test(one.out) && numberOf('Voter ID', 'me') === TYPED.again && !Object.values(TYPED).some(x => (round.out + one.out).includes(x)), one.out.replace(/\s+/g, ' ').slice(-120));
+
+  // 16c. Allowing a site, started by an agent because the owner asked (--owner-asked): it gets through with no terminal
+  // (the fingerprint, stood in for here, is what decides), and the log says an agent started it. Without those words it does not.
+  const unasked = await asOwner(['docs', 'allow', A.origin, 'me', 'Voter ID'], [], false), mid = (await call('docs')).documents.find(d => d.name === 'Voter ID').use_on;
+  const started = await asOwner(['docs', 'allow', '--owner-asked', A.origin, 'me', 'Voter ID'], [], false);
+  check('an allow an agent starts for the owner goes through with no terminal, and is logged as started by an agent; without --owner-asked it is refused', unasked.code === 1 && /run vault docs allow in your own Terminal/.test(unasked.out) && mid === undefined
+    && started.code === 0 && /Agents can now upload "Voter ID"/.test(started.out) && JSON.stringify((await call('docs')).documents.find(d => d.name === 'Voter ID').use_on) === JSON.stringify([A.origin])
+    && readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"cmd":"admin docs allow"') && l.includes('Voter ID')).map(l => JSON.parse(l)).some(l => /an agent/.test(l.started_by || '')), `${unasked.code} ${started.code} ${started.out.slice(0, 60)}`);
 
   // 17. At most 30 numbers an hour.
   const log0 = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), used = replies.filter(x => /"result":"(filled|not_taken|does_not_fit)"/.test(x)).length; let n = used, last;

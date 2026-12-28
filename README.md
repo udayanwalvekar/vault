@@ -24,7 +24,7 @@ What your Mac will ask you:
 
 - **To install:** your Mac password or Touch ID, once. macOS may also ask to let your terminal app "administer your computer". Allow it: that's for making Vault's hidden account.
 - **To bring in your Chrome passwords, if you say yes:** your Mac password once more, then Allow. (Doing this later with `vault import` asks twice: for Vault, then for Chrome.)
-- **After that, nothing.** Your agents sign in and Vault updates itself without asking you. Only your own commands (the table below) ask, and only when you run them in your Terminal. The one exception: when you ask your agent to connect your Chrome, it can start that for you, and your Mac asks once.
+- **After that, nothing.** Your agents sign in and Vault updates itself without asking you. Only your own commands (the table below) ask, and only when you run them in your Terminal. The exceptions: when you ask your agent to connect your Chrome, or to do a form that needs one of your documents on a site you haven't allowed yet, it can start that for you. It tells you first what it is for, and your Mac asks for your fingerprint.
 
 <img src="docs/welcome.png" width="760" alt="Vault's first run in Terminal: installed, updates itself, and one question about bringing in your Chrome passwords">
 
@@ -55,10 +55,10 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault downloads` | Files your agents downloaded in Vault's browser (an export, a statement), and where each one is. Agents use `vault download` for them; a page can't start one by itself. |
 | `vault docs add "PAN card" front.jpg back.jpg` | Seals a new document: one or more PDFs or pictures. Add `--until 2030-03-11` for when it expires and `--for <company>` for a company's papers. No Touch ID, so your agents can file documents for you too. Add `--number` to save its number (typed, never shown) or `--replace` to swap one that's there: those two ask for Touch ID. |
 | `vault docs open "PAN card"` | Opens it in Preview, with its number if you saved one. The copies delete themselves after 30 minutes. |
-| `vault docs number "PAN card"` | Saves or changes the number on a document that is already there. You type it twice and it's never shown. With no name, it goes through every document that has no number yet, and Enter skips one. |
+| `vault docs number "PAN card"` | Saves or changes the number on a document that is already there. You type it twice and it's never shown. With no name, it goes through every document that has no number yet, and Enter skips one. An agent you gave a number to can save it too, only where none is saved; `vault docs` then says an agent saved it. |
 | `vault docs` | Your documents by name, whose, and when they expire. Anyone can see this list, agents too. |
 | `vault docs remove "PAN card"` | Deletes one document. |
-| `vault docs allow https://site.com "PAN card"` | Lets your agents use that document on that one site, when a form there asks for it: upload the scan, and have Vault type its number into a box. Name more than one document if the form wants several. They never get the file or the number from Vault, but the site does, and what it shows back an agent on it can read. Put `off` instead of the names to stop it for that site. |
+| `vault docs allow https://site.com "PAN card"` | Lets your agents use that document on that one site, when a form there asks for it: upload the scan, and have Vault type its number into a box. Name more than one document if the form wants several. They never get the file or the number from Vault, but the site does, and what it shows back an agent on it can read. Put `off` instead of the names to stop it for that site. An agent you asked to do a form can start this for you: it says what the fingerprint is for, then your Mac asks. |
 | `vault nudges off` | Stops Vault reminding your agents to use it: its note and its check leave Claude Code and Codex, the skill stays. `vault nudges on` puts them back. No password needed: these are your own files. |
 | `vault remove https://site.com you@mail.com` | Deletes one login. |
 | `vault lock` | Stops every sign-in at once. Anyone can lock it, an agent too. Only you can unlock it. |
@@ -67,7 +67,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault updates off` | Stops the self-updates. `vault updates on` starts them again. |
 | `vault uninstall` | Removes Vault and every password in it. |
 
-The commands above are yours. Each asks for your Mac password or Touch ID (`vault nudges` doesn't), and (except connecting Chrome when you asked your agent to) needs a terminal, which an agent's usual shell doesn't have, so an agent doesn't make your Mac ask by accident. A few ask for nothing, and agents can run them too: `vault docs`, adding a new document, `vault downloads`, `vault lock` and `vault import --list`. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
+The commands above are yours. Each asks for your Mac password or Touch ID (`vault nudges` doesn't), and (except connecting Chrome or allowing a document on a site, when you asked your agent to) needs a terminal, which an agent's usual shell doesn't have, so an agent doesn't make your Mac ask by accident. A few ask for nothing, and agents can run them too: `vault docs`, adding a new document, `vault downloads`, `vault lock` and `vault import --list`. Agents use the rest (open, see, click, type, login), and the installer gives Claude Code and Codex a skill that explains them. If you have your own rules for agents, like which account to use for work or where your one-time codes arrive, write them in `~/.config/vault/notes.md` and agents read it first.
 
 ## Why I built it
 
