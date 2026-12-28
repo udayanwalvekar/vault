@@ -77,7 +77,7 @@ try {
   let t = (await call('open', { url: A.origin + '/tax' })).tab, [view, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number'));
   let r = await fill(t, pan, 'PAN card');
   const both = await fill(t, pan, 'Passport');
-  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.start === `vault docs allow ${A.origin} "PAN card" --owner-asked` && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
+  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.start === `vault docs allow ${A.origin} "PAN card" --owner-asked` && r.say_first === `Your Mac is about to ask for your fingerprint: Vault needs it to let your "PAN card" be used on ${A.origin}.` && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
   check('a document with no number and no site gets both commands in one line', both.result === 'not_allowed' && both.reply.includes(`vault docs number "Passport" && vault docs allow ${A.origin} "Passport"  Then`), both.reply);
 
   // 3. An agent can't allow a site at the agents' door, and can't change a number that is there.

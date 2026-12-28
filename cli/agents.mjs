@@ -19,9 +19,9 @@ export const note = (cmd = '/usr/local/bin/vault') => `# Vault: sign-ins and the
 
 Vault is installed on this Mac. It signs you in to websites with the owner's saved passwords and authenticator codes, and you never see them. Use it by yourself, before you ask the owner for anything.
 
-When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper).
+When: a website, an expired session or a command-line tool wants a sign-in before you can go on (a login page, "please log in", "session expired", an "open this link to sign in" line), or you are about to ask the owner for a password, a code, or to sign in themselves. Also when a form wants one of the owner's documents uploaded (a passport, an ID or tax card, a company paper), or its number typed (a PAN, an Aadhaar, passport or licence number): Vault types it, so you don't, and you don't ask the owner for it.
 
-Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign-in page>\`, then \`vault login tab=N\`, and carry on in that tab with \`vault see\`, \`click\` and \`type\`. For a job that has to stay in another browser: \`vault login in=<its debugging port, or chrome> url=<the sign-in page>\`. For a document: \`vault attach\`.
+Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign-in page>\`, then \`vault login tab=N\`, and carry on in that tab with \`vault see\`, \`click\` and \`type\`. For a job that has to stay in another browser: \`vault login in=<its debugging port, or chrome> url=<the sign-in page>\`. For a document: \`vault attach\`; for its number: \`vault fill\`, in Vault's browser or in the owner's own Chrome.
 
 Why: the owner put their logins in Vault so that you don't stop and wait for them. Asking for a password in chat is what Vault is there to end.
 
