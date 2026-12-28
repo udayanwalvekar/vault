@@ -26,7 +26,7 @@ Do: load the \`vault\` skill and follow it. In short: \`vault open url=<the sign
 
 Why: the owner put their logins in Vault so that you don't stop and wait for them. Asking for a password in chat is what Vault is there to end.
 
-Go to the owner only after Vault answered that it can't (\`no_login\`, \`needs_tap\`, a code sent by text, \`not_allowed\`): tell them the site and what Vault said. Don't skip the part that needs the sign-in, or go round it another way, before Vault has had its try.
+Go to the owner only when the guide's part for Vault's answer says so, and then tell them the site and what Vault said. Several answers come with something for you to try first: \`no_login\` (a button the page offers, or another address of the site), \`not_allowed\` for a document (starting the owner's allow yourself, when their own request calls for it), a code that went by email (the mail the site just sent to their inbox). What stays theirs: a tap on their phone (\`needs_tap\`), a code sent by text, a sign-in they kept for themselves (\`owner_only\`). Don't skip the part that needs the sign-in, or go round it another way, before Vault has had its try.
 
 If a shell says \`vault\` is not found, run it by its full path: \`${cmd}\`.
 `;
