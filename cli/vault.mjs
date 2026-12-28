@@ -271,7 +271,9 @@ async function docsCommand([action, ...args]) {
     const blind = flags.asked && !inTerminal();
     if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
     const code = asOwner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
-    if (code && blind) console.error(`vault: nothing was allowed: the fingerprint was not given, or could not be asked for. ${byHand}`);
+    // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
+    if (code === 3) console.error('vault: the owner said no to this. Don\'t start it again unless they tell you to.');
+    else if (code && blind) console.error(`vault: nothing was allowed: the owner's fingerprint, or their Allow in Vault's window, did not come or could not be asked for. ${byHand}`);
     return code;
   }
   // The number of a document that is already there, or of each one that has none yet. Yours: it asks for Touch ID, then

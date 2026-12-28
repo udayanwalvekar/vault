@@ -20,7 +20,7 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+if (!['import', 'add', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
 const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
 
 const c = net.createConnection(join(DIR, 'admin.sock'));
@@ -68,6 +68,8 @@ c.on('end', () => {
     + (r.sites.length ? `Allowed now: ${r.sites.map(clean).join(', ')}` : `None is allowed yet: vault docs allow https://site.example "${clean(r.name)}"`))
   // One a line, for vault-root.sh to read: a name holds no tab and no line break.
   else if (cmd === 'docs' && action === 'unnumbered') { if (r.documents.length) console.log(r.documents.map(d => `${d.name}\t${d.whose || 'me'}`).join('\n')); }
+  // For vault-root.sh, to show the owner: the site, then each document, as they would be saved. One a line.
+  else if (cmd === 'docs' && action === 'allow-check') console.log([r.allowed, ...r.documents].join('\n'));
   else if (cmd === 'docs' && action === 'allow') console.log(r.documents
     ? `Agents can now upload ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} on ${clean(r.allowed)}, and have Vault type ${r.documents.length > 1 ? 'their numbers' : 'its number'} into a form there. They never get the file or the number from Vault. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
       + (r.no_number?.length ? `\nNo number is saved yet for ${r.no_number.map(d => '"' + clean(d) + '"').join(', ')}. Save ${r.no_number.length > 1 ? 'them' : 'it'} with: vault docs number` : '')
@@ -82,7 +84,7 @@ c.on('connect', async () => {
     : cmd === 'share' ? (username === 'off' ? { cmd, origin, off: true } : { cmd, origin, port: username })
     : cmd === 'browser' ? { cmd, where: origin, off: username === 'off' }
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
-    : cmd === 'docs' && action === 'allow' ? { asked: process.env.VAULT_ASKED === '1' || undefined, ...(a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) }) }
+    : cmd === 'docs' && ['allow', 'allow-check'].includes(action) ? { asked: process.env.VAULT_ASKED === '1' || undefined, ...(a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) }) }
     : cmd === 'docs' && action === 'unnumbered' ? { cmd, action }
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');

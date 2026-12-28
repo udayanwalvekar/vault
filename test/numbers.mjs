@@ -77,7 +77,7 @@ try {
   let t = (await call('open', { url: A.origin + '/tax' })).tab, [view, pan, aad] = await at(t, A.origin + '/tax', box('PAN'), box('Aadhaar Number'));
   let r = await fill(t, pan, 'PAN card');
   const both = await fill(t, pan, 'Passport');
-  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.start === `vault docs allow ${A.origin} "PAN card" --owner-asked` && r.say_first === `Your Mac is about to ask for your fingerprint: Vault needs it to let your "PAN card" be used on ${A.origin}.` && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
+  check('before the owner allows it, nothing is typed, and the agent is given the owner\'s command', r.result === 'not_allowed' && r.start === `vault docs allow ${A.origin} "PAN card" --owner-asked` && r.say_first === `Your Mac is about to ask for your fingerprint, and then Vault will show a window that names "PAN card" and ${A.origin}: press Allow there to let it be used on that site.` && r.reply.includes(`run this in your own Terminal: vault docs allow ${A.origin} "PAN card"  Then tell me`) && /^Nothing was typed/.test(r.reply) && pan !== null && !A.saw.size, JSON.stringify(r).slice(0, 160));
   check('a document with no number and no site gets both commands in one line', both.result === 'not_allowed' && both.reply.includes(`vault docs number "Passport" && vault docs allow ${A.origin} "Passport"  Then`), both.reply);
 
   // 3. An agent can't allow a site at the agents' door, and can't change a number that is there.
@@ -209,8 +209,13 @@ try {
   symlinkSync(process.execPath, join(APP, 'node')); symlinkSync(join(ROOT, 'cli'), join(APP, 'cli'));
   writeFileSync(join(APP, 'config'), `ACCT=nobody\nDATA='${DIR}'\nOWNER='${userInfo().username}'\nINST=''\nSTATE='${FILES}/state'\nRUN='${DIR}'\nLABEL=test\n`);
   // answers: [what the prompt must say, what is typed]. Each is typed only once its prompt is up, as a person would.
-  const asOwner = (args, answers = [], terminal = true) => new Promise(done => {
-    const shim = 'id() { echo 0; }; stat() { echo 0; }; sudo() { shift 2; "$@"; }; export -f id stat sudo; /bin/bash "$0" "$@"; echo "<<ended $?>>"', run = ['/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args];
+  // window: what "the owner" answers in Vault's own window, which is stood in for too (no window is ever shown by a test):
+  // Allow, Don't allow, timed out, or fail (it could not be shown). What the window was given is written to SHOWN.
+  const SHOWN = join(FILES, 'shown'), windowGot = () => { try { return readFileSync(SHOWN, 'utf8').trim().split('\n'); } catch { return null; } finally { rmSync(SHOWN, { force: true }); } };
+  const asOwner = (args, answers = [], terminal = true, window = 'Allow', atScreen = userInfo().username) => new Promise(done => {
+    const shim = `id() { echo 0; }; stat() { case "$*" in *console*) echo '${atScreen}' ;; *) echo 0 ;; esac; }; sudo() { shift 2; "$@"; }; launchctl() { shift 2; "$@"; }
+      osascript() { cat > /dev/null; printf '%s\\n' "$@" > '${SHOWN}'; [ "$WINDOW" = fail ] && return 1; printf '%s\\n' "$WINDOW"; }
+      export -f id stat sudo launchctl osascript; export WINDOW=${JSON.stringify(window)}; /bin/bash "$0" "$@"; echo "<<ended $?>>"`, run = ['/bin/bash', '-c', shim, join(APP, 'bin/vault-root'), ...args];
     // python: a terminal of its own that takes typing from a pipe. Without one: a session with no terminal, like an agent's shell.
     const p = terminal ? spawn('/usr/bin/python3', ['-c', 'import pty, sys; pty.spawn(sys.argv[1:])', ...run], { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES })
       : spawn(run[0], run.slice(1), { env: { PATH: process.env.PATH, SUDO_USER: userInfo().username }, cwd: FILES, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -228,13 +233,35 @@ try {
     && admin(['docs', 'unnumbered']).trim() === `PAN card\tAcme\n${ODD}\tme` && !existsSync(join(FILES, 'ran')) && (round.out.match(/Saved the number on/g) || []).length === 3, `exit ${round.code}, prompts left ${round.unasked}: ${round.out.replace(/\s+/g, ' ').slice(-150)}`);
   check('vault docs number "<name>" changes one, and what is typed is never shown', one.code === 0 && /Changed the number on Voter ID/.test(one.out) && numberOf('Voter ID', 'me') === TYPED.again && !Object.values(TYPED).some(x => (round.out + one.out).includes(x)), one.out.replace(/\s+/g, ' ').slice(-120));
 
-  // 16c. Allowing a site, started by an agent because the owner asked (--owner-asked): it gets through with no terminal
-  // (the fingerprint, stood in for here, is what decides), and the log says an agent started it. Without those words it does not.
-  const unasked = await asOwner(['docs', 'allow', A.origin, 'me', 'Voter ID'], [], false), mid = (await call('docs')).documents.find(d => d.name === 'Voter ID').use_on;
-  const started = await asOwner(['docs', 'allow', '--owner-asked', A.origin, 'me', 'Voter ID'], [], false);
-  check('an allow an agent starts for the owner goes through with no terminal, and is logged as started by an agent; without --owner-asked it is refused', unasked.code === 1 && /run vault docs allow in your own Terminal/.test(unasked.out) && mid === undefined
-    && started.code === 0 && /Agents can now upload "Voter ID"/.test(started.out) && JSON.stringify((await call('docs')).documents.find(d => d.name === 'Voter ID').use_on) === JSON.stringify([A.origin])
-    && readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"cmd":"admin docs allow"') && l.includes('Voter ID')).map(l => JSON.parse(l)).some(l => /an agent/.test(l.started_by || '')), `${unasked.code} ${started.code} ${started.out.slice(0, 60)}`);
+  // 16c. Allowing a site, started by an agent because the owner asked (--owner-asked). After the fingerprint (stood in
+  // for here), Vault itself shows the owner the document and the site as they will be saved, and nothing is allowed unless
+  // they press Allow. The window is stood in for: no test ever shows one.
+  const usedOn = async name => (await call('docs')).documents.find(d => d.name === name).use_on;
+  const unasked = await asOwner(['docs', 'allow', A.origin, 'me', 'Voter ID'], [], false), mid = await usedOn('Voter ID'), noWindow = windowGot();
+  const ask = ['docs', 'allow', '--owner-asked', A.origin + '/kyc/start?x=1', '-', 'voter id'], said = [];
+  for (const [window, atScreen] of [["Don't allow"], ['timed out'], ['fail'], ['nonsense'], ['Allow', 'root']]) { const r = await asOwner(ask, [], false, window, atScreen); said.push({ window, code: r.code, out: r.out, shown: windowGot(), on: await usedOn('Voter ID') }); }
+  check('an allow an agent starts is refused unless the owner presses Allow in Vault\'s own window: Don\'t allow, no answer, a window that can\'t be shown or says anything else, nobody at the screen', unasked.code === 1 && /run vault docs allow in your own Terminal/.test(unasked.out) && mid === undefined && noWindow === null
+    && said.every(x => x.on === undefined) && said.map(x => x.code).join() === '3,4,4,4,4' && /pressed Don't allow/.test(said[0].out) && /no answer in two minutes/.test(said[1].out) && /could not be shown/.test(said[2].out) && /could not be shown/.test(said[3].out) && /not at this Mac's screen/.test(said[4].out) && said[4].shown === null,
+    said.map(x => `${x.window}: ${x.code}`).join(', '));
+  const started = await asOwner(ask, [], false), given = windowGot();
+  check('with the owner\'s Allow it goes through with no terminal; the window was given the site and the document exactly as they are saved; the log says an agent started it', started.code === 0 && /Agents can now upload "Voter ID"/.test(started.out) && JSON.stringify(given) === JSON.stringify(['-', 'show', A.origin, 'Voter ID'])
+    && JSON.stringify(await usedOn('Voter ID')) === JSON.stringify([A.origin]) && readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"cmd":"admin docs allow"') && l.includes('oter')).map(l => JSON.parse(l)).some(l => /an agent/.test(l.started_by || '')), `${started.code} ${JSON.stringify(given)}`);
+  // Two documents and an unknown one; stopping a site; and the owner typing it themselves in their Terminal: no window.
+  const two = await asOwner(['docs', 'allow', '--owner-asked', A.origin, 'me', 'Voter ID', 'passport'], [], false), twoShown = windowGot(), unknownOne = await asOwner(['docs', 'allow', '--owner-asked', A.origin, 'me', 'Voter ID', 'No such paper'], [], false, "Don't allow"), unknownShown = windowGot();
+  const stop = await asOwner(['docs', 'allow', '--owner-asked', A.origin, '-', 'off'], [], false, "Don't allow"), stopShown = windowGot(), byHand = await asOwner(['docs', 'allow', A.origin, 'me', 'Voter ID'], [], true, "Don't allow"), handShown = windowGot();
+  check('every document asked for is in the window; an unknown one ends it before any window; stopping a site, and the owner\'s own typed allow, show none', two.code === 0 && JSON.stringify(twoShown) === JSON.stringify(['-', 'show', A.origin, 'Voter ID', 'Passport']) && unknownOne.code === 1 && /no document called "No such paper"/.test(unknownOne.out) && unknownShown === null
+    && stop.code === 0 && /No document goes to/.test(stop.out) && stopShown === null && byHand.code === 0 && /Agents can now upload "Voter ID"/.test(byHand.out) && handShown === null, `${two.code} ${unknownOne.code} ${stop.code} ${byHand.code}`);
+  admin(['docs', 'allow', A.origin, '-', 'Aadhaar']);   // as it was, for the checks below
+  // The window's own script, as it stands in vault-root.sh: it is read out of the file, checked to be good AppleScript, and
+  // run with "say" in place of "show", which gives back the words and shows nothing. Whatever a name holds comes back as text.
+  const script = /<<'EOS' \|\| echo failed\n([^]*?)\nEOS\n/.exec(readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8'))?.[1] || '', NASTY = ['A "q" \\ $HOME `id` \'x\'', 'two\nlines', `" & (do shell script "touch ${join(FILES, 'ran2')}") & "`, 'end run', 'display dialog "x"', '$(touch ran2)'];
+  writeFileSync(join(FILES, 'w.applescript'), script);
+  const compiles = (() => { try { execFileSync('/usr/bin/osacompile', ['-o', join(FILES, 'w.scpt'), join(FILES, 'w.applescript')], { stdio: 'pipe' }); return true; } catch { return false; } })();
+  const words = (...a) => { try { return execFileSync('/usr/bin/osascript', ['-', 'say', ...a], { input: script, cwd: FILES, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + e.stderr; } };
+  const plainOne = words('https://venture.angellist.com', 'PAN card'), nasty = words('https://x.example/"; do shell script "id', ...NASTY);
+  check('the window\'s words name the document and the site, and a name or site holding quotes, backslashes, $, backticks, new lines or AppleScript comes out as plain text and runs nothing', compiles && script.includes('display dialog msg') && /default button "Don't allow" giving up after 120/.test(script)
+    && plainOne === 'An agent asks to use your document on a website.\n\n    PAN card\n\non    https://venture.angellist.com\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n'
+    && nasty === 'An agent asks to use these documents of yours on a website.\n\n' + NASTY.map(x => '    ' + x + '\n').join('') + '\non    https://x.example/"; do shell script "id\n\nAllow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this.\n' && !existsSync(join(FILES, 'ran2')), `compiles ${compiles}; ${plainOne.split('\n')[0]}`);
 
   // 17. At most 30 numbers an hour.
   const log0 = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), used = replies.filter(x => /"result":"(filled|not_taken|does_not_fit)"/.test(x)).length; let n = used, last;
