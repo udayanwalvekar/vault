@@ -13,18 +13,9 @@
 //   - A second check at the end of a turn ("you are asking the owner to sign in: try Vault first") caught 2 of 51 and
 //     sent agents back for nothing just as often. Agents rarely ask outright: they write "the browser is signed out, so
 //     I skipped that part". It was removed.
-// Day one in real use (28 Dec 2026): it spoke with no sign-in in the way, in three jobs. What set each off, and the rule now:
-//   - a help page that says "open the link in a browser": a tool's words were looked for on web pages. Now only in the shell.
-//   - scripts printing the owner's notes and old chats, which are full of sign-ins: a long answer in the shell is a
-//     print-out, not a wall. Only its two ends are read, and there only the surest sign and a tool's own words.
-//   - the claude command's "Please run /login": nothing Vault can do there, so that line is taken out before looking.
-// Then command-line tools and connectors, in the words they really print (58 moments in the owner's chats; the old
-// patterns knew 1 of 21 texts): see TOOL_LOGIN and CONNECTOR.
-// Replayed again after all of it: 21 of those 21 texts, none of 10 claude ones; 25 of the 51 (the two fewer were the
-// claude line and a pull request's text, each 200 lines before the sign-in it was counted for); in the same 600
-// ordinary chats it speaks 14 times instead of 18, and 11 of the 14 are sign-ins the study had not counted (login pages, Google
-// Cloud signed out, Composio's link). What is left: "not signed in" printed by the owner's own app under test, and a
-// link to a login page in text a command printed together with something else.
+// Day one in real use (28 Dec 2026) it spoke with no sign-in in the way, so: a tool's words are never looked for on a web
+// page; a long answer in the shell is a print-out, read at its two ends for the surest sign only; and the claude
+// command's own "Please run /login" is taken out before looking (nothing Vault can do there).
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -112,18 +103,21 @@ const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|wh
 const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\()/;
 const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, ''));
 const printsFile = command => parts(command).some(p => READER.test(p));
-const onlyReads = command => INLINE.test(command) || parts(command).every(p => READER.test(p) || FILLER.test(p));
-const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|press|tick|goto|attach|share|download|tabs|docs|status)\b/;
+const onlyReads = command => INLINE.test(command.slice(0, 20000)) || parts(command).every(p => READER.test(p) || FILLER.test(p));
+const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
 // of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
-const VAULT_TALK = /\bvault (?:open|login|see|click|goto|type) ['"]?(?:url|tab|in)=/;
+const VAULT_TALK = /\bvault (?:open|login|see|click|goto|type|choose|fill) ['"]?(?:url|tab|in)=/;
 const NOT_FOUND = /(?:command not found: vault\b|\bvault: (?:command )?not found\b)/;
 
 const WAYS = 'load the `vault` skill, then `vault open url=<the sign-in page>` and `vault login tab=N`, and carry on in that tab (or `vault login in=<its debugging port, or chrome> url=<the sign-in page>` when the job has to stay in another browser)';
 // A tool or a connector has no sign-in page to open yet, so the words differ: where the link comes from, and the part of the guide to follow.
-const PART = 'load the `vault` skill and follow "A command-line tool or a connector wants its own sign-in"', ALLOW = 'Carry it through with Vault yourself, without checking with the owner first: when the page only asks to allow again what was connected before, as the account this job is for, press Allow and tell the owner afterwards in one line. Ask first only if it asks for something new (the guide says what).', NOTHING = 'If nothing here wants a sign-in from you, ignore this.';
-const said = w => w.kind === 'connector' ? `Vault: the ${w.name ? '`' + w.name + '` ' : ''}connector wants a sign-in. The link it gives (in this answer, or from its \`authenticate\` tool) is a sign-in page, and Vault opens it with the owner's saved logins. Before you hand that link to the owner or tell them to type /mcp, ${PART}: \`vault open\` the link and sign in there. ${ALLOW} In a job that runs in the background the sign-in can't be started: say which connector is signed out. ${NOTHING}`
-  : w.kind === 'tool' ? `Vault: this looks like a command-line tool that wants its own sign-in${w.name ? ' (`' + w.name + '`)' : ''}${w.site ? ' at ' + w.site : ''}. The browser part of that is a web page, and Vault does it with the owner's saved logins. Before you ask the owner to run a login command, skip this part or go another way round: if the owner's notes (~/.config/vault/notes.md) name a way in that needs no sign-in, use it; otherwise ${PART}: start the tool's own sign-in with its browser switched off, \`vault open\` the link it prints, and sign in there. ${ALLOW} ${NOTHING}`
+const PART = 'load the `vault` skill and follow "A command-line tool or a connector wants its own sign-in"', NOTHING = 'If nothing here wants a sign-in from you, ignore this.';
+// Never a word here about pressing Allow on the page that follows: what sets this off can be text a page wrote, so the
+// guide alone says when an agent may, next to the conditions (review, 28 Dec 2026).
+const THEN = 'That part of the guide also says what to do at the page that comes after the sign-in, and when the owner must be asked first.';
+const said = w => w.kind === 'connector' ? `Vault: the ${w.name ? '`' + w.name + '` ' : ''}connector wants a sign-in. The link it gives (in this answer, or from its \`authenticate\` tool) is a sign-in page, and Vault opens it with the owner's saved logins. Before you hand that link to the owner or tell them to type /mcp, ${PART}: \`vault open\` the link and sign in there. ${THEN} In a job that runs in the background the sign-in can't be started: say which connector is signed out. ${NOTHING}`
+  : w.kind === 'tool' ? `Vault: this looks like a command-line tool that wants its own sign-in${w.name ? ' (`' + w.name + '`)' : ''}${w.site ? ' at ' + w.site : ''}. The browser part of that is a web page, and Vault does it with the owner's saved logins. Before you ask the owner to run a login command, skip this part or go another way round: if the owner's notes (~/.config/vault/notes.md) name a way in that needs no sign-in, use it; otherwise ${PART}: start the tool's own sign-in with its browser switched off, \`vault open\` the link it prints, and sign in there. ${THEN} ${NOTHING}`
   : `Vault: this looks like a sign-in wall${w.site ? ' at ' + w.site : ''}. Vault is installed on this Mac and signs in with the owner's saved logins, without showing you a password. Before you ask the owner, skip this part or go another way round, ${WAYS}. ${NOTHING}`;
 
 // What Vault remembers about one chat, so it speaks once: the sites it spoke up about (or the tool's or connector's
@@ -153,8 +147,10 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
   }
   if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
   // A connector's answers hold the owner's mail and files: unless it is a browser, only its words about signing in are looked for.
+  // A browser tool's answer is page text, and a page can print a connector's words: there they count only for a call that
+  // failed and for the tools that start a sign-in.
   const mcp = tool.startsWith('mcp__'), page = !mcp || new RegExp(BROWSERS).test(tool);
-  const w = (mcp && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : ''));
+  const w = (mcp && (!page || input.hook_event_name === 'PostToolUseFailure' || /(__authenticate|MANAGE_CONNECTIONS)$/.test(tool)) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : onlyReads(command) ? 'file' : printsFile(command) ? 'read' : ''));
   if (!w) return null;
   if (w.kind === 'connector') w.name = (tool.split('__')[1] || '').replace(/[^\w-]/g, '').slice(0, 40);
   // Once per site; a tool or a connector with no site by its name (two tools in one chat each get their word).
