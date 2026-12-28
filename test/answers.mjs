@@ -241,10 +241,13 @@ try {
   const listed = admin(['how']), forgot = admin(['how', at('fb.localhost'), 'off', '-']), again = await call('login', { tab: mine.tab, account: 'second@example.com' });
   check('vault how lists them; off forgets one, and the saved login works again', listed.includes(`${at('vercel.localhost')}  github  udayangx`) && /Forgot 1 site/.test(forgot) && again.result === 'signed_in', `${forgot.trim()}; ${again.result}`);
 
-  // A note changes the vault's words only: with a login saved, the password is typed as before, on its own site and nowhere else.
-  const typedBefore = posts.filter(p => p.carriedPassword).length; await call('how', { site: at('fb.localhost'), way: 'google', account: 'someone@else.example' });
-  const still = await on('fb.localhost', '/login', 'second@example.com'), newPosts = posts.filter(p => p.carriedPassword).slice(typedBefore);
-  check('an agent\'s note never changes whether or where a password is typed', still.r.result === 'signed_in' && still.r.how === undefined && newPosts.length === 1 && newPosts[0].host === 'fb.localhost', `${still.r.result}; typed on ${newPosts.map(p => p.host).join(', ')}`);
+  // A note changes the vault's words only. Where a login is saved there is nothing to note; and a login saved after a note
+  // is typed as any other, on its own site and nowhere else.
+  const noNeed = await call('how', { site: at('fb.localhost'), way: 'google', account: 'someone@else.example' });
+  await call('how', { site: at('plainform.localhost'), way: 'google', account: 'someone@else.example' }); admin(['add', at('plainform.localhost'), USER], PASS);
+  const typedBefore = posts.filter(p => p.carriedPassword).length, still = await on('plainform.localhost'), newPosts = posts.filter(p => p.carriedPassword).slice(typedBefore);
+  check('an agent\'s note never changes whether or where a password is typed', noNeed.result === 'not_needed' && !hows().some(h => h.origin === at('fb.localhost')) && hows().some(h => h.origin === at('plainform.localhost'))
+    && still.r.result === 'signed_in' && still.r.how === undefined && newPosts.length === 1 && newPosts[0].host === 'plainform.localhost', `${noNeed.result}; ${still.r.result}; typed on ${newPosts.map(p => p.host).join(', ')}`);
 
   // 7. A code after the password: the answer says where the page says it went.
   const [byEmail, byText, unsaid] = [await on('mail.localhost'), await on('text.localhost'), await on('code.localhost')];
@@ -282,7 +285,7 @@ try {
   check('asking for the list is not agent work, and is not written to the log', (await call('status')).idle >= st0 + 1 && !logged.includes('"cmd":"missing"'));
 
   // 9. Whatever was answered, no password went anywhere but its own site's form, and none is in a reply or the log.
-  const wrongPlace = posts.filter(p => p.carriedPassword && !['fb.localhost', 'account.apple.localhost', 'mail.localhost', 'text.localhost', 'code.localhost'].includes(p.host));
+  const wrongPlace = posts.filter(p => p.carriedPassword && !['fb.localhost', 'plainform.localhost', 'account.apple.localhost', 'mail.localhost', 'text.localhost', 'code.localhost'].includes(p.host));
   check('the password is in no reply and no log line, and reached only the sites it was saved for', !replies.some(r => r.includes(PASS)) && !logged.includes(PASS) && wrongPlace.length === 0, `${replies.length} replies; ${wrongPlace.map(p => p.host).join(', ')}`);
 } catch (e) { failed = true; console.error('FAIL the run itself broke: ' + (e.stack || e.message)); }
 finally {

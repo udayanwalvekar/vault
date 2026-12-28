@@ -395,6 +395,7 @@ const COMMANDS = {
     if (!origin) throw new Error('give the site as https://host: vault how https://site.example google you@example.com');
     if (was && !was.by) return { result: 'owners', origin, how: was.how, account: was.account, why: 'the owner has said how they sign in to this site, and an agent can\'t change that. If it is wrong, tell the owner' };
     if (way === 'off') { store.setHows([{ origin }]); return { forgotten: was ? 1 : 0, origin }; }
+    if (store.find(origin).length) return { result: 'not_needed', origin, why: 'a login is saved for this site and the vault types it, so there is nothing to note. A note is for a site you got into another way' };
     if (!NOTED.includes(way)) throw new Error(`an agent can note these ways in, once one of them got it in: ${NOTED.join(', ')}. Anything else about a site is the owner's to say (vault how in their own Terminal)`);
     if (acc !== undefined && !/^[\w.@+-]{1,80}$/.test(acc)) throw new Error('an account is a username or an email address');
     if (!was && store.hows().filter(h => h.by === 'agent').length >= 300) throw new Error('the vault holds 300 agents\' notes already; the owner can remove some with vault how <site> off');
