@@ -11,10 +11,10 @@
 // Every run of the real command is walled off from the real sudo, in a home of its own. Exits non-zero if a check fails.
 // PART=1 runs A, B and C; PART=2 runs D (tools/test.sh runs the two side by side). ONLY=A|B|C|D runs one kind.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { clean, closing, ending, fit, frame, lines, parse, Story, whatsNew, width, wrap } from '../cli/update.mjs';
+import { clean, closing, ending, fit, frame, HELD, lines, parse, Story, whatsNew, width, wrap } from '../cli/update.mjs';
 import { makeWorld, moved, NOTES, NO_SUDO, ROOT } from './screen-world.mjs';
 
 const DIR = process.env.TEST_DIR; if (!DIR || !DIR.startsWith('/')) { console.error('set TEST_DIR to the whole path of an empty scratch folder'); process.exit(2); }
@@ -98,6 +98,14 @@ function reader() {
   const ln = new Story({ now: () => 0 }); ln.out('@vault step answer Waiting'); ln.out('@vault ok it answers'); ln.out("@vault note Note: /usr/local/bin/vault is another program, so Vault's command is /Library/AgentVault/bin/vault"); ln.out('@vault end updated from=1.2.2 to=1.2.3'); ln.close(0);
   const shown = frame(ln, { cols: 80, whole: true }).map(l => l.map(x => x[0]).join(''));
   check('drawing: a note that comes when no part is running is not lost', shown.length === 3 && shown[1] === "    Note: /usr/local/bin/vault is another program, so Vault's command is" && shown[2] === '    /Library/AgentVault/bin/vault', shown.join('\n'));
+
+  // The part that cannot be interrupted: the root side says when it starts and ends.
+  const h = new Story({ now: () => 0 }); h.out('@vault step swap Putting Vault 1.2.3 in place and starting it'); const before = h.held; h.out('@vault hold on'); const during = h.held;
+  h.wait = HELD; const told = frame(h, { cols: 80, now: 0 }).map(l => l.map(x => x[0]).join(''));
+  h.out('@vault hold off'); const after = [h.held, h.settled, h.wait].join();
+  const afterIt = ending(h, { cmd: 'update', version: '1.2.2', stopped: 'Ctrl-C' }).more[0], notHeld = new Story(); notHeld.out('@vault step swap Putting');
+  check('the held part: the marks switch it on and off, and the line shows under the running part', before === false && during === true && told[1] === '    finishing this part first, so Vault is not left half changed' && after === 'false,true,' && parse('@vault hold perhaps').kind === 'unknown', told.join('\n') + after);
+  check('the held part: stopped after it says Vault is whole; stopped in a swap that was not held says what to do', /^Vault itself is whole/.test(afterIt) && /vault repair/.test(ending(notHeld, { cmd: 'update', version: '1.2.2', stopped: 'Ctrl-C' }).more[0]), afterIt);
 
   // Every ending, in plain words.
   const ends = (how, code, facts = {}, steps = ['@vault step ask Asking']) => { const st = new Story({ now: () => 0 }); for (const l of steps) st.out(l); if (how) st.out(`@vault end ${how} ${Object.entries(facts).map(([k, v]) => `${k}=${v}`).join(' ')}`); st.close(code); const e = ending(st, { cmd: 'update', version: '0.9.0' }); return (e.good ? 'good: ' : 'bad: ') + [e.main, ...e.details, ...e.more].join(' | '); };
@@ -215,6 +223,23 @@ echo reached-the-end > "$END"
   check('apply.sh: Ctrl-C during a download leaves no helper running behind it', left === '', 'still running: ' + left);
   if (left) try { process.kill(-cc.pid, 'SIGKILL'); } catch {}
 
+  // The hold: from guard to unguard a Ctrl-C, a closed window and a polite stop do nothing; afterwards they stop the
+  // script again, as before. Each is sent the way a terminal sends Ctrl-C: to everything the script started.
+  const hold = between('setup/apply.sh', 'hold'), stg = join(DIR, 'stg'); mkdirSync(stg, { recursive: true });
+  const held = (sig, env = {}) => new Promise(done => {
+    const f = join(DIR, `hold-${sig}.sh`), reached = join(DIR, `held-${sig}`); rmSync(reached, { force: true });
+    writeFileSync(f, 'set -euo pipefail\n' + progress + hold + `STAGE="${stg}"\nguard\n/bin/sleep 1.5\nunguard\necho "$SETTLED" > "${reached}"\n/bin/sleep 3\necho the-tail-ran-on >> "${reached}"\n`);
+    const c = spawn('/bin/bash', [f], { env: { PATH: '/usr/bin:/bin', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); let out = ''; c.stdout.on('data', d => out += d);
+    setTimeout(() => process.kill(-c.pid, sig), 500); setTimeout(() => { try { process.kill(-c.pid, sig); } catch {} }, 2300);
+    c.on('close', (code, by) => done({ code, by, out, reached: existsSync(reached) ? readFileSync(reached, 'utf8') : '' }));
+  });
+  for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
+    const r = await held(sig);
+    check(`apply.sh, ${sig} during the part that swaps the versions: held off; sent again afterwards it stops the script as before`, r.reached === '1\n' && r.by === sig && r.out === '', JSON.stringify(r));
+  }
+  const heldMarks = await held('SIGINT', { VAULT_SCREEN: '1' });
+  check('apply.sh, asked for the screen: says when the part that cannot be interrupted starts and ends', heldMarks.out === '@vault hold on\n@vault hold off\n' && heldMarks.reached === '1\n', JSON.stringify(heldMarks));
+
   // The stand-in Mac runs the real scripts: only the three folders they write to are moved.
   for (const f of ['setup/apply.sh', 'setup/vault-root.sh']) {
     const real = readFileSync(join(ROOT, f), 'utf8').split('\n'), there = moved(real.join('\n'), '/SB').split('\n');
@@ -235,6 +260,22 @@ function root(args, { env = {}, gone = false } = {}) {
   });
 }
 const seconds = t => t.replace(/ \(\d+s\)/g, '').replace(/It took \d+s\./, 'It took Ns.');
+// The root side with something sent to it mid-way, the way a terminal sends Ctrl-C: to everything the command started.
+// at 'swap': the old version is moved aside and the new one not yet in (the stand-in Mac pauses there). at 'early':
+// still checking. at 'apply': sent to apply.sh alone (for a signal it cannot hold off).
+function interrupted(args, sig, at, env = {}) {
+  return new Promise(done => {
+    const c = sandboxed(world.sudo, [world.root, ...args], { env: world.env(at === 'early' ? { FAKE_PACE: '1', FAKE_SLEEP: '', ...env } : { FAKE_SWAP_WAIT: '1.5', ...env }), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let out = '', err = '', sent = false; c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d);
+    const t = setInterval(() => {
+      if (sent || !(at === 'early' ? /Checking Node\.js and Google Chrome/.test(out) : world.swapping())) return;
+      sent = true;
+      setTimeout(() => { try { if (at === 'apply') process.kill(Number(execFileSync('/usr/bin/pgrep', ['-g', String(c.pid), '-f', 'setup/apply.sh'], { encoding: 'utf8' }).trim().split('\n')[0]), sig); else process.kill(-c.pid, sig); } catch {} }, 300);
+    }, 40);
+    c.on('close', code => { clearInterval(t); const log = join(world.STATE, 'update.log'); done({ code, out, err, sent, vault: world.answers(), stages: world.stages(), lock: existsSync(join(world.STATE, 'lock')), log: existsSync(log) ? readFileSync(log, 'utf8') : '' }); });
+  });
+}
+const whole = (r, version) => r.sent && r.vault && r.vault.version === version && r.vault.logins === 214 && r.stages.length === 0 && !r.lock;
 
 async function scripts() {
   // The first install, as the installer runs it: the plain lines.
@@ -281,7 +322,7 @@ async function scripts() {
   world.reset(); world.serve('0.0.2'); r = await root(['update', '--screen']);
   const kinds = r.out.trim().split('\n').map(l => l.split(' ').slice(1, l.startsWith('@vault step') || l.startsWith('@vault end') || l.startsWith('@vault more') ? 3 : 2).join(' '));
   check('update, asked for the screen: every line is a mark, in the order the work is done',
-    r.code === 0 && r.err === '' && r.out.trim().split('\n').every(l => l.startsWith('@vault ')) && kinds.join(',') === 'step ask,ok,more 7,step download,ok,more 6,step release,ok,step parts,note,note,ok,step program,ok,step account,ok,step swap,ok,step answer,ok,end updated'
+    r.code === 0 && r.err === '' && r.out.trim().split('\n').every(l => l.startsWith('@vault ')) && kinds.join(',') === 'step ask,ok,more 7,step download,ok,more 6,step release,ok,step parts,note,note,ok,step program,ok,step account,ok,step swap,hold,ok,step answer,hold,ok,end updated'
     && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && world.version() === '0.0.2', r.out + r.err);
 
   // Nobody reading (the screen was closed or killed): the update still goes through, and so does putting back.
@@ -295,10 +336,32 @@ async function scripts() {
   r = await root(['update', '--screen']);
   check('a failed update: the part that failed, the old version put back, and how it ended, as marks',
     r.code === 1 && world.version() === '0.0.1' && world.running() && /\n@vault bad The new version did not answer with every login \(before: 214, after: none\)\n@vault step back Putting the old version back\n@vault ok The old version is running again\.\n@vault end kept to=0\.0\.3 logins=214\n$/.test(r.out), r.out + r.err);
-  check('a failed update: the gateway\'s last lines reach the terminal without their control characters', /broken on purpose/.test(r.err) && !r.err.includes(ESC) && !r.err.includes('\x07') && !/^@vault/m.test(r.out.replace(/^@vault (step|ok|more|bad|end|note|bytes) .*$/gm, '')), JSON.stringify(r.err));
+  check('a failed update: the gateway\'s last lines reach the terminal without their control characters', /broken on purpose/.test(r.err) && !r.err.includes(ESC) && !r.err.includes('\x07') && !/^@vault/m.test(r.out.replace(/^@vault (step|ok|more|bad|end|note|bytes|hold) .*$/gm, '')), JSON.stringify(r.err));
   world.reset(); world.oldUpdater(); world.serve('0.0.3'); r = await root(['update']);
   check('a failed update under 0.9.0\'s updater: plain words say what happened and that the old version is back',
     r.code === 1 && world.version() === '0.0.1' && (r.out + r.err).split('\n').every(l => l.length <= 79) && /6 of 6 {2}Waiting for Vault 0\.0\.3 to answer\nPutting the old version back\n {8}The old version is running again\./.test(r.out) && /^The new version did not answer with every login \(before: 214, after: none\)\nIts last errors:\n.*broken on purpose/.test(r.err) && !/@vault/.test(r.out), r.out + r.err);
+
+  // Interrupted while the versions are being swapped: it cannot be, and Vault ends whole, of one version or the other.
+  for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
+    world.reset(); world.serve('0.0.2'); r = await interrupted(['update', '--screen'], sig, 'swap');
+    check(`update, ${sig} while the versions are being swapped: not interrupted; the new version is in, answers with every login, and is logged`, r.code === 0 && whole(r, '0.0.2') && /\n@vault step swap [^\n]*\n@vault hold on\n/.test(r.out) && /\n@vault hold off\n@vault ok it answers: 214 saved logins\n@vault end updated /.test(r.out) && /updated 0\.0\.1 -> 0\.0\.2\n$/.test(r.log), JSON.stringify(r));
+  }
+  world.reset(); world.serve('0.0.3'); r = await interrupted(['update', '--screen'], 'SIGINT', 'swap');
+  check('a failing update, Ctrl-C while the versions are being swapped: the old version is put back and answers with every login', r.code === 1 && whole(r, '0.0.1') && /\n@vault end kept to=0\.0\.3 logins=214\n$/.test(r.out), JSON.stringify(r));
+  world.reset(); r = await interrupted(['repair', '--screen'], 'SIGTERM', 'swap');
+  check('repair, a polite stop while the versions are being swapped: not interrupted; it answers with every login', r.code === 0 && whole(r, '0.0.1') && /\n@vault end repaired version=0\.0\.1 logins=214\n$/.test(r.out), JSON.stringify(r));
+  world.reset(); world.serve('0.0.2'); const started = readFileSync(join(world.SB, 'launchd/club.udayan.agent-vault.t'), 'utf8'), folder = statSync(world.APP).ino;
+  r = await interrupted(['update', '--screen'], 'SIGINT', 'early');
+  check('update, Ctrl-C before the versions are swapped: it stops, as before, and nothing has changed', r.code !== 0 && whole(r, '0.0.1') && !/hold on|step swap/.test(r.out) && statSync(world.APP).ino === folder && readFileSync(join(world.SB, 'launchd/club.udayan.agent-vault.t'), 'utf8') === started, JSON.stringify(r));
+  // Stopped all the same in that stretch, by something it cannot hold off: the way out puts the old version back.
+  world.reset(); world.serve('0.0.2'); r = await interrupted(['update', '--screen'], 'SIGUSR1', 'apply');
+  check('apply.sh stopped in the middle of the swap by something it cannot hold off: the old version is put back and started before the stage folder goes', r.code === 1 && whole(r, '0.0.1') && /Putting the old version back\./.test(r.err), JSON.stringify(r));
+  world.reset(); world.serve('0.0.2'); r = await interrupted(['update', '--screen'], 'SIGUSR1', 'apply', { FAKE_NO_PUT_BACK: '1' });
+  check('... and if the old version cannot be put back, its folder is kept, never deleted', r.code === 1 && r.stages.length === 1 && existsSync(join(r.stages[0], 'old/VERSION')) && readFileSync(join(r.stages[0], 'old/VERSION'), 'utf8') === '0.0.1\n' && r.err.includes(`It is kept in ${r.stages[0]}/old`), JSON.stringify(r));
+  // The hourly job: stopped politely in the swap (a shutdown), it finishes, and prints what it always prints.
+  world.reset(); world.serve('0.0.2'); const calm = await root(['update', '--background']);
+  world.reset(); world.serve('0.0.2'); r = await interrupted(['update', '--background'], 'SIGTERM', 'swap');
+  check('the hourly job, stopped politely while the versions are being swapped: finishes, and prints exactly what it prints undisturbed', r.code === 0 && whole(r, '0.0.2') && seconds(r.out) === seconds(calm.out) && r.err === calm.err && calm.code === 0, r.out + r.err);
 
   // A newer Node.js to download, Chrome too old, repair.
   world.reset(); world.serve('0.0.4'); r = await root(['update', '--screen']);
@@ -355,11 +418,12 @@ class Term {
 }
 // The real `vault <args>` of the stand-in Mac. tty: inside a terminal of that size. keys: [[after ms, text]] typed in.
 // Resolves when it ends, with what it drew (term), every byte (raw) and the exit code.
-function vault(args, { cols = 80, rows = 30, env = {}, keys = [], tty = true, pipe = false, shell = false, until = null } = {}) {
+function vault(args, { cols = 80, rows = 30, env = {}, keys = [], tty = true, pipe = false, shell = false, command = null, until = null } = {}) {
   const run = world.env({ TERM: 'xterm-256color', COLORTERM: 'truecolor', ...env });
   if (!run.HOME.startsWith(world.SB)) throw new Error('refusing to run outside the scratch home');
   // pipe: its output goes through another program, on a terminal. shell: args are for /bin/sh, which stays behind it.
-  const cmd = shell ? ['/bin/sh', ...args] : pipe ? ['/bin/bash', '-c', '"$0" "$@" | /bin/cat; exit ${PIPESTATUS[0]}', world.vault, ...args] : [world.vault, ...args];
+  // command: something other than `vault` (the root side by itself, as 0.9.0's `vault update` runs it).
+  const cmd = command ? [...command, ...args] : shell ? ['/bin/sh', ...args] : pipe ? ['/bin/bash', '-c', '"$0" "$@" | /bin/cat; exit ${PIPESTATUS[0]}', world.vault, ...args] : [world.vault, ...args];
   const c = tty ? sandboxed(PTY, [String(cols), String(rows), ...cmd], { env: run, stdio: ['pipe', 'pipe', 'pipe'] })
     : sandboxed(cmd[0], cmd.slice(1), { env: run, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const term = new Term(cols, rows), now = { raw: '', term, child: c };   // `until` hears every piece, and `now` keeps up
@@ -422,6 +486,28 @@ async function command() {
   check('vault update with NO_COLOR in a 60-column window, the new version fails: long reasons are broken at spaces, not by the window', r.code === 1 && !r.raw.includes(ESC) && !r.term.wrapped && /\n {4}failed( \(\d+s\))?: The new version did not answer with every\s+login \(before: 214, after:\s+none\)\n/.test(r.text) && /\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1\s+back\n/.test(r.text) && r.text.split('\n').every(l => width(l) <= 59), r.text);
   world.reset(); world.serve('0.0.2'); r = await vault(['update'], { tty: false });
   check('vault update with no terminal at all (an agent): refuses before anything is asked, as before', r.code === 1 && /only in their own Terminal\. Nothing was asked and nothing changed\./.test(r.raw) && world.version() === '0.0.1', r.raw);
+
+  // Ctrl-C while the versions are being swapped (the stand-in Mac pauses there): nothing stops. The screen says why,
+  // once, and goes on to the real ending.
+  const SWAP = { FAKE_SWAP_WAIT: '2' };
+  const atSwap = extra => {   // presses Ctrl-C twice once the swap has begun, and keeps the screen as it was when the line showed
+    let cur = null, shown = '';
+    const t = setInterval(() => { if (!cur || !world.swapping()) return; clearInterval(t); const press = () => { try { cur.child.stdin.write('\x03'); } catch {} }; setTimeout(press, 300); setTimeout(press, 900); }, 40); t.unref();
+    return { get shown() { return shown; }, until: now => { cur = now; if (!shown && now.term.text.includes(HELD)) shown = now.term.text; }, ...extra };
+  };
+  world.reset(); world.serve('0.0.2'); let k = atSwap({ env: SWAP }); r = await vault(['update'], k);
+  check('Ctrl-C while the versions are being swapped: the screen says "finishing this part first" under the running part', /\n {2}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Putting Vault 0\.0\.2 in place and starting it +\d+s\n {4}finishing this part first, so Vault is not left half changed\n/.test(k.shown), k.shown || r.text);
+  check('Ctrl-C while the versions are being swapped: it goes on to the real ending, with the new version answering and the cursor back', r.code === 0 && !r.term.hidden && !r.term.wrapped && /\n {2}✓ Updated Vault 0\.0\.1 → 0\.0\.2 {2}· 214 saved logins {2}· \d+s\n/.test(r.text) && !r.text.includes(HELD) && !/Stopped/.test(r.text) && world.answers()?.version === '0.0.2' && world.answers()?.logins === 214, `exit ${r.code}\n${r.text}`);
+  world.reset(); world.serve('0.0.2'); k = atSwap({ env: { ...SWAP, NO_COLOR: '1' } }); r = await vault(['update'], k);
+  check('the same in plain lines (NO_COLOR): the line is said once, however often Ctrl-C is pressed, and the update finishes', r.code === 0 && !r.raw.includes(ESC) && r.raw.split(HELD).length === 2 && /\nPutting Vault 0\.0\.2 in place and starting it\r?\n(\^C)? {4}finishing this part first, so Vault is not left half changed\r?\n/.test(r.raw) && /Updated Vault 0\.0\.1 → 0\.0\.2/.test(r.raw) && world.answers()?.version === '0.0.2', JSON.stringify(r.raw.slice(-900)));
+  world.reset(); world.serve('0.0.3'); k = atSwap({ env: SWAP }); r = await vault(['update'], k);
+  check('a failing update, Ctrl-C while the versions are being swapped: it says so, puts the old version back, and that one answers', r.code === 1 && k.shown !== '' && /\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1 back\n/.test(r.text) && !/Stopped/.test(r.text) && !r.term.hidden && world.answers()?.version === '0.0.1' && world.answers()?.logins === 214, `exit ${r.code}\n${r.text}`);
+  world.reset(); k = atSwap({ env: SWAP }); r = await vault(['repair'], k);
+  check('vault repair, Ctrl-C while the versions are being swapped: it says so and finishes', r.code === 0 && k.shown !== '' && /\n {2}✓ Vault 0\.0\.1 is back in place {2}· 214 saved logins {2}· \d+s$/.test(r.text) && world.answers()?.version === '0.0.1', `exit ${r.code}\n${r.text}`);
+  // The next real update has no screen: 0.9.0's updater hands the terminal straight to apply.sh. There a small
+  // watcher says the line.
+  world.reset(); world.oldUpdater(); world.serve('0.0.2'); k = atSwap({ env: SWAP, command: [world.sudo, world.root] }); r = await vault(['update'], k);
+  check('0.9.0\'s updater at a terminal, Ctrl-C while the versions are being swapped: the plain lines say it once, and the update finishes', r.code === 0 && r.raw.split(HELD).length === 2 && /\n5 of 6 {2}Putting Vault 0\.0\.2 in place and starting it\r?\n(\^C)? {8}finishing this part first, so Vault is not left half changed\r?\n/.test(r.raw) && /Vault 0\.0\.2 is in place \(it was 0\.0\.1\): 214 saved logins\./.test(r.raw) && world.answers()?.version === '0.0.2' && world.stages().length === 0, JSON.stringify(r.raw.slice(-700)));
 
   // The tests' stand-in for sudo counts for nothing where the program's folder is root's, as an installed vault's is.
   const mark = join(DIR, 'stand-in-ran'), fake = join(DIR, 'not-sudo'); writeFileSync(fake, `#!/bin/sh\necho ran > "${mark}"\necho "@vault end newest version=6.6.6"\n`, { mode: 0o755 });

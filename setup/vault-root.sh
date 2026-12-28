@@ -63,6 +63,7 @@ take_lock() {
 repair() {
   local R; R=$(mktemp -d /Library/.AgentVault-repair.XXXXXX)
   cp "$APP/setup/apply.sh" "$R/apply.sh"
+  trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
   local rc=0; VAULT_SCREEN=$SCREEN /bin/bash "$R/apply.sh" --release "$APP/release" --repair ${INST:+--instance "$INST"} || rc=$?
   rm -rf "$R"; return $rc
 }
@@ -109,6 +110,7 @@ update() {
     mark ok "it matches its signed manifest"
     # The new release's own apply step runs (it is signed); it checks everything again against the pinned keys.
     mkdir "$W/x"; tar -xzf "$W/vault-$v.tar.gz" -C "$W/x" --no-same-owner setup/apply.sh
+    trap : INT HUP TERM   # apply.sh decides when it can be stopped; this script waits for it, whatever is sent
     if VAULT_SCREEN=$SCREEN /bin/bash "$W/x/setup/apply.sh" --release "$W" ${INST:+--instance "$INST"}; then log "updated $cur -> $v"; else log "update to $v failed; $cur kept"; return 1; fi
   elif version_lt "$(chrome_version "$APP/chrome/Google Chrome.app")" "$(chrome_version "/Applications/Google Chrome.app")"; then
     # Chrome updated itself to a newer version: give the vault's browser the same fixes. (Never an older one.)

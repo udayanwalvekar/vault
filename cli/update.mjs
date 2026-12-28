@@ -15,6 +15,8 @@
 //   - A line it does not know is shown as a note; a mark it does not know is ignored. So a newer updater under this
 //     screen, or this one under an older, still reads fine.
 //   - Reading never stops, whatever happens to the drawing, and the cursor is always given back.
+//   - While the root side is swapping the old version for the new one it cannot be interrupted (it says
+//     "@vault hold on"). A Ctrl-C then does not end this screen either: it says why nothing stops, and goes on.
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -26,6 +28,7 @@ const teal = colour(TEAL), sky = colour(SKY), amber = colour(AMBER);
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const LONGEST = 2000;   // a line from the root side is cut here
 const VERSION = /^\d+\.\d+\.\d+$/;
+export const HELD = 'finishing this part first, so Vault is not left half changed';   // said when Ctrl-C comes during the swap
 
 // ---- text from outside ----
 
@@ -84,6 +87,7 @@ export function parse(line) {
   if (kind === 'step') { const s = /^([a-z0-9_-]{1,24}) +(.+)$/.exec(rest); return s ? { kind, id: s[1], words: s[2].slice(0, 200) } : { kind: 'unknown' }; }
   if (kind === 'ok' || kind === 'bad' || kind === 'note') return { kind, words: rest.slice(0, 400) };
   if (kind === 'bytes') { const b = /^(\d{1,15}) (\d{1,15})$/.exec(rest); return b ? { kind, got: Number(b[1]), total: Number(b[2]) } : { kind: 'unknown' }; }
+  if (kind === 'hold') return rest === 'on' || rest === 'off' ? { kind, on: rest === 'on' } : { kind: 'unknown' };
   if (kind === 'more') return /^\d{1,2}$/.test(rest) ? { kind, n: Number(rest) } : { kind: 'unknown' };
   if (kind === 'end') {
     const [how, ...pairs] = rest.split(/ +/); if (!/^[a-z-]{1,24}$/.test(how || '')) return { kind: 'unknown' };
@@ -105,6 +109,9 @@ export class Story {
     this.facts = {};
     this.errors = [];       // the root side's error output, cleaned
     this.loose = [];        // notes that came while no part was running (apply.sh's closing "Note: ..." lines)
+    this.held = false;      // the root side is in the part that cannot be interrupted
+    this.settled = false;   // ... and has come out of it: a whole Vault is in place and has answered
+    this.wait = '';         // what to say under the running part after a Ctrl-C that was held off
     this.began = null;      // when the first line came
     this.code = null;       // the exit code, once it has ended
   }
@@ -134,6 +141,7 @@ export class Story {
     } else if (m.kind === 'bytes') {
       const s = this.running; if (s) { s.bytes = { got: m.got, total: m.total }; this.on({ type: 'bytes', step: s }); }
     } else if (m.kind === 'more') this.more = m.n;
+    else if (m.kind === 'hold') { this.held = m.on; if (!m.on) { this.settled = true; this.wait = ''; } }
     else if (m.kind === 'end') { this.how = m.how; Object.assign(this.facts, m.facts); }
   }
   _note(words) {
@@ -149,7 +157,7 @@ export class Story {
   }
   // The root side has ended. A part still running finished with it: done if all went well, failed if not.
   close(code) {
-    this.code = code;
+    this.code = code; this.held = false; this.wait = '';
     const s = this._close(code === 0 ? 'ok' : 'bad'); if (s) this.on({ type: s.state, step: s });
     if (code !== 0 && this.steps.length && !this.steps.some(x => x.state === 'bad')) this.steps[this.steps.length - 1].state = 'bad';
   }
@@ -178,9 +186,11 @@ export function ending(story, { cmd, version, stopped = '' }) {
   const bad = (main, ...more) => ({ good: false, main, details: [], more });
   const good = (main, ...details) => ({ good: true, main, details: details.filter(Boolean), more: [] });
   const ran = cmd === 'repair' ? 'vault repair' : 'vault update';
-  // Stopped by hand. Up to the point where the old version is stopped, nothing on this Mac has changed.
+  // Stopped by hand. Up to the point where the old version is stopped, nothing on this Mac has changed. After the
+  // part that swaps the versions, a whole Vault is in place and has answered. In between it cannot be stopped at all,
+  // unless the root side is an older one that does not hold: then say what to do if it went wrong.
   const early = story.steps.every(s => ['ask', 'download', 'release', 'parts', 'program'].includes(s.id));
-  if (stopped) return bad(`Stopped before it finished (${stopped})`, early ? 'Nothing changed.' : 'If Vault does not answer now, run: vault repair');
+  if (stopped) return bad(`Stopped before it finished (${stopped})`, early ? 'Nothing changed.' : story.settled ? 'Vault itself is whole: the part that changes it had finished, and it answers.' : 'If Vault does not answer now, run: vault repair');
   const failed = story.code !== 0;
   switch (story.how) {
     case 'updated': if (!failed) return good(`Updated Vault ${[ver(f.from) || here, ver(f.to)].filter(Boolean).join(' → ')}`, logins(f.logins), secs); break;
@@ -238,14 +248,14 @@ function row(s, { W, now, tick }) {
 function under(s, story, { W, now, whole }) {
   const out = [];
   if (s.state === 'run') {
-    if (s.bytes) {
+    if (s.bytes && !story.wait) {
       const { got, total } = s.bytes, known = total > 0 && got <= total, bw = Math.max(8, Math.min(24, W - 40));
       const words = known ? `${size(got)} of ${size(total)}` : `${size(got)} so far`;
       const lead = s.note && width(s.note) + 2 + (known ? bw + 2 : 0) + width(words) <= W - 4 ? s.note + '  ' : '';   // what is being fetched, if there is room
       out.push([['    ' + lead, DIM], ...(known ? [...meter(got / total, bw), ['  ', '']] : []), [fit(words, W - 6 - (known ? bw : 0)), DIM]]);
     } else {
-      const note = s.note || (story.errors.length && !story.steps.some(x => x.state === 'bad') ? story.errors[story.errors.length - 1] : '') || hint(s, now);
-      if (note) out.push([['    ' + fit(note, W - 4), DIM]]);
+      const note = story.wait || s.note || (story.errors.length && !story.steps.some(x => x.state === 'bad') ? story.errors[story.errors.length - 1] : '') || hint(s, now);
+      if (note) out.push([['    ' + fit(note, W - 4), story.wait ? '' : DIM]]);
     }
   } else if (s.state === 'bad') {
     const first = story.steps.find(x => x.state === 'bad') === s;
@@ -361,7 +371,13 @@ export function run({ app, cmd, version, sudo = '/usr/bin/sudo', out = process.s
     };
     // Ctrl-C reaches the root side too (the terminal sends it to both), so it ends by itself: wait a moment for that.
     // Anything else that ends us: the cursor goes back, and the root side carries on with nobody reading.
-    const onSignal = {}; for (const sig of Object.keys(SIGNALS)) onSignal[sig] = () => { if (stopped) return; stopped = sig; if (sig === 'SIGINT' && child && code === null) setTimeout(finish, 1500); else finish(); };
+    // While the root side holds (it is swapping the versions and cannot be interrupted), neither does this: it says so
+    // once, under the running part, and carries on to the real ending.
+    const onSignal = {}; for (const sig of Object.keys(SIGNALS)) onSignal[sig] = () => {
+      if (stopped) return;
+      if (story.held && code === null) { if (!story.wait) { story.wait = HELD; if (screen) redraw(); else tell('    ', HELD); } return; }
+      stopped = sig; if (sig === 'SIGINT' && child && code === null) setTimeout(finish, 1500); else finish();
+    };
     for (const sig of Object.keys(SIGNALS)) process.on(sig, onSignal[sig]);
     process.on('exit', giveBack);
 

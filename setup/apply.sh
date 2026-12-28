@@ -31,6 +31,7 @@ umask 022
 trap '' PIPE
 SCREEN=${VAULT_SCREEN:-} STEPS=6 STEP_N=0 STEP_AT=0 STEP_OPEN='' BEGAN=$SECONDS
 CUR='' WAS=''   # the version here before this run, if there is one; WAS only when this run changes it
+SETTLED=''      # set once a whole Vault is in place and has answered: only then may the old version be thrown away
 say() { ( printf '%s\n' "$*" 2>/dev/null ) || true; }
 warn() { ( printf '%s\n' "$*" >&2 2>/dev/null ) || true; }
 ok() {   # ok [what was found]: the part that was running is done
@@ -166,7 +167,17 @@ stop() {
 status_of() { VAULT_SOCK="$RUN/gateway.sock" "$1/node" "$1/cli/vault.mjs" status 2>/dev/null || true; }
 
 STAGE=$(mktemp -d /Library/.AgentVault-stage.XXXXXX)   # root only (mktemp makes it 700)
-trap 'rm -rf "$STAGE"' EXIT
+leave() {   # on every way out: the stage folder goes, but never with the only copy of a working Vault in it
+  if [ -z "$SETTLED" ] && [ -d "$STAGE/old" ]; then
+    # This script was stopped while the old version was moved aside and no new one had answered yet.
+    trap '' INT HUP TERM QUIT
+    warn "Vault: stopped before the new version was in place and answering. Putting the old version back."
+    put_back || true
+    if [ -d "$STAGE/old" ]; then warn "Vault: the old version could not be put back. It is kept in $STAGE/old"; return 0; fi
+  fi
+  rm -rf "$STAGE"
+}
+trap leave EXIT
 
 [ -z "$SCREEN" ] || say "@vault more $STEPS"
 step release "Checking the release"
@@ -316,6 +327,43 @@ answers() {   # wait up to a minute for the gateway to answer, with version $1 (
   done
   return 1
 }
+# --- hold: begin (test/screen.mjs runs these lines as they are) ---
+# The part that follows stops the old version and puts the new one in its place. Stopped half way, it would leave no
+# Vault at all. So from here until the new version has answered (or the old one is back and has answered), Ctrl-C,
+# a closed window and a polite stop are not acted on, by this script or by anything it runs. They work again
+# afterwards. Someone who presses Ctrl-C meanwhile is told why nothing stops: by the screen if there is one, and at
+# a plain terminal by a small watcher (bash cannot do both, hold a signal off and hear it, so Vault's own Node.js
+# does the hearing). The watcher only prints; it ends when the part does, or by itself.
+guard() {
+  trap '' INT HUP TERM QUIT
+  if [ -n "$SCREEN" ]; then say "@vault hold on"
+  elif [ -t 1 ] && [ -x "$STAGE/app/node" ]; then
+    : > "$STAGE/guarded"
+    "$STAGE/app/node" -e '
+      const fs = require("fs"), flag = process.argv[1], script = Number(process.argv[2]); let said = false;
+      const say = () => { if (said) return; said = true; try { fs.writeSync(1, "        finishing this part first, so Vault is not left half changed\n"); } catch (e) {} };
+      ["SIGINT", "SIGHUP", "SIGTERM"].forEach(s => process.on(s, say));
+      setInterval(() => { let on = fs.existsSync(flag); try { process.kill(script, 0); } catch (e) { on = false; } if (!on) process.exit(0); }, 200);
+      setTimeout(() => process.exit(0), 300000);
+    ' "$STAGE/guarded" $$ </dev/null 2>/dev/null &
+  fi
+}
+unguard() {   # a whole Vault is in place and has answered
+  SETTLED=1
+  rm -f "$STAGE/guarded"
+  [ -z "$SCREEN" ] || say "@vault hold off"
+  trap - INT HUP TERM QUIT
+}
+# --- hold: end ---
+put_back() {   # the old version, out of the stage folder and back in its place, and started
+  stop "$LABEL"; rm -rf "$STAGE/failed"
+  if [ -e "$APP" ]; then mv "$APP" "$STAGE/failed" || true; fi
+  if [ -n "$KEEP_CHROME" ] && [ ! -e "$STAGE/old/chrome" ]; then   # the kept Chrome goes back with the old version
+    for c in "$STAGE/failed/chrome" "$STAGE/app/chrome"; do if [ -e "$c" ]; then mv "$c" "$STAGE/old/chrome" || true; break; fi; done
+  fi
+  mv "$STAGE/old" "$APP"
+  bootstrap_gw || true
+}
 rollback() {
   STEPS=0   # what follows is no longer one of the six parts
   bad "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none})"
@@ -324,13 +372,7 @@ rollback() {
   tail -5 "$DATA/gateway.err" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 2>/dev/null || true
   if [ -d "$STAGE/old" ]; then
     step back "Putting the old version back"
-    stop "$LABEL"; rm -rf "$STAGE/failed"
-    if [ -e "$APP" ]; then mv "$APP" "$STAGE/failed" || true; fi
-    if [ -n "$KEEP_CHROME" ] && [ ! -e "$STAGE/old/chrome" ]; then   # the kept Chrome goes back with the old version
-      for c in "$STAGE/failed/chrome" "$STAGE/app/chrome"; do if [ -e "$c" ]; then mv "$c" "$STAGE/old/chrome" || true; break; fi; done
-    fi
-    mv "$STAGE/old" "$APP"
-    bootstrap_gw || true
+    put_back
     if answers "$(cat "$APP/VERSION" 2>/dev/null || true)"; then ok "The old version is running again."; finish kept "to=$V" "logins=${BEFORE:-}"
     else bad "The old version did not answer either. Run: vault repair"; finish broken "to=$V"; fi
   fi
@@ -338,6 +380,7 @@ rollback() {
 }
 BEFORE=$(status_of "$APP" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
 AFTER=''
+guard   # from here until unguard (or the end of rollback): not to be interrupted
 stop "$LABEL"
 if [ -d "$APP" ]; then mv "$APP" "$STAGE/old"; fi
 { [ -z "$KEEP_CHROME" ] || mv "$STAGE/old/chrome" "$STAGE/app/chrome"; } && mv "$STAGE/app" "$APP" || rollback
@@ -381,6 +424,7 @@ OUT=''
 answers "$V" || rollback
 AFTER=$(printf '%s' "$OUT" | sed -n 's/.*"logins":\([0-9]*\).*/\1/p')
 if [ -n "$BEFORE" ] && [ "${AFTER:-0}" -lt "$BEFORE" ]; then rollback; fi
+unguard
 ok "it answers: ${AFTER:-0} saved logins"
 
 # The hourly self-update check. Its plist never changes, and it is never restarted here, because an update runs

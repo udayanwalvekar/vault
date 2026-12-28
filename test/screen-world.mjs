@@ -12,7 +12,7 @@
 // Nothing here can reach the real vault: the paths are inside the scratch folder, the real sudo is never called, and
 // the stand-ins refuse to load anywhere but a folder this file made.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,13 @@ sleep() { if [ -n "\${FAKE_SLEEP:-}" ]; then [ "$FAKE_SLEEP" = 0 ] || /bin/sleep
 id() { if [ "\${1:-}" = -u ]; then echo 0; else /usr/bin/id "$@"; fi; }
 stat() { if [ "\${1:-}" = -f ] && [ "\${2:-}" = %u ]; then echo 0; else /usr/bin/stat "$@"; fi; }
 chown() { :; }
+mv() {   # the real mv. A test can make the swap wait at its most exposed moment (the old version moved aside, the
+  # new one not yet in), and can make putting the old version back fail.
+  local last=''; for last in "$@"; do :; done
+  case "\${1:-}" in */old) if [ -n "\${FAKE_NO_PUT_BACK:-}" ]; then echo "mv: rename \$1 to \$last: Operation not permitted" >&2; return 1; fi ;; esac
+  /bin/mv "$@" || return $?
+  case "$last" in */old) if [ -n "\${FAKE_SWAP_WAIT:-}" ]; then : > "$SB/swapping"; /bin/sleep "$FAKE_SWAP_WAIT"; fi ;; esac
+}
 sudo() { :; }   # never the real one
 find() { local a; for a in "$@"; do [ "$a" != -user ] || return 0; done; /usr/bin/find "$@"; }   # "owned by someone other than root?": no
 dscl() {   # dscl . -read|-create|-search|-delete <path> [attribute] [value], kept as files
@@ -136,6 +143,11 @@ export function openWorld(dir) {
     tamper(v) { world.serve(v); const f = join(REL, 'latest/download/manifest.json'); writeFileSync(f, readFileSync(f, 'utf8').replace(`"version":"${v}"`, '"version":"9.9.9"')); },
     version: () => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return ''; } },
     running: () => existsSync(join(SB, 'launchd/club.udayan.agent-vault.t')),
+    // Stage folders an update left behind (there should be none), and the moment a paused swap has reached.
+    stages: () => readdirSync(join(SB, 'Library')).filter(n => n.startsWith('.AgentVault-stage.')).map(n => join(SB, 'Library', n)),
+    swapping: () => existsSync(join(SB, 'swapping')),
+    // What the gateway answers right now: { version, logins }, or null if no Vault is in place and running.
+    answers: () => { try { const s = JSON.parse(execFileSync(join(APP, 'node'), [join(APP, 'cli/vault.mjs'), 'status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); return { version: s.version, logins: s.logins }; } catch { return null; } },
     offline(on) { if (on) writeFileSync(join(SB, 'offline'), ''); else rmSync(join(SB, 'offline'), { force: true }); },
     busy(on) { if (on) mkdirSync(join(STATE, 'lock'), { recursive: true }); else rmSync(join(STATE, 'lock'), { recursive: true, force: true }); },
     chrome(v) { setChrome(join(SB, 'Applications/Google Chrome.app'), v); setChrome(join(APP, 'chrome/Google Chrome.app'), v); },
@@ -150,7 +162,7 @@ export function openWorld(dir) {
     reset() {
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) rmSync(join(SB, d), { recursive: true, force: true });
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) if (existsSync(join(SB, 'snap', d))) execFileSync('/bin/cp', ['-Rc', join(SB, 'snap', d), join(SB, d)]);
-      for (const f of ['offline', 'tabs', 'idle']) rmSync(join(SB, f), { force: true });
+      for (const f of ['offline', 'tabs', 'idle', 'swapping']) rmSync(join(SB, f), { force: true });
       writeFileSync(join(SB, 'launchd/club.udayan.agent-vault.t'), String(Math.floor(Date.now() / 1000)) + '\n'); world.serve('0.0.1');
     },
   };
@@ -204,7 +216,7 @@ export function makeWorld(dir, { node = process.execPath, logins = 214, nodeMB =
   w('sudo', `#!/bin/bash
 # A stand-in for sudo (test/screen-world.mjs): the root side runs as you, inside ${SB}.
 if [ -n "\${FAKE_ASK:-}" ]; then printf 'Password:' > /dev/tty; IFS= read -rs _ < /dev/tty || true; printf '\\n' > /dev/tty; fi
-exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_PACE="\${FAKE_PACE:-}" FAKE_SLEEP="\${FAKE_SLEEP-0}" FAKE_BOOT="\${FAKE_BOOT:-}" /bin/bash "$@"
+exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_PACE="\${FAKE_PACE:-}" FAKE_SLEEP="\${FAKE_SLEEP-0}" FAKE_BOOT="\${FAKE_BOOT:-}" FAKE_SWAP_WAIT="\${FAKE_SWAP_WAIT:-}" FAKE_NO_PUT_BACK="\${FAKE_NO_PUT_BACK:-}" /bin/bash "$@"
 `, 0o755);
 
   const world = openWorld(SB), APP = world.APP;
