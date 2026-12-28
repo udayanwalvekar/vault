@@ -211,7 +211,7 @@ case "$cmd" in
       | admin import
     ;;
   update)
-    if [ "${1:-}" = --screen ]; then SCREEN=1; trap '' PIPE; shift; fi   # --screen: said by `vault update`, never by the self-update job
+    if [ "${1:-}" = --screen ]; then SCREEN=1; shift; fi   # --screen: said by `vault update`, never by the self-update job
     update "${1:-}"
     ;;
   updates)
@@ -223,7 +223,7 @@ case "$cmd" in
     esac
     ;;
   repair)
-    if [ "${1:-}" = --screen ]; then SCREEN=1; trap '' PIPE; fi
+    if [ "${1:-}" = --screen ]; then SCREEN=1; fi
     take_lock; trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT; repair
     ;;
   uninstall)

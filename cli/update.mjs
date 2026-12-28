@@ -104,6 +104,7 @@ export class Story {
     this.how = null;        // how it ended, in the root side's word: updated, newest, kept, offline ...
     this.facts = {};
     this.errors = [];       // the root side's error output, cleaned
+    this.loose = [];        // notes that came while no part was running (apply.sh's closing "Note: ..." lines)
     this.began = null;      // when the first line came
     this.code = null;       // the exit code, once it has ended
   }
@@ -119,7 +120,7 @@ export class Story {
     const m = parse(line);
     if (!m) {   // just words: a note for the part that is running. After the ending is known they add nothing.
       const words = clean(line).trim(); if (!words || this.how) return;
-      const s = this.running; if (s) s.note = words; this.on({ type: 'note', words }); return;
+      this._note(words); return;
     }
     if (m.kind === 'step') {
       const was = this._close('ok'); if (was) this.on({ type: 'ok', step: was });
@@ -129,11 +130,16 @@ export class Story {
     } else if (m.kind === 'ok' || m.kind === 'bad') {
       const s = this._close(m.kind, m.words); if (s) this.on({ type: m.kind, step: s });
     } else if (m.kind === 'note') {
-      const s = this.running; if (s) { s.note = m.words; s.bytes = null; } this.on({ type: 'note', words: m.words });
+      if (m.words) this._note(m.words);
     } else if (m.kind === 'bytes') {
       const s = this.running; if (s) { s.bytes = { got: m.got, total: m.total }; this.on({ type: 'bytes', step: s }); }
     } else if (m.kind === 'more') this.more = m.n;
     else if (m.kind === 'end') { this.how = m.how; Object.assign(this.facts, m.facts); }
+  }
+  _note(words) {
+    const s = this.running;
+    if (s) { s.note = words; s.bytes = null; } else if (this.loose.length < 8) this.loose.push(words);
+    this.on({ type: 'note', words });
   }
   err(line) {
     this._first();
@@ -254,6 +260,7 @@ function under(s, story, { W, now, whole }) {
 export function frame(story, { cols = 80, now = Date.now(), tick = 0, whole = false } = {}) {
   const W = Math.max(24, Math.min(cols - 1, 78)), out = [];
   for (const s of story.steps) { out.push(row(s, { W, now, tick })); out.push(...under(s, story, { W, now, whole })); }
+  for (const l of story.loose) for (const part of whole ? wrap(l, W - 4) : [fit(l, W - 4)]) out.push([['    ' + part, '']]);
   const total = story.total;
   if (!whole && total > 1) {
     const done = story.steps.filter(s => s.state !== 'run').length, bw = Math.max(8, Math.min(40, W - 16));

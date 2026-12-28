@@ -58,17 +58,24 @@ bad() {   # the part that was running failed: the words say how (in plain lines,
 finish() {   # finish <how it ended> [key=value ...]: for the screen only, which then says it in plain words
   [ -z "$SCREEN" ] || say "@vault end $*"
 }
-fetch() {   # fetch <url> <file> <its size, or 0>: download it, saying now and then how much has arrived
-  curl -q -fsSL --proto '=https' --max-time 900 -o "$2" "$1" &
-  local pid=$! got=0 said=$SECONDS
-  while kill -0 "$pid" 2>/dev/null; do
-    sleep 0.5
-    got=$(stat -f %z "$2" 2>/dev/null || echo 0)
-    case "$got" in ''|*[!0-9]*) got=0 ;; esac
-    if [ -n "$SCREEN" ]; then say "@vault bytes $got $3"
-    elif [ $((SECONDS - said)) -ge 5 ]; then said=$SECONDS; say "        $((got / 1048576)) MB so far"; fi
-  done
-  wait "$pid"
+fetch() {   # fetch <url> <file> <its size, or 0>: download it, while a helper beside it says how much has arrived
+  # curl runs as it always did, in front, so Ctrl-C still stops it. The helper only looks at the file's size. It ends
+  # when the download does (its marker file goes), and by itself if this script is gone or 1,000 seconds have passed.
+  : > "$2.coming"
+  (
+    said=$SECONDS n=0
+    while [ -e "$2.coming" ] && [ "$n" -lt 2000 ] && kill -0 $$ 2>/dev/null; do
+      sleep 0.5; n=$((n + 1))
+      got=$(stat -f %z "$2" 2>/dev/null || echo 0)
+      case "$got" in ''|*[!0-9]*) got=0 ;; esac
+      if [ -n "$SCREEN" ]; then say "@vault bytes $got $3"
+      elif [ $((SECONDS - said)) -ge 5 ]; then said=$SECONDS; say "        $((got / 1048576)) MB so far"; fi
+    done
+  ) &
+  local helper=$! rc=0
+  curl -q -fsSL --proto '=https' --max-time 900 -o "$2" "$1" || rc=$?
+  rm -f "$2.coming"; wait "$helper" 2>/dev/null || true
+  return "$rc"
 }
 fail() {   # fail [@why] <words>: stop, saying why. The @why word is for the screen: unsigned, mismatch, chrome
   case "${1:-}" in @*) finish "${1#@}"; shift ;; esac

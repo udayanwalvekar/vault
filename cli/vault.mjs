@@ -3,7 +3,7 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, rmdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -176,10 +176,12 @@ if (OWNER.includes(cmd)) {
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
   if (cmd === 'codes') process.exit(codesCommand(rest));
   // vault update and vault repair show what the updater is doing as it does it (cli/update.mjs). VAULT_SUDO_TEST is
-  // for the tests: a stand-in for sudo, which gives whoever sets it nothing they could not run themselves.
+  // for the tests: a stand-in for sudo. It counts only where the program's folder is not root's, and an installed
+  // vault's always is, so on a real install nothing can put another program in sudo's place this way.
   if ((cmd === 'update' || cmd === 'repair') && !rest.length) {
     if (!mayAsk([cmd])) process.exit(1);
-    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: process.env.VAULT_SUDO_TEST || '/usr/bin/sudo' }));
+    const standIn = process.env.VAULT_SUDO_TEST && (() => { try { return statSync(APP).uid !== 0; } catch { return false; } })();
+    process.exit(await (await import('./update.mjs')).run({ app: APP, cmd, version: VERSION, sudo: standIn ? process.env.VAULT_SUDO_TEST : '/usr/bin/sudo' }));
   }
   const agents = cmd === 'uninstall' && !asRoot ? await import('./agents.mjs').catch(() => null) : null;   // loaded now: the program's folder is gone afterwards. Not as root: these are the owner's files
   const code = asOwner([cmd, ...rest]);

@@ -94,6 +94,11 @@ function reader() {
   check('drawing: a quiet part says nothing at first, then why it may be slow; a note or an error line takes its place', quiet === '' && slow === '    GitHub is slow to answer from here. This can take a few minutes.' && noted2 === '    still here' && /\|    curl: \(6\) Could not resolve host$/.test(errNote), [quiet, slow, noted2, errNote].join('\n'));
   check('drawing: a download shows what is coming, a bar, and how much of how much (no bar when the whole size is unknown)', /\|    downloading Node\.js v1\.2\.3  █+░+  14\.0 MB of 55\.7 MB$/.test(coming) && /\|    downloading Node\.js v1\.2\.3  1 KB so far$/.test(unknown), coming + '\n' + unknown);
 
+  // apply.sh's closing "Note: ..." lines come when no part is running: they are kept, and shown under the list.
+  const ln = new Story({ now: () => 0 }); ln.out('@vault step answer Waiting'); ln.out('@vault ok it answers'); ln.out("@vault note Note: /usr/local/bin/vault is another program, so Vault's command is /Library/AgentVault/bin/vault"); ln.out('@vault end updated from=1.2.2 to=1.2.3'); ln.close(0);
+  const shown = frame(ln, { cols: 80, whole: true }).map(l => l.map(x => x[0]).join(''));
+  check('drawing: a note that comes when no part is running is not lost', shown.length === 3 && shown[1] === "    Note: /usr/local/bin/vault is another program, so Vault's command is" && shown[2] === '    /Library/AgentVault/bin/vault', shown.join('\n'));
+
   // Every ending, in plain words.
   const ends = (how, code, facts = {}, steps = ['@vault step ask Asking']) => { const st = new Story({ now: () => 0 }); for (const l of steps) st.out(l); if (how) st.out(`@vault end ${how} ${Object.entries(facts).map(([k, v]) => `${k}=${v}`).join(' ')}`); st.close(code); const e = ending(st, { cmd: 'update', version: '0.9.0' }); return (e.good ? 'good: ' : 'bad: ') + [e.main, ...e.details, ...e.more].join(' | '); };
   const want = [
@@ -170,8 +175,8 @@ echo reached-the-end > "$END"
   // Nobody reading: every line fails to be written, and the work still goes on to its end.
   for (const [name, env] of [['plain lines', {}], ['marks', { VAULT_SCREEN: '1' }]]) {
     rmSync(end, { force: true });
-    const r = await bash(progress + '/bin/sleep 0.3\n' + story.repeat(3) + 'warn "to nobody"\nnote "to nobody"\n' + story, { env: { END: end, ...env }, gone: true });
-    check(`apply.sh with nobody reading its output (${name}): no line can stop the work, or turn up later in a file it writes`, r.code === 0 && existsSync(end) && readFileSync(end, 'utf8') === 'reached-the-end\n', JSON.stringify(r) + (existsSync(end) ? readFileSync(end, 'utf8') : ''));
+    const r = await bash(progress + '/bin/sleep 0.3\n' + story.repeat(3) + 'warn "to nobody"\nnote "to nobody"\n/bin/sh -c \'echo "a warning from a program this script runs" >&2; echo more; exit 0\'\n' + story, { env: { END: end, ...env }, gone: true });
+    check(`apply.sh with nobody reading its output (${name}): no line of its own or of a program it runs can stop the work, or turn up later in a file it writes`, r.code === 0 && existsSync(end) && readFileSync(end, 'utf8') === 'reached-the-end\n', JSON.stringify(r) + (existsSync(end) ? readFileSync(end, 'utf8') : ''));
   }
   rmSync(end, { force: true });
   const rootGone = await bash(marks + 'SCREEN=1; trap \'\' PIPE\n/bin/sleep 0.3\nfor i in 1 2 3 4 5; do mark step ask "Asking"; mark end newest "version=1.2.3"; done\necho reached-the-end > "$END"\n', { env: { END: end }, gone: true });
@@ -201,6 +206,14 @@ echo reached-the-end > "$END"
   check('apply.sh: a download that fails stops the update with its reason', d2.code === 1 && d2.err === 'Vault: could not download Node.js. Nothing changed.\n' && !/not-reached/.test(d2.out), JSON.stringify(d2));
   const d3 = bash(progress + slow(0, 1.4) + `fetch https://nodejs.org/x "${got}" 0\n`);
   check('apply.sh: a long download says so in plain lines too, a few seconds apart', d3.code === 0 && /^ {8}0 MB so far$/m.test(d3.out) && d3.out.split('\n').filter(Boolean).length <= 2, JSON.stringify(d3.out));
+  check('apply.sh: when a download ends, its helper has ended too and left nothing', !existsSync(got + '.coming') && bash(progress + slow(0, 0.2) + `fetch https://nodejs.org/x "${got}" 0\njobs -r | /usr/bin/wc -l\n`).out.trim() === '0');
+  // Ctrl-C in the middle of a download (the terminal sends it to everything the command started): nothing stays behind.
+  const cfile = join(DIR, 'ctrlc.sh'); writeFileSync(cfile, 'set -euo pipefail\n' + progress + slow(0, 5) + `fetch https://nodejs.org/x "${got}" 0\n`);
+  const cc = spawn('/bin/bash', [cfile], { env: { PATH: '/usr/bin:/bin', VAULT_SCREEN: '1' }, stdio: 'ignore', detached: true });
+  await sleep(1200); process.kill(-cc.pid, 'SIGINT'); await sleep(2000);
+  const left = spawnSync('/usr/bin/pgrep', ['-g', String(cc.pid)], { encoding: 'utf8' }).stdout.trim();
+  check('apply.sh: Ctrl-C during a download leaves no helper running behind it', left === '', 'still running: ' + left);
+  if (left) try { process.kill(-cc.pid, 'SIGKILL'); } catch {}
 
   // The stand-in Mac runs the real scripts: only the three folders they write to are moved.
   for (const f of ['setup/apply.sh', 'setup/vault-root.sh']) {
@@ -345,10 +358,10 @@ function vault(args, { cols = 80, rows = 30, env = {}, keys = [], tty = true, pi
   const cmd = shell ? ['/bin/sh', ...args] : pipe ? ['/bin/bash', '-c', '"$0" "$@" | /bin/cat; exit ${PIPESTATUS[0]}', world.vault, ...args] : [world.vault, ...args];
   const c = tty ? sandboxed(PTY, [String(cols), String(rows), ...cmd], { env: run, stdio: ['pipe', 'pipe', 'pipe'] })
     : sandboxed(cmd[0], cmd.slice(1), { env: run, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  const term = new Term(cols, rows); let raw = '';
-  for (const s of [c.stdout, c.stderr]) { const dec = new StringDecoder('utf8'); s.on('data', d => { const t = dec.write(d); raw += t; term.feed(t); if (until) until({ raw, term, child: c }); }); }
+  const term = new Term(cols, rows), now = { raw: '', term, child: c };   // `until` hears every piece, and `now` keeps up
+  for (const s of [c.stdout, c.stderr]) { const dec = new StringDecoder('utf8'); s.on('data', d => { const t = dec.write(d); now.raw += t; term.feed(t); if (until) until(now); }); }
   for (const [ms, text] of keys) setTimeout(() => { try { c.stdin.write(text); } catch {} }, ms);
-  return new Promise(done => { const slow = setTimeout(() => c.kill('SIGKILL'), 90000); c.on('close', code => { clearTimeout(slow); done({ code, raw, term, text: term.text }); }); });
+  return new Promise(done => { const slow = setTimeout(() => c.kill('SIGKILL'), 90000); c.on('close', code => { clearTimeout(slow); done({ code, raw: now.raw, term, text: term.text }); }); });
 }
 const START = { FAKE_PACE: '1', FAKE_SLEEP: '', FAKE_BOOT: '1' };   // the pace of a real update, for the checks that act mid-way
 
@@ -362,7 +375,7 @@ async function command() {
   const news = "\n  What's new in 0.0.2\n  Updates you can watch: vault update now shows each part as it happens, how\n  long it took, and what is new at the end.\n\n  Documents with their numbers: Vault can type a saved ID number into a form,\n  on the sites you allowed.\n\n  Also: clearer words when an update can't go ahead, and why.";
   check('vault update on a terminal, 80 columns: the parts with their ticks and times, one closing line, what is new',
     r.code === 0 && secs(r.text) === header + list('0.0.2') + '  ✓ Waiting for Vault 0.0.2 to answer  · it answers: 214 saved logins       Ns\n\n  ✓ Updated Vault 0.0.1 → 0.0.2  · 214 saved logins  · Ns\n' + news, r.text);
-  check('vault update on a terminal: no line ran past the window, the cursor is given back, colours are used', !r.term.wrapped && !r.term.hidden && /\x1b\[38;2;45;212;191m/.test(r.raw) && r.raw.includes(`${ESC}[?25l`), `wrapped: ${r.term.wrapped}, hidden: ${r.term.hidden}`);
+  check('vault update on a terminal: no line ran past the window, the cursor is given back, colours are used', !r.term.wrapped && !r.term.hidden && /\x1b\[38;2;45;212;191m✓\x1b\[0m/.test(r.raw) && /\x1b\[38;2;56;189;248m[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\x1b\[0m/.test(r.raw) && r.raw.includes(`${ESC}[?25l`), `wrapped: ${r.term.wrapped}, hidden: ${r.term.hidden}`);
   check('vault update: the next command does not say "Vault updated" again', readFileSync(join(world.SB, 'home/.config/vault/seen-version'), 'utf8') === '0.0.2\n' && world.version() === '0.0.2');
   r = await vault(['update']);
   check('vault update, already the newest: one line', r.code === 0 && r.text === '  ✦ Vault  v0.0.2  ·  update\n\n  ✓ Vault 0.0.2 is the newest  · nothing to do' && !r.term.hidden, r.text);
@@ -373,7 +386,7 @@ async function command() {
   world.reset(); world.serve('0.0.2'); r = await vault(['update'], { cols: 40 });
   check('vault update in a 40-column window: no line runs past the edge', r.code === 0 && !r.term.wrapped && r.text.split('\n').every(l => width(l) <= 39) && /\n {2}✓ Asking GitHub for the newest v… +\d+s\n/.test(r.text) && /\n {2}✓ Updated Vault 0\.0\.1 → 0\.0\.2 · 214\n {4}saved logins · \d+s\n/.test(r.text) && /\n {2}What's new in 0\.0\.2\n {2}Updates you can watch: vault update\n/.test(r.text), r.text);
   world.reset(); world.serve('0.0.2'); r = await vault(['update'], { cols: 80, rows: 6, env: START });
-  check('vault update in a window six rows high: still ends with the whole list and the cursor back', r.code === 0 && !r.term.hidden && !r.term.wrapped && secs(r.text).endsWith(list('0.0.2') + '  ✓ Waiting for Vault 0.0.2 to answer  · it answers: 214 saved logins       Ns\n\n  ✓ Updated Vault 0.0.1 → 0.0.2  · 214 saved logins  · Ns\n' + news), r.text);
+  check('vault update in a window six rows high: the list is drawn in the rows there are, and at the end it is whole, once, with the cursor back', r.code === 0 && !r.term.hidden && !r.term.wrapped && secs(r.text) === header + (list('0.0.2') + '  ✓ Waiting for Vault 0.0.2 to answer  · it answers: 214 saved logins       Ns\n\n  ✓ Updated Vault 0.0.1 → 0.0.2  · 214 saved logins  · Ns\n' + news), r.text);
 
   // Every other way it can end.
   const ends = async (name, prepare, want, code, args = ['update']) => { world.reset(); prepare(); const x = await vault(args); check(`vault update, ${name}`, x.code === code && want.test(x.text) && !x.term.wrapped && !x.term.hidden && world.version() === '0.0.1' && world.running(), `exit ${x.code}\n${x.text}`); return x; };
@@ -383,14 +396,14 @@ async function command() {
   await ends('Chrome too old: says what to do', () => { world.serve('0.0.2'); world.chrome('120.0.1.0'); }, /\n {2}! Checking Node\.js and Google Chrome +\d+s\n {4}Google Chrome is older than 158\.0\.0\.0\. Update Chrome, then run this again\.\n\n {2}! Google Chrome on this Mac is too old for this Vault\n {4}Nothing changed\. Update Chrome \(Chrome menu > About Google Chrome\), then\n {4}run vault update again\.$/, 1);
   r = await ends('the new version fails: the old one is put back, with the reason under the part that failed', () => world.serve('0.0.3'),
     /\n {2}✓ Putting Vault 0\.0\.3 in place and starting it +\d+s\n {2}! Waiting for Vault 0\.0\.3 to answer +\d+s\n {4}The new version did not answer with every login \(before: 214, after: none\)\n {4}Its last errors:\n {4}Error: broken on purpose \(test release\)\n[^]*\n {2}✓ Putting the old version back {2}· The old version is running again\. +\d+s\n\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1 back\n {4}It is running again, with your 214 saved logins\. The lines above say what\n {4}went wrong\.$/, 1);
-  check('vault update, the new version fails: no "What\'s new", and no update is claimed', !/What's new|Updated Vault/.test(r.text) && readFileSync(join(world.SB, 'home/.config/vault/seen-version'), 'utf8') === '0.0.1\n', r.text);
+  check('vault update, the new version fails: no "What\'s new", no update is claimed, and what needs a look is amber', /\x1b\[38;2;251;191;36m {2}! \x1b\[0m/.test(r.raw) && /\x1b\[38;2;251;191;36m!\x1b\[0m/.test(r.raw) && !/What's new|Updated Vault/.test(r.text) && readFileSync(join(world.SB, 'home/.config/vault/seen-version'), 'utf8') === '0.0.1\n', r.text);
   world.reset(); world.serve('0.0.4'); r = await vault(['update']);
   check('vault update with a newer Node.js to fetch: done, and the download was shown as it came', r.code === 0 && world.version() === '0.0.4' && /\d+(\.\d)? [KM]B (of|so far)/.test(r.raw) && /Updated Vault 0\.0\.1 → 0\.0\.4/.test(r.text) && /\n {2}What's new in 0\.0\.4\n {2}A newer Node\.js inside\.$/.test(r.text), r.text);
 
   // The password comes first: nothing is drawn until the root side has spoken.
   world.reset(); world.serve('0.0.2');
   let asked = null;
-  r = await vault(['update'], { env: { FAKE_ASK: '1' }, until: ({ raw, child }) => { if (asked === null && raw.includes('Password:')) { asked = ''; setTimeout(() => { asked = raw; child.stdin.write('not-a-real-password\n'); }, 1500); } } });
+  r = await vault(['update'], { env: { FAKE_ASK: '1' }, until: now => { if (asked === null && now.raw.includes('Password:')) { asked = ''; setTimeout(() => { asked = now.raw; now.child.stdin.write('not-a-real-password\n'); }, 1500); } } });
   check('sudo asks for the password first: only the header is on the screen until the root side speaks', r.code === 0 && typeof asked === 'string' && asked.replace(/\x1b\[[\d;]*m/g, '').replace(/\r/g, '') === header + 'Password:' && !asked.includes(`${ESC}[?25l`) && /Updated Vault 0\.0\.1 → 0\.0\.2/.test(r.text) && !r.raw.includes('not-a-real-password'), JSON.stringify(asked));
 
   // No colour, or nobody watching: plain lines, no codes at all.
@@ -405,6 +418,11 @@ async function command() {
   check('vault update with NO_COLOR in a 60-column window, the new version fails: long reasons are broken at spaces, not by the window', r.code === 1 && !r.raw.includes(ESC) && !r.term.wrapped && /\n {4}failed( \(\d+s\))?: The new version did not answer with every\s+login \(before: 214, after:\s+none\)\n/.test(r.text) && /\n {2}! The update to 0\.0\.3 failed, so Vault put version 0\.0\.1\s+back\n/.test(r.text) && r.text.split('\n').every(l => width(l) <= 59), r.text);
   world.reset(); world.serve('0.0.2'); r = await vault(['update'], { tty: false });
   check('vault update with no terminal at all (an agent): refuses before anything is asked, as before', r.code === 1 && /only in their own Terminal\. Nothing was asked and nothing changed\./.test(r.raw) && world.version() === '0.0.1', r.raw);
+
+  // The tests' stand-in for sudo counts for nothing where the program's folder is root's, as an installed vault's is.
+  const mark = join(DIR, 'stand-in-ran'), fake = join(DIR, 'not-sudo'); writeFileSync(fake, `#!/bin/sh\necho ran > "${mark}"\necho "@vault end newest version=6.6.6"\n`, { mode: 0o755 });
+  const real = await new Promise(done => { const c = sandboxed(PTY, ['80', '24', process.execPath, join(ROOT, 'cli/vault.mjs'), 'update'], { env: { PATH: '/usr/bin:/bin', HOME: join(world.SB, 'home'), VAULT_APP: '/usr', VAULT_SOCK: join(DIR, 'none.sock'), VAULT_SUDO_TEST: fake }, stdio: ['pipe', 'pipe', 'pipe'] }); let o = ''; c.stdout.on('data', d => o += d); c.on('close', code => done({ code, o })); });
+  check('the stand-in for sudo is not used where the program is root-owned (a real install): the real sudo is', real.code === 1 && /could not run sudo \(EPERM\)\. Nothing changed\./.test(real.o) && !existsSync(mark) && !/6\.6\.6/.test(real.o), real.o);
 
   // Ctrl-C mid-way: the cursor comes back, and it says what happened.
   world.reset(); world.serve('0.0.2'); let seen = '';
