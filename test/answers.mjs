@@ -32,6 +32,10 @@ const own = waysIn([{ ref: 1, role: 'link', name: 'Apple' }, { ref: 2, role: 'li
 check('a footer link, a bare name with no sign-in boxes, an overlong name and plain words are not ways in; nor is the site\'s own name', Object.keys(none).length === 0 && Object.keys(own).join() === 'password,github', JSON.stringify(none) + JSON.stringify(own));
 const inWords = waysIn([{ ref: 7, role: 'text', name: 'Email me a one-time link' }]), onButton = waysIn([{ ref: 7, role: 'text', name: 'Email me a one-time link' }, { ref: 8, role: 'link', name: 'Email me a one-time link' }]);
 check('a way in that the page only says in words is named without a ref; a button for it gives the ref', inWords.email === true && onButton.email === 8, JSON.stringify([inWords, onButton]));
+// Not about the 80-character cap (the check above is): these names sit at the cap so that they ARE read. A pattern that
+// backtracks on a name a page chose would stall every vault login here (one such slip took 84 s for a single name).
+const slow = Date.now(); waysIn(Array.from({ length: 2000 }, (_, i) => ({ ref: i, role: 'button', name: 'continue with '.repeat(5) + 'a '.repeat(5) })));
+check('2,000 awkward names are read in well under a second', Date.now() - slow < 500, `${Date.now() - slow} ms`);
 check('where a code went is told only when the page says one of the two', sentBy('We sent a text message to your phone ending in 42') === 'text' && sentBy('Enter the code we emailed you') === 'email' && sentBy('Check your email') === 'email'
   && sentBy('Enter your verification code') === null && sentBy('We sent a code by email or text message') === null);
 check('two addresses of one site, and no others', sameSite('https://account.apple.com', 'https://appleid.apple.com') && sameSite('https://www.bbc.co.uk', 'https://account.bbc.co.uk') && !sameSite('https://chatgpt.com', 'https://auth.openai.com')

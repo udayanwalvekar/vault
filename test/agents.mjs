@@ -142,8 +142,8 @@ try {
   // The new patterns get the same: every run of characters in them has a limit, and a long answer is cut before any pattern runs.
   slow.push('run: ' + 'a/'.repeat(140000), 'one-time code ' + 'x'.repeat(280000), '"redirect_url":"https://a" '.repeat(11000), 'to authorize the ' + 'x '.repeat(140000), 'MCP server "' + 'a'.repeat(280000),
     '. Run a b '.repeat(28000), 'one-time code '.repeat(20000), 'Not logged in ·'.repeat(19000), 'x'.repeat(280000) + ' Please run /login', 'to sign in '.repeat(26000), 'open https://a '.repeat(19000));
-  const t0 = Date.now(); for (const t of slow) for (const how of ['', 'page', 'read', 'file', 'connector']) wall(t, 'https://a.example', how); const took = Date.now() - t0;
-  check('a page built to make the check slow does not (it took 18 seconds before; about 40 ms now, and one pattern without its limits takes 300 or more)', took < 250, took + ` ms for ${slow.length} pages of 280 KB, each read every way`);
+  let took = Infinity; for (let pass = 0; pass < 3; pass++) { const t0 = Date.now(); for (const t of slow) for (const how of ['', 'page', 'read', 'file', 'connector']) wall(t, 'https://a.example', how); took = Math.min(took, Date.now() - t0); }   // the fastest of three: a busy moment is not a slow pattern
+  check('a page built to make the check slow does not (it took 18 seconds before; about 40 ms now on the Mac this was written on, where one pattern without its limits takes 300 or more)', took < 250, took + ` ms for ${slow.length} pages of 280 KB, each read every way`);
   check('the site named is the sign-in page\'s own, never one the page names', wall('https://login.evil.example/?redirect_uri=https%3A%2F%2Faccounts.google.com%2Fx&client_id=abc').site === 'https://login.evil.example');
   const C = home('shapes'); mkdirSync(join(C, '.claude/settings.json'), { recursive: true }); mkdirSync(join(C, '.codex'));   // settings.json is a folder here
   const shapes = sync({ home: C, cmd: CMD, skill: 'x' });

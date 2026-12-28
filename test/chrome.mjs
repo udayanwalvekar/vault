@@ -219,9 +219,9 @@ try {
   for (const t of (await list()).filter(p => p.type === 'page' && p.url.startsWith('http'))) await local('/json/close/' + t.id);
   // Chrome stops the add-on half way: it cleans up when it starts again.
   const mark = posts.length, cut = signIn('two'); await until(() => posts.slice(mark).some(p => p.email), 20000);
-  const w = (await list()).find(t => t.type === 'service_worker' && t.url.includes(ADDON_ID)); await local('/json/close/' + w.id); r = await cut;
+  const w = (await list()).find(t => t.type === 'service_worker' && t.url.includes(ADDON_ID)); await local('/json/close/' + w.id); const stopped = posts.length; r = await cut;
   const gone = await until(async () => !(await sites()).length, 45000);
-  check('the add-on stopped half way: no password typed late, and its tab goes once it is back', gone && r.result === 'failed' && !posts.slice(mark).some(p => p.carriedPassword), `${r.result} ${r.why || ''}; tabs ${(await sites()).length}`);
+  check('the add-on stopped half way: no password typed late, and its tab goes once it is back', gone && r.result === 'failed' && !posts.slice(stopped).some(p => p.carriedPassword), `${r.result} ${r.why || ''}; tabs ${(await sites()).length}`);
   }
 
   if (part(6)) {

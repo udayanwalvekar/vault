@@ -59,4 +59,4 @@ checks.push(['--all: with no real row, the password set most recently on a Googl
 const g3 = G([R('https://google.com.evil.co', 'me@gmail.com', 'X'), R('https://accounts.google.co.in', 'me@gmail.com', 'Y'), R('https://xgoogle.com', 'me@gmail.com', 'Z')]);
 checks.push(['--all: lookalike hosts get no sign-in copy', g3.length === 0]);
 for (const [name, ok] of checks) if (!ok) { bad++; console.log('FAIL ' + name); }
-console.log(bad ? `${bad} failed` : `PASS all ${Object.keys(want).length + 20 + checks.length} sorter checks`); process.exit(bad ? 1 : 0);
+console.log(bad ? `${bad} failed` : `PASS all ${Object.keys(want).length + 14 + checks.length} sorter checks`); process.exit(bad ? 1 : 0);

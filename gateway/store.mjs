@@ -143,7 +143,12 @@ export class Store {
     const old = this.findDocs(name, whose)[0];
     // A new scan of a document keeps the number saved for it (and who saved it), as it keeps its sites: with the number
     // gone, an agent could save one of its own, which is allowed only where none is saved.
-    const carried = !number && old?.number; if (carried) number = await this.docNumber(old);
+    // Read as vault docs open reads it, so it also works while the vault is locked, as filing a new scan always did.
+    let carried = false;
+    if (!number && old?.number) {
+      try { number = (await exec(['get', this.dir, DOCNAME(old.id), 'number'])).toString('utf8'); carried = true; }
+      catch { throw new Error(`the number saved for "${name}" could not be read, so nothing was replaced. Add --number and type it again`); }
+    }
     const id = randomBytes(8).toString('hex');
     for (const [i, f] of files.entries()) await exec(['put', this.dir, DOCNAME(id), 'file ' + i], f.data);
     if (number) await exec(['put', this.dir, DOCNAME(id), 'number'], number);

@@ -51,8 +51,9 @@ const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--sam
   ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
-const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out);
-const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out) || refusedChrome(r);
+// Refused means it also stopped there: a command that says no and then goes on reaches sudo, which says so here.
+const refusedChrome = r => r.code === 1 && /for the owner to ask for[^]*Nothing was asked/.test(r.out) && !/could not run sudo/.test(r.out);
+const refused = r => r.code === 1 && /only in their own Terminal\. Nothing was asked/.test(r.out) && !/could not run sudo/.test(r.out) || refusedChrome(r);
 try {
   const alone = await Promise.all(OWNERS.map(a => run(a)));
   const through = OWNERS.filter((_, i) => !refused(alone[i])).map(a => a.join(' '));

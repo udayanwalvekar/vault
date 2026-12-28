@@ -24,10 +24,11 @@ const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), let
 // Made-up numbers of the real shapes, new on every run. The Aadhaar starts with 0, which no real one does.
 const PAN = letters(5) + digits(4) + letters(1), AADHAAR = '0' + digits(11), AADHAAR_SAVED = AADHAAR.replace(/(.{4})(.{4})(.{4})/, '$1 $2 $3');
 const LICENCE = 'ZZ00 ' + digits(11), GSTIN = '00' + letters(5) + digits(4) + letters(1) + '1Z5', ECHOED = 'ZX' + digits(8);
+const INSURED = 'IN' + digits(10), INSURED2 = 'IN' + digits(10);   // a number kept through a new scan, and the one that replaces it
 const bare = s => s.replace(/[^A-Za-z0-9]/g, '');
 const RATION = 'RC ' + digits(9);   // a number "the owner gave the agent", which the agent saves
 const TYPED = { passport: 'Z' + digits(7), voter: 'ZVT' + digits(7), trade: 'TL/' + digits(6), slip: 'SLIP' + digits(6), again: 'ZVT' + digits(8) };   // what "the owner" types at the prompt
-const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, RATION, bare(RATION), ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
+const SECRETS = [PAN, AADHAAR, AADHAAR_SAVED, LICENCE, bare(LICENCE), GSTIN, RATION, bare(RATION), INSURED, INSURED2, ...Object.values(TYPED)].flatMap(s => [s, s.toLowerCase(), encodeURIComponent(s)]);
 
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
@@ -387,13 +388,18 @@ try {
   check('at most 30 numbers an hour are typed; after that nothing is', used < 30 && n === 30 && last.result === 'capped' && capped.result === 'capped' && await held(A, '/tax aadhaar') === '', `${used} before, capped at ${n}: ${last?.why}`);
 
   // 18. The agent never got a number: not in any reply, the log, or what the gateway printed. The log names the document.
-  // The owner files a new scan of a document that has a number and is allowed on a site: both stay with it. (Found reading
-  // the tests, 29 Dec: the number was dropped, and where none is saved an agent may save one of its own.)
-  const INSURED = 'IN' + digits(10); addDoc('Insurance card', 'me', INSURED); admin(['docs', 'allow', A.origin, 'me', 'Insurance card']);
+  // The owner files a new scan of a document that has a number and is allowed on a site: both stay with it, and the
+  // owner is told. (Found reading the tests, 29 Dec: the number was dropped, and where none is saved an agent may save
+  // one of its own.) A number an agent saved stays marked as the agent's; a new number typed with the scan wins.
+  addDoc('Insurance card', 'me', INSURED); admin(['docs', 'allow', A.origin, 'me', 'Insurance card']);
   const rescan = addDoc('Insurance card', 'me'), keptDoc = (await call('docs')).documents.find(d => d.name === 'Insurance card') || {};
   const own = cli(['docs', 'number', 'Insurance card', '--stdin'], 'IN0000000000');
-  check('a new scan of a document keeps its saved number and its sites, so an agent still can\'t put a number of its own there', /^Replaced /.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
-    && JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number === INSURED && /^ERR /.test(own), `${rescan.slice(0, 40).trim()}; number saved: ${keptDoc.number_saved}; an agent's own number: ${own.slice(0, 50).trim()}`);
+  check('a new scan of a document keeps its saved number and its sites and says so, and an agent still can\'t put a number of its own there', /^Replaced .*It keeps the number saved for it before\. If the number is new too: vault docs number "Insurance card"/.test(rescan) && keptDoc.number_saved === true && JSON.stringify(keptDoc.use_on) === JSON.stringify([A.origin])
+    && JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number === INSURED && /Only the owner can change it/.test(own), `${rescan.slice(0, 40).trim()}; number saved: ${keptDoc.number_saved}; an agent's own number: ${own.slice(0, 50).trim()}`);
+  addDoc('Library card', 'me'); const byAgent = cli(['docs', 'number', 'Library card', '--stdin'], INSURED2), rescan2 = addDoc('Library card', 'me'), lib = (await call('docs')).documents.find(d => d.name === 'Library card') || {};
+  const renewed = addDoc('Insurance card', 'me', INSURED2), now = JSON.parse(admin(['docs', 'open', 'Insurance card', 'me'])).number;
+  check('a number an agent saved is still marked as the agent\'s after a new scan; a new number typed with the scan replaces the old one', /^Saved the number/.test(byAgent) && /^Replaced /.test(rescan2) && lib.number_saved === true && lib.number_saved_by === 'agent'
+    && /^Replaced .* and its number/.test(renewed) && !/keeps the number/.test(renewed) && now === INSURED2, `${lib.number_saved_by}; ${renewed.slice(0, 50).trim()}; the new number ${now === INSURED2 ? 'won' : 'LOST'}`);
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
   const leaks = all.filter(x => [...SECRETS, ECHOED].some(s => x.includes(s))), lines = log0.split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
   check('no reply, log line or gateway output ever holds a number, or how long one is', leaks.length === 0 && !all.some(x => /"(length|digits|characters)":\s*\d/.test(x)) && A.saw.size > 8, `leaks ${leaks.length}`);

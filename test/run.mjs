@@ -183,7 +183,7 @@ try {
   const eye = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
   if (eye) await call('click', { tab: t, ref: eye });
   view = await call('see', { tab: t });
-  check('shrunk box not counted as signed in; Show password reveals nothing', r.result !== 'signed_in' && !!eye && !view.page.includes(PASS), `${r.result}; eye ${eye ? 'clicked' : 'not found'}`);
+  check('shrunk box not counted as signed in; Show password reveals nothing', r.result !== 'signed_in' && !!eye && /The box holds:/.test(view.page) && !view.page.includes(PASS), `${r.result}; eye ${eye ? 'clicked' : 'not found'}; the page ${/The box holds:/.test(view.page) ? 'wrote out' : 'did NOT write out'} what the box holds`);
 
   // 7d. A page that frames the real sign-in page gets nothing.
   t = (await call('open', { url: `http://127.0.0.1:${ports.frame}/` })).tab;
@@ -368,7 +368,7 @@ try {
     const before = recs();
     const added = addDoc('PAN card', 'me', NUMBER, 'pan front.pdf', 'pan back.png');
     const again = addDoc('PAN card', 'me', NUMBER, 'pan front.pdf', 'pan back.png');   // the same name replaces it
-    addDoc('PAN card', 'GrowthX', '', 'pan front.pdf');
+    addDoc('PAN card', 'Acme Traders', '', 'pan front.pdf');
     let wrongType = ''; try { files('fake.pdf'); wrongType = 'accepted'; } catch (e) { wrongType = String(e.stderr || ''); }
     const listed = await call('docs');
     const mine = (listed.documents || []).find(d => d.name === 'PAN card' && d.whose === 'owner');
@@ -388,17 +388,17 @@ try {
     await sleep(7000);
     check('docs: the opened copies delete themselves', !!folder && !existsSync(folder), folder);
     let sealedHits = 0; for (const f of readdirSync(join(DIR, 'store'))) if (readFileSync(join(DIR, 'store', f)).includes(MARK) || readFileSync(join(DIR, 'store', f)).includes(NUMBER)) sealedHits++;
-    const rm1 = admin(['docs', 'remove', 'PAN card', 'GrowthX']), rm2 = admin(['docs', 'remove', 'PAN card', 'me']);
+    const rm1 = admin(['docs', 'remove', 'PAN card', 'Acme Traders']), rm2 = admin(['docs', 'remove', 'PAN card', 'me']);
     const after = recs(), left = (await call('docs')).documents?.length;
     const logNow = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
     const leaks = [['replies', replies.join('\n')], ['log', logNow], ['gateway output', gwOut]].filter(([, t]) => t.includes(NUMBER) || t.includes(MARK)).map(([n]) => n);
-    check('docs: files and number sealed on disk, never in replies, log or output; remove leaves nothing', sealedHits === 0 && leaks.length === 0 && after === before && left === 0 && /Removed PAN card for GrowthX/.test(rm1) && /Removed PAN card from/.test(rm2),
+    check('docs: files and number sealed on disk, never in replies, log or output; remove leaves nothing', sealedHits === 0 && leaks.length === 0 && after === before && left === 0 && /Removed PAN card for Acme Traders/.test(rm1) && /Removed PAN card from/.test(rm2),
       `plain on disk: ${sealedHits}; found in: ${leaks.join(', ') || 'none'}; records ${before} -> ${after}; left ${left}`);
     // The command's own checks (before any Touch ID), a file over 20 MB, and a broken request on the owner's channel.
     const cli = (...a) => { try { execFileSync('node', [join(ROOT, 'cli/vault.mjs'), ...a], { env: { ...env, VAULT_APP: '' }, stdio: 'pipe' }); return 'accepted'; } catch (e) { return String(e.stderr || ''); } };
     const forDash = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', '-');
     const badDate = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--until', '2030-02-31');
-    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'GrowthX', '--until', '2030-02-28', '--replace');   // passes the checks, then needs an installed vault
+    const goodArgs = cli('docs', 'add', 'PAN card', join(FILES, 'pan front.pdf'), '--for', 'Acme Traders', '--until', '2030-02-28', '--replace');   // passes the checks, then needs an installed vault
     writeFileSync(join(FILES, 'huge.pdf'), Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(21 << 20)]));
     let huge = ''; try { files('huge.pdf'); huge = 'accepted'; } catch (e) { huge = String(e.stderr || ''); }
     const raw = (sock, text) => new Promise(res => { const c = net.createConnection(sock, () => c.write(text)); const ch = []; c.on('data', d => ch.push(d)); c.on('end', () => res(Buffer.concat(ch).toString())); c.on('error', e => res('ERR ' + e.message)); setTimeout(() => { c.destroy(); res('timeout'); }, 15000); });
@@ -568,7 +568,7 @@ try {
   const eye2 = (view.page.match(/\[(\d+)\] button "Show password"/) || [])[1];
   if (eye2) await call('click', { tab: t, ref: eye2 });
   view = await call('see', { tab: t });
-  check('a re-drawn form: not counted as signed in, and nothing readable after Show password', r.result !== 'signed_in' && !!eye2 && ENCODED.every(x => !JSON.stringify(view).includes(x)), `${r.result}; eye ${eye2 ? 'clicked' : 'not found'}`);
+  check('a re-drawn form: not counted as signed in, and nothing readable after Show password', r.result !== 'signed_in' && !!eye2 && /The box holds:/.test(view.page) && ENCODED.every(x => !JSON.stringify(view).includes(x)), `${r.result}; eye ${eye2 ? 'clicked' : 'not found'}; the page ${/The box holds:/.test(view.page) ? 'wrote out' : 'did NOT write out'} what the box holds`);
 
   // 8. Caps: after 2 failed tries on one site within the hour, a third is refused (the "show" site never signs in).
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;

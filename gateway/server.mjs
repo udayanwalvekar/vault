@@ -810,7 +810,7 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     }
     if (all > DOC_ALL_MAX) return { error: 'at most 60 MB in all for one document' };
     const r = await store.addDoc({ name, whose: whose ?? '', until, number, files: out });
-    return { saved: true, replaced: r.replaced, files: out.length, number: !!number };
+    return { saved: true, replaced: r.replaced, files: out.length, number: !!number, kept_number: !number && !!r.entry.number };   // kept: the number saved before stays with the new scan, and the owner is told
   }
 }
 // vault docs allow <site> "<name>" ...: the owner lets agents use those documents on that one site: the scan into an upload
