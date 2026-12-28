@@ -257,9 +257,9 @@ const COMMANDS = {
   async open({ url }) {
     const t = await Tab.create(browser, nextTab++, ALLOW_HTTP_LOCAL);
     if (!t.allowed(url)) { await t.close(); throw new Error('only https:// pages can be opened'); }
-    tabs.set(t.id, t); return { tab: t.id, url: await t.goto(url) };
+    tabs.set(t.id, t); await t.goto(url); return { tab: t.id, ...await t.where() };
   },
-  async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; return { url: await t.goto(url) }; },
+  async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; await t.goto(url); return t.where(); },
   async see({ tab }) {
     const t = tabOf(tab); const r = await t.see();
     // Upload boxes are pointed out, so an agent knows where one of the owner's documents can go (vault attach).
@@ -278,7 +278,7 @@ const COMMANDS = {
     const closed = new Promise(r => { t.closed = () => r(null); }), clicked = t.click(Number(ref)); clicked.catch(() => {});
     const url = await Promise.race([clicked, closed]);
     if (url === null) return { result: 'closed', why: 'this window closed itself, as sign-in windows do when they are done' + (t.openedBy ? `: go on in tab ${t.openedBy}` : '') };
-    return withWindows(t, { url });
+    return withWindows(t, await t.where().catch(() => ({ url })));
   },
   async type({ tab, ref, text }) { await tabOf(tab).type(Number(ref), String(text)); return { ok: true }; },
   async press({ tab, key }) { await tabOf(tab).press(key); return { ok: true }; },
@@ -289,7 +289,7 @@ const COMMANDS = {
     await closeUnused(t);
     await t.close(); tabs.delete(t.id); attach.dropTab(t.id); return { ok: true };
   },
-  async tabs() { return { tabs: [...await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, url: await t.url().catch(() => '?'), opened_by: t.openedBy ?? undefined }))), ...[...away.values()].map(t => ({ tab: t.id, url: t.asked, in: t.outside }))] }; },
+  async tabs() { return { tabs: [...await Promise.all([...tabs.values()].map(async t => ({ tab: t.id, ...await t.where().catch(() => ({ url: '?' })), opened_by: t.openedBy ?? undefined }))), ...[...away.values()].map(t => ({ tab: t.id, url: t.asked, in: t.outside }))] }; },
   // vault download tab=N ref=R (click a download link or button) or url=https://... (open a file's address).
   async download({ tab, ref, url }) {
     const t = tabOf(tab);

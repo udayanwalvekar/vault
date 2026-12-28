@@ -130,6 +130,22 @@ try {
   }
   check('only web pages can be opened (no javascript:, file:, chrome:, data:)', bad.length === 0, bad.join(', ') || 'all refused');
 
+  // 7b2. A sign-in that returns to an address on this Mac, where a command-line tool or a connector waits for its answer.
+  // The tab follows it there. When nothing listens there, the answer names that address, not Chrome's own error page:
+  // a tool that takes a pasted address needs it whole.
+  const toolGot = [], back = `http://localhost:${port(8742)}/callback?code=MADEUP-CODE&state=S1`, provider = `http://127.0.0.1:${port(8741)}`;
+  const consent = http.createServer((q, s) => q.url.startsWith('/go') ? (s.writeHead(302, { location: back }), s.end()) : (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Allow</title><h1>The Acme tool wants to sign in</h1><a href="/go">Allow</a>'))).listen(port(8741), '127.0.0.1');
+  const tool = http.createServer((q, s) => { toolGot.push(q.url); s.writeHead(200, { 'content-type': 'text/html', connection: 'close' }); s.end('<h1>Signed in. You can close this tab.</h1>'); }).listen(port(8742));
+  const allow = async () => { const o = await call('open', { url: provider + '/authorize' }), ref = /\[(\d+)\] link "Allow"/.exec((await call('see', { tab: o.tab })).page)[1], pressed = await call('click', { tab: o.tab, ref }); await sleep(700);
+    const out = { pressed, seen: await call('see', { tab: o.tab }), listed: (await call('tabs')).tabs.find(x => x.tab === o.tab) }; await call('close', { tab: o.tab }); return out; };
+  const there = await allow();
+  check('a sign-in that returns to an address on this Mac reaches the tool waiting there', toolGot.includes('/callback?code=MADEUP-CODE&state=S1') && there.seen.url === back && there.seen.could_not_load === undefined && /Signed in/.test(there.seen.page), there.seen.url);
+  await new Promise(r => tool.close(r));
+  const gone = await allow(), straight = await call('open', { url: provider + '/go' }), down = await call('open', { url: `http://127.0.0.1:${port(8742)}/` });
+  check('with nothing listening there, the answer names that address and says it could not be loaded', [gone.seen, gone.listed, straight].every(x => x.url === back && x.could_not_load === true) && !/chrome-error/.test(JSON.stringify([gone, straight]))
+    && Number.isInteger(straight.tab) && !!down.error && down.url === undefined, JSON.stringify(gone.listed) + ' ' + JSON.stringify(down));
+  await call('close', { tab: straight.tab }); consent.close();
+
   // 7c. A box that is only shrunk after submit is not "signed in", the filled box is cleared, and "Show password" shows nothing.
   t = (await call('open', { url: `http://127.0.0.1:${ports.show}/` })).tab;
   r = await call('login', { tab: t });
