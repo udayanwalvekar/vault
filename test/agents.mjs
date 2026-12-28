@@ -45,13 +45,13 @@ try {
   const again = post('chat1', 'mcp__claude-in-chrome__read_page', { url: 'https://acme.example/orders' }, walls[0][1]);
   const other = post('chat1', 'Bash', { command: 'acme orders' }, { stdout: walls[5][1].replace('acme.example', 'other.example') });
   const reading = post('chat2', 'Bash', { command: 'cd ~/notes && grep -rn password src/ | head' }, { stdout: walls[1][1] + '\n' + walls[2][1] });
-  const sure = post('chat8', 'Bash', { command: 'cat run.log' }, { stdout: 'opened https://app.acme.example/login?next=%2Forders%2F12' }), piped = post('chat9', 'Bash', { command: 'curl -s https://acme.example/x | head -5' }, { stdout: walls[2][1] });
+  const sure = post('chat8', 'Bash', { command: 'cat login.txt' }, { stdout: 'Go to: https://app.acme.example/oauth/authorize?client_id=tool&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F' }), piped = post('chat9', 'Bash', { command: 'curl -s https://acme.example/x | head -5' }, { stdout: walls[2][1] });
   const nothing = post('chat2', 'WebFetch', { url: 'https://acme.example' }, quiet[0][1]);
   post('chat3', 'Bash', { command: 'vault open url=https://acme.example/login' }, { stdout: '{"tab":1}' });
   const knows = post('chat3', 'WebFetch', { url: 'https://acme.example/x' }, walls[2][1]);
   const text = first?.hookSpecificOutput?.additionalContext || '';
   check('at a sign-in wall the agent is told once, per site and chat, that Vault can sign in', first?.hookSpecificOutput?.hookEventName === 'PostToolUse' && /https:\/\/acme\.example/.test(text) && /vault open url=/.test(text) && /vault login/.test(text) && again === null && /other\.example/.test(other?.hookSpecificOutput?.additionalContext || ''), text.slice(0, 90));
-  check('reading files, a page with no wall, and a chat that already used Vault get no word; a plain bounce to a login page counts even in a file, and a filter after a pipe is not a file', reading === null && nothing === null && knows === null && /app\.acme\.example/.test(sure?.hookSpecificOutput?.additionalContext || '') && !!piped);
+  check('reading files, a page with no wall, and a chat that already used Vault get no word; a link a tool wrote into its output file to authorize it counts even there, and a filter after a pipe is not a file', reading === null && nothing === null && knows === null && /app\.acme\.example/.test(sure?.hookSpecificOutput?.additionalContext || '') && !!piped);
   check('the words never carry what the page held', !text.includes('Email') && text.length < 700, String(text.length));
 
   // 4. Odd questions, a tool call that ended badly, and a shell that can't find the command.
@@ -202,6 +202,9 @@ try {
     ['Vault\'s own help', ask('d4', 'Bash', { command: 'which vault; vault help 2>&1 | head -30' }, '/usr/local/bin/vault\nFor agents (the skill explains each step):\n  vault open url=https://site.example/login     open a page in the vault\'s own browser -> {"tab":N}\n  vault login tab=N   Please log in with the saved login')],
     ['notes that mention a login command', ask('d5', 'Bash', { command: 'ops notes --with=teammate | head -60' }, 'The browser there is signed out. Someone at that screen needs to run `acme auth login` in the host folder, then run acme login again.\n----')],
     ['a tool\'s words in a long print-out', ask('d6', 'Bash', { command: 'node test/run.mjs' }, 'assert.match(b.json.message, /In a terminal, run: acme locks login/);\n'.repeat(70))],
+    ['a tool\'s own source, found with grep after a command that prints nothing', ask('d9', 'Bash', { command: 'rm -rf /tmp/acme-test.x; cd ~/code/acme && grep -n -A40 \'^cmd_link\' bin/acme | head -20' }, '198-  say "If no browser opens, open this link in a browser on this Mac: $url"\n199-  say "Please run: acme auth login"')],
+    ['a link to a login page in an email the owner wrote', ask('d10', 'Bash', { command: 'cd ~/mail && sed -n 1,200p email.txt' }, 'Hi {first name},\n[Get the pass] -> https://acme.example/login?redirect=%2Fcheckout%3Fsource%3Demail\nCheers')],
+    ['the claude command\'s status', ask('d11', 'Bash', { command: 'claude auth status --text | head -8' }, 'Login: Expired\nNot logged in. Run claude auth login to authenticate.')],
   ].filter(([, said]) => said).map(([n]) => n);
   check('what set it off on day one with no sign-in in the way no longer does', !day1.length, 'still speaks at: ' + (day1.join('; ') || 'none'));
   check('a short answer from a command is still read whole: the same words there are a wall', !!ask('d7', 'Bash', { command: 'acme deploy' }, 'In a terminal, run: acme locks login') && !!ask('d8', 'Bash', { command: 'acme orders' }, 'Please log in to continue.'));

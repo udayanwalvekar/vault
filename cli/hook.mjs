@@ -20,6 +20,11 @@
 //   - the claude command's "Please run /login": nothing Vault can do there, so that line is taken out before looking.
 // Then command-line tools and connectors, in the words they really print (58 moments in the owner's chats; the old
 // patterns knew 1 of 21 texts): see TOOL_LOGIN and CONNECTOR.
+// Replayed again after all of it: 21 of those 21 texts, none of 10 claude ones; 25 of the 51 (the two fewer were the
+// claude line and a pull request's text, each 200 lines before the sign-in it was counted for); in the same 600
+// ordinary chats it speaks 14 times instead of 18, and 11 of the 14 are sign-ins the study had not counted (login pages, Google
+// Cloud signed out, Composio's link). What is left: "not signed in" printed by the owner's own app under test, and a
+// link to a login page in text a command printed together with something else.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -51,9 +56,10 @@ const TOOL_LOGIN = [RUN_LOGIN, /\breauthentication failed\b/i, /\bproblem refres
 // A connector (an MCP server) that signed out, as Claude Code says it, and Composio's link to connect an app.
 const CONNECTOR = [/\bMCP server "[^"\n]{1,80}" (?:needs you to sign in again|requires re-?authori[sz]ation)\b/i, /\bto authori[sz]e the [^\n]{1,80} MCP server\b/i,
   /"redirect_url"\s{0,2}:\s{0,2}"https:\/\/[^"\s]{1,300}"[^]{0,400}authentication link/i];
-// The claude command without a login says "Not logged in · Please run /login" (its screen: "Not logged in · run /login").
-// Only a person can type /login, and the owner's notes say how Claude is started, so there is nothing for Vault in that line.
-const CLAUDE_LOGIN = /\bNot logged in ·[^\n]{0,40}|\bPlease run \/login\b/g;
+// The claude command without a login says "Not logged in · Please run /login" (its screen: "Not logged in · run /login";
+// its status: "Run claude auth login"). Which account Claude runs on is the owner's own set-up, and only a person can
+// type /login, so there is nothing for Vault in those lines.
+const CLAUDE_LOGIN = /\bNot logged in(?: ·|\. Run claude auth login)[^\n]{0,40}|\bPlease run \/login\b/g;
 // Tools whose answers are web pages (the same list picks them in cli/agents.mjs).
 export const BROWSERS = 'chrome|brows|playwright|puppeteer|devtools|computer|navigate|snapshot|page|fetch';
 const ANY_URL = /https?:\/\/[^\s"'<>)\]]{1,2000}/i;
@@ -70,7 +76,10 @@ function flat(v) {
 // kind 'tool' or 'connector' when it is one of those that wants its own sign-in (name: the tool, if it said).
 // how: where the text came from. 'page': a browser tool or a web fetch. '': the shell. 'read': a shell command that also
 // printed files, where only the surest sign and a tool's own words count. 'file': one that only printed files: the surest
-// sign alone. 'connector': a connector's answer, read for its own words about signing in and nothing else.
+// sign alone, and there only an address that asks to authorize something (client_id, redirect_uri), which is what a tool
+// writes into its output file. A plain /login?next= address in a file is a link somebody wrote: in the owner's chats the
+// check spoke at one 7 times, at his own emails, templates and code 6 times and at a list of open tabs once.
+// 'connector': a connector's answer, read for its own words about signing in and nothing else.
 const LOOK = 64000;   // a wall shows at the top of what a tool printed, or at the very end
 const LONG = 4000;    // a tool that stops at a sign-in says so in a few lines: a longer answer in the shell is a print-out
 export function wall(text, asked = '', how = '') {
@@ -80,7 +89,7 @@ export function wall(text, asked = '', how = '') {
   if (VAULT_TALK.test(text)) return null;
   text = text.replace(CLAUDE_LOGIN, '');
   if (how === 'connector') return CONNECTOR.some(r => r.test(text)) ? { site: null, kind: 'connector' } : null;
-  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
+  for (const r of SENT_TO_LOGIN) { const m = r.exec(text); if (m && (how !== 'file' || /[?&](?:client_id|redirect_uri)=/.test(m[1]))) return { site: originOf(m[1]) }; }   // the sign-in page's own site, never one it names
   if (how === 'file') return null;
   // A tool's words, never looked for on a web page. The link it printed, if any, is where to sign in; an address
   // elsewhere in the command is not.
@@ -95,14 +104,15 @@ export function wall(text, asked = '', how = '') {
 
 // The shell prints two kinds of thing: what a site or a tool answered, and the owner's own files. A command that prints
 // a file is held to the surest sign only. A filter after a pipe ("curl ... | head") is not printing a file, and neither
-// is writing one ("cat > run.mjs <<EOF"). A script typed into the command that opens a file prints it too (how the
-// owner's study file and notes set the check off on day one).
+// is writing one ("cat > run.mjs <<EOF"). A script typed into the command that opens a file only reads, like cat (how
+// the owner's study file and notes set the check off on day one). Parts that print nothing (cd, rm, an assignment) say
+// nothing either way.
 const READER = /^(?:cat|bat|less|more|head|tail|grep|rg|ag|sed|awk|ls|find|fd|git|diff|wc|jq|yq|tree|stat|file|sort|uniq|cut|xxd|strings|open|code|sqlite3)\b(?!\s*(?:>|<<))/;
-const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|while|if|fi|done|[A-Za-z_]\w{0,60}=)(?:\s|$)|^$/;
-const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\(|json\.load\()/;
+const FILLER = /^(?:cd|echo|printf|export|set|setopt|sleep|date|true|wait|for|while|if|fi|done|rm|mkdir|cp|mv|touch|chmod|[A-Za-z_]\w{0,60}=)(?:\s|$)|^$/;
+const INLINE = /\b(?:python3?|node|bun|ruby|perl)\b[^\n;|&]{0,80}(?:\s-[ce]\b|\s-(?:\s|$)|<<)[^]{0,4000}(?:\bopen\(|readFileSync|read_text\()/;
 const parts = command => command.split(/&&|\|\||;|\n/).map(p => p.trim().replace(/^(?:\(|\{|then|do|else)\s*/, ''));
-const printsFile = command => parts(command).some(p => READER.test(p)) || INLINE.test(command);
-const onlyReads = command => parts(command).every(p => READER.test(p) || FILLER.test(p));
+const printsFile = command => parts(command).some(p => READER.test(p));
+const onlyReads = command => INLINE.test(command) || parts(command).every(p => READER.test(p) || FILLER.test(p));
 const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|press|tick|goto|attach|share|download|tabs|docs|status)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
 // of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
