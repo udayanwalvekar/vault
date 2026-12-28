@@ -158,6 +158,7 @@ try {
   n = posts.length; r = await call('login', { in: 'chrome', url: at('slide') + '/component-get' });
   check('a web component\'s form that would put the password in the address is stopped too', r.result === 'refused' && posts.slice(n).every(p => !JSON.stringify(p).includes(PASS)), `${r.result} ${r.why || ''}`);
   r = await signIn('show'); check('a wrong or stuck sign-in is not called signed in', r.result === 'not_signed_in', `${r.result}: ${r.why || ''}`);
+  r = await call('login', { in: 'chrome', url: at('slide') + '/decoy' }); check('a hidden password box beside the name box is left alone in Chrome too', r.result === 'signed_in', `${r.result} ${r.why || ''}`);   // the fifth and last sign-in of this hour here
   }
 
   if (part(3)) {
@@ -168,7 +169,6 @@ try {
   r = await call('login', { in: 'chrome', url: at('slide') + '/component' }); check('sign-in boxes inside a web component', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   r = await signIn('slide'); check('a page that slides in and draws its boxes again', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   r = await signIn('ghost'); check('an invisible human check does not stop a sign-in in Chrome', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
-  r = await call('login', { in: 'chrome', url: at('slide') + '/decoy' }); check('a hidden password box beside the name box is left alone in Chrome too', r.result === 'signed_in', `${r.result} ${r.why || ''}`);
   const kinds = []; for (const u of ['https://accounts.google.com/signin', 'https://www.icicibank.com/', 'https://github.com/login']) kinds.push((await call('login', { in: 'chrome', url: u })).result);
   admin(['add', at('spa'), USER], SHARED); admin(['add', 'https://github.com', USER], SHARED); n = posts.length; r = await signIn('spa');
   check('accounts that stay home, and a password shared with one, are never typed there', kinds.every(k => k === 'vault_only') && r.result === 'vault_only' && posts.length === n, [...kinds, r.result].join(', ') + `; sent to the site: ${posts.length - n}`);
