@@ -31,6 +31,17 @@ function run(args, person, cmd = [process.execPath, CLI, ...args]) {
   });
 }
 
+// The same in a terminal of its own, with an answer typed once the prompt is up, as a person would. (The shell says when
+// the command is over: on a Mac the terminal's other end does not always notice.)
+function typed(args, prompt, text) {
+  return new Promise(done => {
+    const c = spawn('/usr/bin/sandbox-exec', ['-p', NO_SUDO, '/usr/bin/python3', '-c', 'import pty, sys; pty.spawn(sys.argv[1:])', '/bin/sh', '-c', '"$@"; echo "<<ended $?>>"', 'sh', process.execPath, CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, VAULT_APP: APP, VAULT_SOCK: join(T, 'none.sock') } });
+    let out = '', sent = false; const hear = d => { out += d; if (!sent && out.includes(prompt)) { sent = true; setTimeout(() => c.stdin.write(text + '\n'), 300); } if (/<<ended \d+>>/.test(out)) c.kill('SIGKILL'); };
+    c.stdout.on('data', hear); c.stderr.on('data', hear);
+    const slow = setTimeout(() => c.kill('SIGKILL'), 20000);
+    c.on('close', () => { clearTimeout(slow); done({ code: Number(/<<ended (\d+)>>/.exec(out)?.[1] ?? -1), out: out.replace(/<<ended \d+>>/, '').trim() }); });
+  });
+}
 const SITE = 'https://site.example', ME = 'you@example.com', scan = join(T, 'scan.pdf');
 // A list of how the owner signs in, as an agent might prepare it; and one with a line that is no such thing.
 const ways = join(T, 'ways.txt'), badWays = join(T, 'bad-ways.txt');
@@ -47,8 +58,13 @@ try {
   check(`no terminal: all ${OWNERS.length} owner commands refuse before macOS can ask`, through.length === 0, through.join(', '));
   check('no terminal: vault list says what to run instead', /run vault login/.test(alone[0].out));
   // sudo is walled off here, so getting as far as sudo shows as "could not run sudo (EPERM)".
-  const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((_, i) => !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));
-  check(`a person in a terminal: all ${OWNERS.length} go on to sudo`, stuck.length === 0, stuck.join(', '));
+  // (vault add --same-as asks the person to type yes first: its own check is below.)
+  const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((a, i) => a[2] !== '--same-as' && !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));
+  check(`a person in a terminal: all ${OWNERS.length - 1} others go on to sudo`, stuck.length === 0, stuck.join(', '));
+  // vault add --same-as moves a password to a second address: both addresses are shown, and nothing is asked until yes is typed.
+  const sameAs = OWNERS.find(a => a[2] === '--same-as'), yes = await typed(sameAs, 'Type yes to go on: ', 'yes'), no = await typed(sameAs, 'Type yes to go on: ', 'y'), enter = await typed(sameAs, 'Type yes to go on: ', '');
+  check('vault add --same-as shows both addresses and goes on to sudo only after yes is typed', /saved for\s+https:\/\/www\.site\.example\s+on this address too:\s+https:\/\/site\.example\s+Do that only if both addresses belong to the same company\. Type yes to go on: /.test(yes.out) && /could not run sudo \(EPERM\)/.test(yes.out)
+    && [no, enter].every(r => r.code === 1 && /Nothing was copied and nothing was asked/.test(r.out) && !/sudo/.test(r.out)) && person[OWNERS.indexOf(sameAs)].code === 1 && !/sudo/.test(person[OWNERS.indexOf(sameAs)].out), `${yes.code} ${no.code} ${enter.code}: ${yes.out.slice(-60).replace(/\s+/g, ' ')}`);
   if (existsSync('/Library/AgentVault/config')) {
     const again = ['/bin/bash', join(ROOT, 'install.sh')], [agentAgain, personAgain] = await Promise.all([run([], false, again), run([], true, again)]);
     check('the installer, run again where Vault is: refuses with no terminal, goes on for a person', refused(agentAgain) && !refused(personAgain) && /Setup stopped/.test(personAgain.out), agentAgain.out.slice(-60));

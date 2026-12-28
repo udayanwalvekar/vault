@@ -50,6 +50,12 @@ check('where a code went is told only when the page says one of the two', sentBy
   && sentBy('Enter your verification code') === null && sentBy('We sent a code by email or text message') === null);
 check('two addresses of one site, and no others', sameSite('https://account.apple.com', 'https://appleid.apple.com') && sameSite('https://www.bbc.co.uk', 'https://account.bbc.co.uk') && !sameSite('https://chatgpt.com', 'https://auth.openai.com')
   && !sameSite('https://a.github.io', 'https://b.github.io') && !sameSite('https://x.co.uk', 'https://y.co.uk') && !sameSite('http://127.0.0.1:1', 'http://127.0.0.1:2') && !sameSite('https://apple.com', 'http://apple.com'));
+// What a review found (28 Dec 2026): names under which strangers each have a page of their own. None is one site.
+const STRANGERS = [['evil.uk.com', 'shop.uk.com'], ['a.me.uk', 'b.me.uk'], ['a.or.jp', 'b.or.jp'], ['a.id.au', 'b.id.au'], ['a.io.in', 'b.io.in'], ['a.eu.org', 'b.eu.org'], ['evil.tail1234.ts.net', 'nas.tail9999.ts.net'], ['evil.tail1234.ts.net', 'nas.tail1234.ts.net'],
+  ['evil.us.auth0.com', 'acme.us.auth0.com'], ['a.app.github.dev', 'b.app.github.dev'], ['a.ngrok-free.dev', 'b.ngrok-free.dev'], ['a.ngrok.dev', 'b.ngrok.dev'], ['a.blogspot.co.uk', 'b.blogspot.co.uk'], ['a.blob.core.windows.net', 'b.blob.core.windows.net'],
+  ['evil.cloudapp.azure.com', 'portal.azure.com'], ['a.ondigitalocean.app', 'b.ondigitalocean.app'], ['evil.my.salesforce.com', 'acme.my.salesforce.com'], ['a.force.com', 'b.force.com'], ['evil.okta.com', 'acme.okta.com'], ['a.on.aws', 'b.on.aws'], ['a.awsapps.com', 'b.awsapps.com']];
+const taken = STRANGERS.filter(([a, b]) => sameSite('https://' + a, 'https://' + b) || sameSite('https://' + b, 'https://' + a)).map(p => p.join(' / '));
+check(`${STRANGERS.length} pairs of strangers' addresses under a shared name: none counts as one site (and two addresses of a three-letter name are refused, the safe side)`, taken.length === 0 && !sameSite('https://www.hp.com', 'https://support.hp.com') && sameSite('https://www.notion.so', 'https://api.notion.so') && sameSite('https://www.linkedin.com', 'https://premium.linkedin.com'), 'taken for one site: ' + (taken.join(', ') || 'none'));
 
 // The fake sites: one server, told apart by the name they are asked under (each *.localhost name is its own site).
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -163,11 +169,17 @@ try {
   check('a frame from another site is not named: its address is a word the page chose', stranger.r.result === 'not_found' && stranger.r.in_frame === true && !JSON.stringify(stranger.r).includes(String(PORT2)), JSON.stringify(stranger.r).slice(0, 120));
   x = await on('account.apple.localhost', '/form');
   const line = `vault add ${at('account.apple.localhost')} --same-as ${at('appleid.apple.localhost')}`;
-  check('nothing saved for this address, a login saved for a sister address: no_login names it, with the owner\'s command', x.r.result === 'no_login' && list(x.r.saved_for) === at('appleid.apple.localhost') && x.r.reply.includes(line)
+  check('nothing saved for this address, a login saved for a sister address: no_login names it, with the owner\'s command', x.r.result === 'no_login' && list(x.r.saved_for) === at('appleid.apple.localhost') && x.r.reply.includes(line) && x.r.reply.endsWith('only if both addresses belong to the same company')
     && /only on the exact address/.test(x.r.why) && sent('account.apple.localhost') === 0, `${x.r.result}: ${x.r.reply || x.r.why}`);
   const notSisters = admin(['same', at('fb.localhost'), at('appleid.apple.localhost')]), nothingThere = admin(['same', at('www.apple.localhost'), at('store.apple.localhost')]), before = index().length;
   check('the owner\'s copy is refused between two different sites, and from an address with nothing saved', /^NO .*not two addresses of one site/.test(notSisters) && /^NO .*no login is saved/.test(nothingThere) && index().length === before, notSisters.slice(0, 80));
   const copied = admin(['same', at('account.apple.localhost'), at('appleid.apple.localhost')]), now = await call('login', { tab: x.tab });
+  // Never over a login that is already there: it may hold another password (review, 28 Dec 2026).
+  admin(['add', at('shop.apple.localhost'), USER], 'another-password-' + MARK); const sameWas = index().find(e => e.origin === at('shop.apple.localhost')).added; await sleep(20);
+  const sameClash = admin(['same', at('shop.apple.localhost'), at('appleid.apple.localhost')]), sameAgain = admin(['same', at('account.apple.localhost'), at('appleid.apple.localhost')]);
+  check('vault add --same-as never replaces a login that is already saved at the new address: it says which, and changes nothing', new RegExp(`^NO .*already has a login saved for ${USER}, and this never replaces one\\. Nothing was copied`).test(sameClash) && /^NO .*already has a login/.test(sameAgain)
+    && index().find(e => e.origin === at('shop.apple.localhost')).added === sameWas, sameClash.slice(0, 110));
+  admin(['remove', at('shop.apple.localhost'), USER]);
   check('after the owner\'s vault add --same-as, the vault signs in on the new address', /Copied 1 login/.test(copied) && now.result === 'signed_in' && sent('account.apple.localhost') === 1 && sent('appleid.apple.localhost') === 0, `${copied.trim().slice(0, 40)}; ${now.result}`);
 
   // 3. Pages with no password box (OpenCode, Cursor, the Claude console, ChatGPT): other_way, with what the page offers.

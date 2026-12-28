@@ -161,7 +161,7 @@ async function nothingToType(tab, store, { origin, account, pw, anchor, fields, 
     + (through.length ? `. The page also offers ${says(o)}: the owner may well sign in that way, so try it first:${press} If that does not get you in, tell the owner the site` : extra.length ? `. The page also offers ${says(o)}` : '')
     + (!pasteable(origin) ? '' : (through.length ? '; ' : '. ') + (sisters.length && pasteable(sisters[0]) ? `${through.length ? 't' : 'T'}o use the same login here, the owner runs: vault add ${origin} --same-as ${sisters[0]}` : `${through.length ? 'i' : 'I'}f they use a password here, they save it with: vault add ${origin}`));
   const reply = !pasteable(origin) || through.length ? undefined
-    : sisters.length && pasteable(sisters[0]) ? `Vault has a login for ${hostOf(sisters[0])} but not for ${host}, and it types a password only on the exact address it was saved for. To use the same login on ${host}, run this in your own Terminal: vault add ${origin} --same-as ${sisters[0]}`
+    : sisters.length && pasteable(sisters[0]) ? `Vault has a login for ${hostOf(sisters[0])} but not for ${host}, and it types a password only on the exact address it was saved for. To use the same login on ${host}, run this in your own Terminal: vault add ${origin} --same-as ${sisters[0]}  Run it only if both addresses belong to the same company`
     : `Vault has no login for ${host}. If you sign in there with a password, save it in your own Terminal: vault add ${origin}` + (extra.length ? `  If you sign in there another way (${listed(extra.map(k => CALLED[k]), 'or')}), tell me which.` : '');
   return { result: 'no_login', origin, ...more, why, reply };
 }

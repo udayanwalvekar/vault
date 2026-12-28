@@ -3,7 +3,7 @@
 // Agent commands go to the gateway over its private socket; owner commands ask for your Mac password or Touch ID.
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -193,6 +193,15 @@ if (OWNER.includes(cmd) && !noting) {
   }
   if (cmd === 'add' && (!rest.length || (rest[1] === '--same-as' && rest.length !== 3))) { console.error('usage: vault add https://site.example [you@example.com] [label]\n       vault add https://new.site.example --same-as https://old.site.example'); process.exit(1); }
   if (cmd === 'how') process.exit(howCommand(rest));
+  // vault add <new> --same-as <saved> is the one command that makes a saved password work on a second address, and an
+  // agent may have handed the owner the line. So both addresses are shown and the owner types yes, before the Mac asks.
+  if (cmd === 'add' && rest[1] === '--same-as') {
+    if (!mayAsk(['add'])) process.exit(1);
+    const clean = t => String(t).replace(/[^\x21-\x7e]/g, '?').slice(0, 200), tty = openSync('/dev/tty', 'r+'), said = Buffer.alloc(64);
+    writeSync(tty, `Vault will then type the password saved for\n    ${clean(rest[2])}\non this address too:\n    ${clean(rest[0])}\nDo that only if both addresses belong to the same company. Type yes to go on: `);
+    const ok = said.toString('utf8', 0, readSync(tty, said, 0, 64)).trim().toLowerCase() === 'yes'; closeSync(tty);
+    if (!ok) { console.error('vault: stopped. Nothing was copied and nothing was asked.'); process.exit(1); }
+  }
   if (cmd === '2fa' && !(rest.length === 2 || (rest.length === 3 && rest[2] === 'off'))) { console.error('usage: vault 2fa https://site.example you@example.com [off]'); process.exit(1); }
   if (cmd === 'remove' && rest.length !== 2) { console.error('usage: vault remove https://site.example you@example.com'); process.exit(1); }
   if (cmd === 'updates' && !['on', 'off'].includes(rest[0])) { console.error('usage: vault updates on|off'); process.exit(1); }
@@ -400,7 +409,7 @@ async function missingText(out) {
   const GROUPS = [
     ['chrome', 'Chrome has it, Vault does not (bring them all in: vault import)'],
     ['account', 'A login is saved there, but not under the account your agent asked for', null, 'vault list shows what is saved. If your notes for agents name that account, change the notes; if it is an account of yours that is missing, save it with vault add.'],
-    ['sister', 'Saved for another address of the same site', s => `vault add ${s.site} --same-as ${s.saved_for[0]}`],
+    ['sister', 'Saved for another address that looks like the same site (run the line only if both belong to the same company)', s => `vault add ${s.site} --same-as ${s.saved_for[0]}`],
     ['password', 'Has a password box, nothing saved', s => `vault add ${s.site}`],
     ['other_way', 'No password there: signs in another way (nothing to save)', s => `vault how ${s.site} <google|github|apple|microsoft|email|phone|owner|none> [account]`],
     ['frame', 'The sign-in boxes sit in a frame, where Vault never types: yours to sign in', s => `vault how ${s.site} owner`],

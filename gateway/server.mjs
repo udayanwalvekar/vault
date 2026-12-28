@@ -805,6 +805,9 @@ async function sameAs(head) {
   if (!to || !from || to === from) return { error: 'give two addresses as https://host: vault add https://new.site.example --same-as https://old.site.example' };
   if (!sameSite(to, from)) return { error: `${to} and ${from} are not two addresses of one site, so nothing was copied. Save it with: vault add ${to} <username>` };
   const list = store.find(from); if (!list.length) return { error: `no login is saved for ${from}. vault list shows what is` };
+  // Never over a login that is already saved at the new address: its password may be another one.
+  const clash = list.filter(e => store.find(to).some(x => x.username === e.username)).map(e => e.username.replace(CONTROL, '?').slice(0, 80));
+  if (clash.length) return { error: `${to} already has a login saved for ${clash.join(', ')}, and this never replaces one. Nothing was copied. If that login is the old one, remove it first: vault remove ${to} <username>` };
   outside.saving++; stopTyping();   // as with any save: nothing is typed outside meanwhile
   try { for (const e of list) await store.add({ origin: to, username: e.username, secret: await store.secret(from, e.username), tag: e.tag, madeByAgent: false }); }
   finally { outside.changed(); outside.saving--; }
