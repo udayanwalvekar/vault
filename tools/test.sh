@@ -15,6 +15,7 @@ run() { while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do sleep 0.3; done; loca
 for p in 1 2 3 4 5; do run "gateway-$p" env PART=$p TEST_DIR="$T/g$p" "$NODE" test/run.mjs "$@"; done
 run hostile env TEST_DIR="$T/h" "$NODE" test/hostile.mjs
 run attach env TEST_DIR="$T/d" "$NODE" test/attach.mjs
+run answers env TEST_DIR="$T/n" "$NODE" test/answers.mjs
 for p in 1 2 3 4 5 6; do run "chrome-$p" env PART=$p TEST_DIR="$T/a$p" "$NODE" test/chrome.mjs; done
 run outside env TEST_DIR="$T/o" "$NODE" test/outside.mjs
 run vaultkey env TEST_DIR="$T/k" "$NODE" test/vaultkey.mjs

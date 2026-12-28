@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from '../addon/link.mjs';
 import { newPairing } from './codes.mjs';
-import { okScheme } from './fill.mjs';
+import { okScheme, otherAccounts, ownersWay } from './fill.mjs';
 import { accept, frame, reader } from './ws.mjs';
 
 export const ADDON_ID = 'fgmbpjabgmjmabcfakenmoklimolbgeh';   // from the "key" in addon/manifest.json
@@ -137,10 +137,11 @@ const IN_ADDRESS = 'this form would put the password in the page address, so the
 
 async function steps(act, store, { account, check, allowHttpLocal }) {
   let at = await act('look'); const origin = at.origin;
+  const said = okScheme(origin, allowHttpLocal) && store.how(origin), way = said && !said.by && ownersWay(said, origin); if (way) return way;   // the owner's own word on this site (vault how) comes first
   if (!at.user && !at.pw) return { result: 'not_found', why: 'no sign-in boxes on this page', origin };
   if (!okScheme(origin, allowHttpLocal)) return { result: 'refused', why: 'not a secure (https) page', origin };
   const entries = store.find(origin, account);
-  if (!entries.length) return { result: 'no_login', origin, why: 'no saved login for this exact site' };
+  if (!entries.length) return otherAccounts(store, origin, account) || { result: 'no_login', origin, why: 'no saved login for this exact site' };
   if (entries.length > 1) return { result: 'which_account', origin, accounts: entries.map(e => e.username) };
   const entry = entries[0];
   const no = await check(entry); if (no) return { result: 'vault_only', origin, why: no };

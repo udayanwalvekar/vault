@@ -37,7 +37,7 @@ export class Tab {
   allowed(url) {
     let u; try { u = new URL(url); } catch { return false; }
     if (u.protocol === 'https:') return true;
-    return this.allowHttpLocal && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname);
+    return this.allowHttpLocal && u.protocol === 'http:' && (['127.0.0.1', 'localhost'].includes(u.hostname) || u.hostname.endsWith('.localhost'));   // tests: a.site.localhost is this Mac too
   }
 
   async goto(url) {
@@ -82,6 +82,19 @@ export class Tab {
     // Google's own button sits in a frame of Google's, which the view above can't see into. A click on the frame presses it.
     for (const id of await this.googleButtons().catch(() => [])) lines.push(`[${id}] button "Sign in with Google" (Google's own button)`);
     return { url: await this.url(), page: lines.join('\n') };
+  }
+
+  // The names of the page's buttons, links and words, for the gateway's own reading (fill.mjs: which ways in a page
+  // offers). Never sent to an agent as they are. Cut short: a page decides how many there are and how long.
+  async parts() {
+    const { nodes } = await this.send('Accessibility.getFullAXTree');
+    const roles = { button: 'button', link: 'link', tab: 'button', radio: 'button', menuitem: 'button', StaticText: 'text' }, out = [];
+    for (const n of nodes) {
+      const role = !n.ignored && roles[n.role && n.role.value], name = ((n.name && n.name.value) || '').trim();
+      if (role && name && name.length <= 80) out.push({ ref: n.backendDOMNodeId, role, name });
+      if (out.length >= 2000) break;
+    }
+    return out;
   }
 
   async attrs(backendNodeId) {
