@@ -139,6 +139,9 @@ export function openWorld(dir) {
     offline(on) { if (on) writeFileSync(join(SB, 'offline'), ''); else rmSync(join(SB, 'offline'), { force: true }); },
     busy(on) { if (on) mkdirSync(join(STATE, 'lock'), { recursive: true }); else rmSync(join(STATE, 'lock'), { recursive: true, force: true }); },
     chrome(v) { setChrome(join(SB, 'Applications/Google Chrome.app'), v); setChrome(join(APP, 'chrome/Google Chrome.app'), v); },
+    // Only the owner's Chrome in /Applications (it updated itself), and the version of the vault's own copy.
+    systemChrome(v) { setChrome(join(SB, 'Applications/Google Chrome.app'), v); },
+    vaultChrome: () => execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', join(APP, 'chrome/Google Chrome.app/Contents/Info.plist')], { encoding: 'utf8' }).trim(),
     // The updater that is on people's Macs today (0.9.0's), in place of this folder's: it knows nothing of the screen.
     oldUpdater() { writeFileSync(join(APP, 'bin/vault-root'), moved(readFileSync(join(ROOT, 'test/old/vault-root-0.9.0.sh'), 'utf8'), SB), { mode: 0o755 }); },
     // The root side, run the way sudo runs it. Returns { status, stdout, stderr }.

@@ -265,6 +265,8 @@ async function scripts() {
   check('self-update in the background, a new release: installed, with the plain lines of its own apply.sh', r.code === 0 && r.version === '0.0.2' && /^1 of 6 {2}Checking the release\n/.test(r.out) && /\nVault 0\.0\.2 is in place \(it was 0\.0\.1\): 214 saved logins\. It took Ns\.\n$/.test(r.out) && !r.out.includes(ESC), r.out + r.err);
   r = await both('the installer run again (update --or-repair)', ['update', '--or-repair'], () => {});
   check('the installer run again: says it repairs, and does', r.code === 0 && /^Vault 0\.0\.1 is the newest; repairing it\.\n1 of 6 /.test(r.out) && /\nVault 0\.0\.1 is in place: 214 saved logins\./.test(r.out), r.out);
+  r = await both('the owner\'s Chrome has updated itself', ['update'], () => world.systemChrome('160.0.1.0'));
+  check('the owner\'s Chrome has updated itself: the vault\'s browser gets the newer one', r.code === 0 && /\n {8}making the vault's own copy of Google Chrome 160\.0\.1\.0\n/.test(r.out) && world.vaultChrome() === '160.0.1.0', r.out + r.err);
   check('this folder\'s updater, not 0.9.0\'s, was the one compared', /mark step ask/.test(newRoot) && !/mark step ask/.test(readFileSync(join(ROOT, 'test/old/vault-root-0.9.0.sh'), 'utf8')));
 
   // The next real update: 0.9.0's updater, which hands its terminal straight through, runs the new release.
@@ -303,6 +305,8 @@ async function scripts() {
   check('a release on a newer Node.js: downloaded, with how much has arrived', r.code === 0 && world.version() === '0.0.4' && /@vault note downloading Node\.js v99\.0\.0\n(@vault bytes \d+ \d+\n)+/.test(r.out), r.out + r.err);
   world.reset(); world.serve('0.0.2'); world.chrome('120.0.1.0'); r = await root(['update', '--screen']);
   check('Chrome too old: stops before anything changes, and names the ending', r.code === 1 && world.version() === '0.0.1' && /\n@vault end chrome\n$/.test(r.out) && r.err === 'Vault: Google Chrome is older than 158.0.0.0. Update Chrome, then run this again.\n', r.out + r.err);
+  world.reset(); world.systemChrome('160.0.1.0'); r = await root(['update', '--screen']);
+  check('the owner\'s Chrome has updated itself, asked for the screen: says so, and ends "browser"', r.code === 0 && /^@vault step ask [^\n]*\n@vault ok Vault 0\.0\.1 is the newest; its browser gets your newer Google Chrome\n@vault more 6\n/.test(r.out) && /\n@vault end repaired version=0\.0\.1 logins=214\n@vault end browser\n$/.test(r.out) && world.vaultChrome() === '160.0.1.0', r.out + r.err);
   world.reset(); r = await root(['repair', '--screen']);
   check('repair, asked for the screen: the same parts, ending "repaired"', r.code === 0 && /^@vault more 6\n@vault step release /.test(r.out) && /\n@vault end repaired version=0\.0\.1 logins=214\n$/.test(r.out), r.out + r.err);
   world.reset(); world.busy(true); r = await root(['repair', '--screen']);
