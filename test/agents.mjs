@@ -299,7 +299,7 @@ try {
   const unnamed = AGENT.filter(c => !inGuide.includes(c));
   check('every command an agent can run is in the guide', unnamed.length === 0, 'not in the guide: ' + unnamed.join(', '));
   // The owner's commands, and the forms of an agent's command that are the owner's too (each asks for their fingerprint).
-  const OWNER_FORMS = ['browser <port>', 'browser chrome', 'share <site> <port>', 'docs open', 'docs remove', 'docs allow', 'docs number', 'docs add --number', 'docs add --replace', 'items open', 'items remove', 'items allow', 'items set', 'categories remove', 'categories add --pays', 'nudges'];
+  const OWNER_FORMS = ['browser <port>', 'browser chrome', 'share <site> <port>', 'docs open', 'docs remove', 'docs allow', 'docs number', 'docs add --number', 'docs add --replace', 'items open', 'items remove', 'items allow', 'items set', 'categories remove', 'categories add --pays', 'frames add', 'frames remove', 'nudges'];
   const ownerLine = guide.split('\n').find(l => l.startsWith('- Never run the owner commands')) || '', loose = [...OWNER.filter(c => !new RegExp('`(vault )?' + c + '[ `]').test(ownerLine)), ...OWNER_FORMS.filter(f => !ownerLine.includes('`' + f + '`'))];
   check(`every one of the ${OWNER.length} owner commands, and of the ${OWNER_FORMS.length} forms of other commands that are the owner's, is on the guide's list of commands never to run`, ownerLine !== '' && loose.length === 0, 'not on it: ' + loose.join(', '));
 
@@ -356,6 +356,8 @@ try {
       [/never type one into a form yourself, never ask for a card number or a security code in the chat, and never press what pays with a card unless the owner asked for that purchase/, /A checkout: fill the card, and stop before paying\*\* unless the owner asked for this purchase/, /`sure=owner-asked-to-pay` \(the owner asked in this chat for this purchase, from this seller, at the price the page shows now\)/, /Paying with a card still waits for the owner's word/], []],
     ['with items an agent can add, and only add: a new item, a value where none is saved, a new category or field', guide,
       [/^printf '%s' '<value>' \| vault items set "[^"\n]+" "[^"\n]+" --stdin +-> /m, /You can add a new item and fill a field that is empty; you can never change or read one/, /You can never change or remove a field or a category, and saying that a category can pay \(`--pays`\) is the owner's/], []],
+    ['only the owner says which addresses are payment companies\' frames; the agent passes on the owner\'s line', guide,
+      [/Never run `vault frames add` yourself, never type the card yourself, and don't look for another way into that frame/, /The address you give is the shop's page, never the frame's/], []],
     ['an agent never types an ID number or asks for one in the chat (the guide and the note)', guide + always,
       [/Never ask the owner to paste an ID number or a document into the chat, and never type an ID number into a form yourself: `vault fill` types it/, /Vault types it: you never type it, look for it or ask for it in chat/], []],
   ];

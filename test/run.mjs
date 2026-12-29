@@ -129,8 +129,8 @@ try {
   // 7. Agents can't type into a box the vault filled, and can't run code in a page.
   const ev = await call('eval', { tab: 1, code: 'document.title' });
   const known = ((/Commands: (.*?)\. There is no way/.exec(ev.error || '') || [])[1] || '').split(', ').sort().join(' ');
-  check('no way to run code in a page: the gateway knows these 24 commands and no other', /unknown command/.test(ev.error || '')
-    && known === 'attach browser categories choose click close docs download downloads fill goto how lock log login missing open press see share status tabs tick type', known);
+  check('no way to run code in a page: the gateway knows these 25 commands and no other', /unknown command/.test(ev.error || '')
+    && known === 'attach browser categories choose click close docs download downloads fill frames goto how lock log login missing open press see share status tabs tick type', known);
 
   // 7b. Only https pages (plus local test pages) can be opened.
   const bad = [];
