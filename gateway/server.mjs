@@ -552,7 +552,7 @@ const COMMANDS = {
           r = await inChrome({ url: href, origin, value, how }, who, number ? CHROME_SAYS : CHROME_SAYS_VALUE);
         } else r = await fillNumber(t, Number(ref), value, origin, how, says);
         value = how = null;
-        if (r.result === 'filled' && kind.pays && t) t.paying.add(Number(ref));   // from here on a press on this page gets a second look (paysHeld)
+        if (r.result === 'filled' && kind.pays && t) t.paying.set(Number(ref), await t.loader().catch(() => ''));   // from here on a press on this page gets a second look (paysHeld)
         return r.result === 'filled' ? { result: 'filled', ...who, ...(far ? { in: 'chrome' } : {}), why: number ? 'the vault typed the number into that box. You never get the number' : 'the vault put it into that box. You never get what is saved' } : { ...r, ...who };
       } finally { if (t) t.busy = false; }
     });

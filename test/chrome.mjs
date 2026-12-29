@@ -360,11 +360,27 @@ try {
   // A form that says nothing about how it is sent, sent by the browser: the number goes in the body, never in an address.
   const plain = await open(A.origin + '/plain'); await click(plain, '[name=id]'); r = await fill(A.origin + '/plain', 'PAN card'); await click(plain, 'button'); await sleep(700);
   check('a form the browser would send by address is sent in the body instead', r.result === 'filled' && A.posts.some(p => p.path === '/plain' && p.fields.id === PAN) && ![...A.asked, ...B.asked].some(u => NUMBERS.some(x => u.includes(x))), r.result);
+
+  // Any other saved field goes the same way (the add-on's fill is kept the same as the gateway's): words into a text
+  // area, a choice picked in a dropdown, a date set in a browser's own date box and typed the way a box wants it, a
+  // month set in a month box. A number goes into no text area and no email box, and a dropdown with no choice for the
+  // value is left as it was.
+  const STREET = `${digits(2)}, Lake View Road ${digits(5)}`, BORN = `19${70 + Math.floor(Math.random() * 20)}-0${1 + Math.floor(Math.random() * 9)}-1${Math.floor(Math.random() * 9)}`, EXP = `0${1 + Math.floor(Math.random() * 9)}/3${1 + Math.floor(Math.random() * 8)}`;
+  NUMBERS.push(STREET, BORN, BORN.split('-').reverse().join('-'));
+  for (const [name, kind, fields] of [['Home', 'Address', [['line 1', STREET], ['state', 'kerala'], ['PIN code', '0' + digits(5)]]], ['Me', 'Personal details', [['date of birth', BORN]]], ['My card', 'Card', [['expiry', EXP]]]]) { admin(['docs', 'add', name, 'me', '-', kind], '\n{"files":[]}\n'); for (const [f, v] of fields) admin(['docs', 'set', name, 'me', f], v); }
+  admin(['docs', 'allow', A.origin, '-', 'Home', 'Me', 'My card']);
+  const form = await open(A.origin + '/address'), into = async (sel, item, field, more = {}) => { await inTab(form, js => js(`document.querySelector(${JSON.stringify(sel)}).focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/address', item, field, ...more })).result; };
+  const went = [await into('[name=street]', 'Home', 'line 1'), await into('[name=state]', 'Home', 'state'), await into('[name=dob]', 'Me', 'date of birth'), await into('[name=dobtext]', 'Me', 'date of birth', { as: 'DD-MM-YYYY' }), await into('[name=since]', 'My card', 'expiry'),
+    await into('[name=street]', 'Home', 'PIN code'), await into('[name=email]', 'Home', 'PIN code'), await into('[name=country]', 'Me', 'date of birth', { as: 'DD' }), await into('[name=since]', 'Me', 'date of birth')];
+  const there = () => inTab(form, js => js(`['street', 'state', 'dob', 'dobtext', 'since', 'email', 'country'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`)), wanted = [STREET, 'KE', BORN, BORN.split('-').reverse().join('-'), `203${EXP[4]}-${EXP.slice(0, 2)}`, '', 'India'].join('|'), had = await there();
+  check('in Chrome too, any saved field goes into the box that has the cursor: words into a text area, a choice picked in a dropdown, a date into a date box and into a typed box, a month into a month box; a number into no text area or email box, and a dropdown with no choice for it is left as it was', went.join() === 'filled,filled,filled,filled,filled,not_a_box,not_a_box,not_taken,not_a_box' && had === wanted, `${went} ${had === wanted ? '' : 'the boxes are not as they should be'}`);
+  await inTab(form, js => js(`document.querySelector('[name=state]').focus()`)); const unpicked = (await call('fill', { in: 'chrome', url: A.origin + '/address', clear: 'yes' })).result, afterClear = (await there()).split('|')[1];
+  check('in Chrome too, clear=yes puts a dropdown the vault picked in back to the choice the page came with', unpicked === 'cleared' && afterClear === '', `${unpicked} "${afterClear}"`);
   await shut();
 
   // The log has a line from before the number leaves the vault. Lock stops it; so does disconnecting Chrome.
   const lines = readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"cmd":"fill"')).map(l => JSON.parse(l));
-  const sent = lines.filter(l => l.result === 'typing the number').length, typed = lines.filter(l => ['filled', 'not_taken'].includes(l.result)).length;
+  const sent = lines.filter(l => ['typing the number', 'typing a saved value'].includes(l.result)).length, typed = lines.filter(l => ['filled', 'not_taken'].includes(l.result)).length;
   check('the log has a line from before the number is typed there, with the document, the site and who asked', lines.some(l => l.result === 'typing the number' && l.in === 'chrome' && l.doc === 'PAN card' && l.origin === A.origin && l.caller === 'test') && lines.some(l => l.result === 'filled' && l.in === 'chrome'), `${lines.length} lines`);
   check('the number leaves the vault only for a box that can take one: a wrong page or a wrong box never gets it sent', sent === typed && sent >= 8 && lines.filter(l => ['wrong_page', 'not_a_box'].includes(l.result)).length >= 10, `sent ${sent} times, typed or tried ${typed}`);
   tax = await open(A.origin + '/tax'); await click(tax, '[name=pan]'); await call('lock'); const locked = await fill(A.origin + '/tax', 'PAN card'); admin(['unlock']);

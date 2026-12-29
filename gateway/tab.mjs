@@ -23,7 +23,7 @@ export class Tab {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
     this.numbered = new Set(); // boxes, text areas and dropdowns the vault put a saved value into (vault fill): the same
-    this.paying = new Set();   // those of them that hold a value that can pay (a card): the pay stop looks at these
+    this.paying = new Map();   // those of them that hold a value that can pay (a card), each with the page load it was typed in: the pay stop looks at these
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -145,6 +145,8 @@ export class Tab {
 
   // Which load of which page the tab shows now.
   async loaded() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return `${frame.loaderId} ${frame.url}`; }
+  // Only which load: the same while a page changes its own address, new for every page the tab is sent to.
+  async loader() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return frame.loaderId; }
 
   // Every part of the page itself that takes typing, whatever role the page gave it: text areas, and inputs that are
   // not a button, a tick box, a slider, a colour or a file. Date and time boxes are left out too: what shows inside
