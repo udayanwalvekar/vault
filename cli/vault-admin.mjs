@@ -14,6 +14,10 @@
 //   docs open|remove <name> <whose>     open: the document as JSON on stdout, for docs-files.mjs (never a terminal)
 //   docs number <name> <whose>          the number on stdin, never as an argument
 //   docs unnumbered [whose]             the documents with no number saved (of that owner), one a line: name, a tab, whose
+//   docs add <name> <whose> <until> <category>   the same for any other item (a card, an address): it may have no files
+//   docs set <name> <whose> <field>     one field of an item, on stdin, never as an argument
+//   docs fields <name> <whose>          an item's fields, one a line: name, kind, hidden (0 or 1), saved (0 or 1), with tabs between
+//   categories add <pays|plain> <name> <field>... | categories remove <name>
 //   remove <origin> <username> | list | unlock | status
 import net from 'node:net';
 import { join } from 'node:path';
@@ -22,8 +26,8 @@ const [cmd, origin, username, tag] = process.argv.slice(2);
 const off = cmd === '2fa' && tag === 'off';
 const DIR = process.env.VAULT_DIR;
 if (!DIR) { console.error('set VAULT_DIR (no default, so nothing is sent to the wrong vault)'); process.exit(1); }
-if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | remove <origin> <username> | list | unlock | status'); process.exit(1); }
-const [action, a1, a2, a3] = ['codes', 'docs'].includes(cmd) ? process.argv.slice(3) : [];
+if (!['import', 'add', 'same', 'how', '2fa', 'codes', 'share', 'browser', 'docs', 'categories', 'remove', 'list', 'unlock', 'status'].includes(cmd)) { console.log('usage: vault-admin import | add <origin> <username> [label] | same <origin> <saved origin> | how [<site> <way> <account|-> ...] | 2fa <origin> <username> [off] | codes [serve <host> <name> | from <host> <name> | stop] | share <origin> <port|off> | browser <port|chrome> [off] | docs add|open|remove|number <name> <whose> [until] | docs unnumbered | docs allow|allow-check <site> <whose> <name>...|off | docs set <name> <whose> <field> | docs fields <name> <whose> | categories add <pays|plain> <name> <field>... | categories remove <name> | remove <origin> <username> | list | unlock | status'); process.exit(1); }
+const [action, a1, a2, a3, a4] = ['codes', 'docs', 'categories'].includes(cmd) ? process.argv.slice(3) : [];
 
 // Names come from Chrome's files, the command line and agents: nothing that moves the cursor, breaks a line, reorders
 // text, shows as blank or can't be seen reaches your terminal, or the window Vault shows you. The same characters the
@@ -75,17 +79,32 @@ c.on('end', () => {
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
+  else if (cmd === 'docs' && action === 'add' && r.category !== 'Document') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''} as a ${clean(r.category)}${r.files ? `, with ${n(r.files, 'file')}` : ''}, sealed in the vault.`)
+  else if (cmd === 'docs' && action === 'set') console.log(`${r.changed ? 'Changed' : 'Saved'} the ${clean(r.field)} of ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''}.`)
+  // One a line, for vault-root.sh to read: a name holds no tab and no line break.
+  else if (cmd === 'docs' && action === 'fields') console.log(r.fields.map(f => `${f.name}\t${f.type}\t${f.hidden ? 1 : 0}\t${f.saved ? 1 : 0}`).join('\n'));
+  else if (cmd === 'categories' && action === 'add') console.log((r.created ? `Added the category ${clean(r.category)}: ${r.fields.map(clean).join(', ')}.` : r.added.length ? `Added to ${clean(r.category)}: ${r.added.map(clean).join(', ')}. Its fields now: ${r.fields.map(clean).join(', ')}.` : `${clean(r.category)}: no new field (its fields: ${r.fields.map(clean).join(', ')}).`)
+    + (r.can_pay ? `\nIts items can pay. In Vault's own browser an agent is stopped once before any button is pressed while one of them is in a form; in your own Chrome nothing stops it.` : '') + `\nSave something in it with: vault items add "<a name for it>" --category "${clean(r.category)}"`);
+  else if (cmd === 'categories') console.log(`Removed the category ${clean(r.removed)}${r.kept ? ` as far as it was yours: Vault starts with it, and ${r.kept} stay` : ''}.`);
   else if (cmd === 'docs' && action === 'add') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''}: ${n(r.files, 'file')}${r.number ? ' and its number' : ''}, sealed in the vault. Open it with: vault docs open "${clean(a1)}"${a2 && a2 !== 'me' && a2 !== '-' ? ' --for "' + clean(a2) + '"' : ''}${r.kept_number ? `\nIt keeps the number saved for it before. If the number is new too: vault docs number "${clean(a1)}"${a2 && a2 !== 'me' && a2 !== '-' ? ' --for "' + clean(a2) + '"' : ''}` : ''}`);   // a command ends its line: a full stop after it would be copied into the name
   else if (cmd === 'docs' && action === 'number') console.log(`${r.changed ? 'Changed' : 'Saved'} the number on ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''}, sealed in the vault. Agents never get it from Vault: it types the number into a form for them, on a site you allowed for this document. `
     + (r.sites.length ? `Allowed now: ${r.sites.map(clean).join(', ')}` : `None is allowed yet: vault docs allow https://site.example "${clean(r.name)}"`))
   // One a line, for vault-root.sh to read: a name holds no tab and no line break.
   else if (cmd === 'docs' && action === 'unnumbered') { if (r.documents.length) console.log(r.documents.map(d => `${d.name}\t${d.whose || 'me'}`).join('\n')); }
   // For vault-root.sh, to show the owner: the site, then each document as it would be saved, with whose it is. One a line.
-  else if (cmd === 'docs' && action === 'allow-check') console.log([r.allowed, ...r.documents.map((d, i) => `${clean(d)}  (${r.whose[i] ? clean(r.whose[i]) : 'yours'})`)].join('\n'));
+  // For vault-root.sh, to show the owner: the site, whether one of them can pay (pays or plain), then each item as it would
+  // be saved, with its category and whose it is. One a line.
+  else if (cmd === 'docs' && action === 'allow-check') console.log([r.allowed, r.pays ? 'pays' : 'plain', ...r.documents.map((d, i) => `${clean(d)}  (${clean(r.kinds[i])}, ${r.whose[i] ? clean(r.whose[i]) : 'yours'})`)].join('\n'));
+  else if (cmd === 'docs' && action === 'allow' && r.documents && r.kinds.some(k => k !== 'Document')) console.log(
+    `Vault can now type what is saved under ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} into forms on ${clean(r.allowed)} when an agent asks, and upload ${r.documents.length > 1 ? 'their' : 'its'} scans there. Agents never get any of it from Vault. What that site shows back afterwards, an agent on it can read. Stop it with: vault items allow ${clean(r.allowed)} off`
+      + (r.pays ? `\nOne of these can pay. In Vault's own browser an agent is stopped once before any button is pressed while it is in a form, and has to say you asked for that purchase; in your own Chrome nothing of Vault's stops it.` : '')
+      + (r.no_number?.length ? `\nNo number is saved yet for ${r.no_number.map(d => '"' + clean(d) + '"').join(', ')}. Save ${r.no_number.length > 1 ? 'them' : 'it'} with: vault items set "<name>"` : '')
+      + ([...r.number_by_agent, ...r.fields_by_agent].length ? `\nSome of what is saved under ${[...new Set([...r.number_by_agent, ...r.fields_by_agent])].map(d => '"' + clean(d) + '"').join(', ')} was saved by an agent, not typed by you. Check it with vault items open "<name>", or type it yourself with vault items set "<name>" "<field>"` : ''));
   else if (cmd === 'docs' && action === 'allow') console.log(r.documents
     ? `Agents can now upload ${r.documents.map(d => '"' + clean(d) + '"').join(', ')} on ${clean(r.allowed)}, and have Vault type ${r.documents.length > 1 ? 'their numbers' : 'its number'} into a form there. They never get the file or the number from Vault. What that site shows back afterwards, an agent on it can read. Stop it with: vault docs allow ${clean(r.allowed)} off`
       + (r.no_number?.length ? `\nNo number is saved yet for ${r.no_number.map(d => '"' + clean(d) + '"').join(', ')}. Save ${r.no_number.length > 1 ? 'them' : 'it'} with: vault docs number` : '')
       + (r.number_by_agent?.length ? `\nThe number on ${r.number_by_agent.map(d => '"' + clean(d) + '"').join(', ')} was saved by an agent, not typed by you. Check it with vault docs open, or type it yourself with vault docs number "<name>"` : '')
+      + (r.fields_by_agent?.length ? `\nSome of what is saved under ${r.fields_by_agent.map(d => '"' + clean(d) + '"').join(', ')} was saved by an agent, not typed by you. Check it with vault items open "<name>"` : '')
     : r.stopped ? `No document goes to ${clean(r.origin)} any more (${n(r.stopped, 'document')} stopped).` : `No document was allowed on ${clean(r.origin)}.`);
   else if (cmd === 'docs' && action === 'remove') console.log(`Removed ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''} from the vault.`);
   else console.log(out.trim());
@@ -100,7 +119,9 @@ c.on('connect', async () => {
     : cmd === 'codes' ? (['serve', 'from'].includes(action) ? { cmd, action, host: a1, name: a2 } : { cmd, action })
     : cmd === 'docs' && ['allow', 'allow-check'].includes(action) ? { asked: process.env.VAULT_ASKED === '1' || undefined, ...(a3 === 'off' && process.argv.length === 7 ? { cmd, action, site: a1, off: true } : { cmd, action, site: a1, whose: a2, names: process.argv.slice(6) }) }
     : cmd === 'docs' && action === 'unnumbered' ? { cmd, action, whose: a1 }
-    : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '' }
+    : cmd === 'docs' && action === 'set' ? { cmd, action, name: a1, whose: a2, field: a3 }
+    : cmd === 'categories' ? (action === 'add' ? { cmd, action, pays: a1 === 'pays', name: a2, specs: process.argv.slice(6) } : { cmd, action, name: a1 })
+    : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '', kind: a4 }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }
   if (cmd === 'add') {
@@ -121,6 +142,10 @@ c.on('connect', async () => {
   if (cmd === 'docs' && action === 'number') {
     let number = ''; for await (const chunk of process.stdin) number += chunk;
     c.write(JSON.stringify({ number: number.trim() }) + '\n');
+  }
+  if (cmd === 'docs' && action === 'set') {
+    let value = ''; for await (const chunk of process.stdin) value += chunk;
+    c.write(JSON.stringify({ value: value.trim() }) + '\n');
   }
   if (cmd === 'codes' && action === 'from') {
     let code = ''; for await (const chunk of process.stdin) code += chunk;

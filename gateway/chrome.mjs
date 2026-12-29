@@ -198,12 +198,13 @@ async function fresh(store, { origin, username }) {   // a code about to run out
   await sleep(c.left * 1000 + 500); return (await store.code(origin, username)).code;
 }
 
-// A document's number into the box that has the cursor, on the one tab of the owner's Chrome that is on that address
-// (vault fill in=chrome). The add-on checks the site and the box and types in one step, and answers in one fixed word.
+// A saved value (a document's number, a card's expiry, a line of an address) into the box that has the cursor, on the one
+// tab of the owner's Chrome that is on that address (vault fill in=chrome). The add-on checks the site and the box and
+// types in one step, and answers in one fixed word. how: what kind of value it is (gateway/items.mjs toType).
 // As for a password, the typing has a deadline the page checks, and a busy page is asked again. clear: empty what it typed.
-// look: only ask whether there is such a tab and such a box, so the number stays in the vault until there is.
-export async function chromeFill(line, { url, origin, value, clear = false, look = false }) {
+// look: only ask whether there is such a tab and such a box, so the value stays in the vault until there is.
+export async function chromeFill(line, { url, origin, value, clear = false, look = false, how }) {
   const on = line.live;
-  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
+  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, how, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
   return 'late';
 }

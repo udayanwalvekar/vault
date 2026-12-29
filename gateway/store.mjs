@@ -8,13 +8,18 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { totp } from './totp.mjs';
+import { STARTER } from './categories.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), 'vaultkey');
 // An authenticator key is sealed under a name no saved site can have: a site is a URL origin, which has no spaces.
 const KEYNAME = origin => 'totp ' + origin;
 // A document's files and its number are sealed the same way, under names no site can have ("doc <id>", "file 0").
 const DOCNAME = id => 'doc ' + id;
+// Every other field of an item ("expiry", "line 1") the same way, under its name in small letters. The number keeps the
+// name it had before there were fields, so a document saved by 0.10.0 needs no change.
+const FIELD = name => name.toLowerCase() === 'number' ? 'number' : 'field ' + name.toLowerCase();
 const DOC_BUFFER = 96 << 20;   // a document's file can be up to 20 MB
+const alike = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 const exec = (args, input, maxBuffer = 1 << 20) => new Promise((resolve, reject) => {
   const p = execFile(BIN, args, { maxBuffer, encoding: 'buffer' }, (err, stdout, stderr) =>
@@ -139,7 +144,7 @@ export class Store {
     const n = String(name).toLowerCase();
     return this.docs().filter(d => d.name.toLowerCase() === n && (whose === undefined || d.whose.toLowerCase() === String(whose).toLowerCase()));
   }
-  async addDoc({ name, whose, until, number, files }) {
+  async addDoc({ name, whose, until, number, files, kind }) {
     const old = this.findDocs(name, whose)[0];
     // A new scan of a document keeps the number saved for it (and who saved it), as it keeps its sites: with the number
     // gone, an agent could save one of its own, which is allowed only where none is saved.
@@ -149,11 +154,19 @@ export class Store {
       try { number = (await exec(['get', this.dir, DOCNAME(old.id), 'number'])).toString('utf8'); carried = true; }
       catch { throw new Error(`the number saved for "${name}" could not be read, so nothing was replaced. Add --number and type it again`); }
     }
+    // Its other fields stay with it the same way (a card's expiry, an address's lines), each still marked as the owner's or an agent's.
+    const fields = {};
+    for (const k of Object.keys(old?.fields || {})) {
+      try { fields[k] = (await exec(['get', this.dir, DOCNAME(old.id), FIELD(k)])).toString('utf8'); }
+      catch { throw new Error(`what is saved under "${name}" could not be read, so nothing was replaced`); }
+    }
     const id = randomBytes(8).toString('hex');
     for (const [i, f] of files.entries()) await exec(['put', this.dir, DOCNAME(id), 'file ' + i], f.data);
     if (number) await exec(['put', this.dir, DOCNAME(id), 'number'], number);
+    for (const [k, v] of Object.entries(fields)) await exec(['put', this.dir, DOCNAME(id), FIELD(k)], v);
+    kind = kind ?? old?.kind;   // its category: none written means a document, as every item was before there were categories
     // Sites the owner allowed this document on (vault docs allow) stay with it when the owner replaces its files.
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}) };
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(old?.fields ? { fields: old.fields } : {}), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}) };
     this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
@@ -162,7 +175,8 @@ export class Store {
     const files = [];
     for (const [i, f] of d.files.entries()) files.push({ ...f, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
     const number = d.number ? (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8') : '';
-    return { files, number };
+    const fields = {}; for (const k of Object.keys(d.fields || {})) fields[k] = (await exec(['get', this.dir, DOCNAME(d.id), FIELD(k)])).toString('utf8');
+    return { files, number, fields };
   }
   // Only the files, for the gateway to hand to its own browser (vault attach). page: 1-based, or all of them.
   async docFiles(d, page) {
@@ -178,11 +192,44 @@ export class Store {
     const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
     e.number = true; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
   }
-  // Only the number, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
-  async docNumber(d) {
+  // One field of an item, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
+  async field(d, name) {
     if (this.locked) throw new Error('vault is locked');
-    return (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8');
+    return (await exec(['get', this.dir, DOCNAME(d.id), FIELD(name)])).toString('utf8');
   }
+  // Is anything saved for that field? In docs.json a field is a name (in small letters) and who saved it, never a value.
+  hasField(d, name) { return alike(name, 'number') ? !!d.number : !!d.fields?.[name.toLowerCase()]; }
+  // Saved or changed by the owner; or put in by an agent where there was none, which is remembered like a number's.
+  async setField(d, name, value, byAgent = false) {
+    if (alike(name, 'number')) return this.setDocNumber(d, value, byAgent);
+    await exec(['put', this.dir, DOCNAME(d.id), FIELD(name)], value);
+    const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
+    e.fields = { ...e.fields, [name.toLowerCase()]: byAgent ? { by: 'agent' } : {} }; this.saveDocs(list);
+  }
+
+  // Categories (vault categories): what kind of thing an item is, and which fields it has. The ones Vault starts with
+  // (categories.mjs) and the owner's own (categories.json in the vault folder: names and kinds of field, never a value).
+  // The owner's file adds categories, and adds fields to one Vault starts with; it never takes a field away.
+  // A damaged file reads as none of the owner's for a look, but stops a save, so saving can never drop what was there.
+  ownCategories(strict = false) { const f = join(this.dir, 'categories.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { if (strict) throw new Error('the list of your categories (categories.json) is damaged, so nothing was changed'); return []; } }
+  categories() {
+    const own = this.ownCategories(), mine = n => own.find(c => alike(c.name, n));
+    return [...STARTER.map(s => ({ ...s, fields: [...s.fields, ...(mine(s.name)?.fields || []).filter(f => !s.fields.some(x => alike(x.name, f.name)))], ...(mine(s.name)?.pays ? { pays: true } : {}), starter: true })),
+      ...own.filter(c => !STARTER.some(s => alike(s.name, c.name)))];
+  }
+  category(name) { return this.categories().find(c => alike(c.name, name)) || null; }
+  // An item's category. One whose category is gone from the list (a damaged file) has no fields until it is back.
+  kindOf(d) { return this.category(d.kind || 'Document') || { name: d.kind, fields: [] }; }
+  // A new category, or new fields on one that is there. A field that is there stays as it is.
+  addCategory({ name, fields, pays = false, byAgent = false }) {
+    const own = this.ownCategories(true), had = this.category(name), fresh = fields.filter(f => !had?.fields.some(x => alike(x.name, f.name)));
+    let e = own.find(c => alike(c.name, name));
+    if (!e) { e = { name: had?.name || name, fields: [], added: new Date().toISOString(), ...(byAgent && !had ? { by: 'agent' } : {}) }; own.push(e); }
+    e.fields.push(...fresh.map(f => ({ ...f, ...(byAgent && had ? { by: 'agent' } : {}) }))); if (pays) e.pays = true;
+    saveList(join(this.dir, 'categories.json'), own);
+    return { created: !had, added: fresh.map(f => f.name), category: this.category(name) };
+  }
+  removeCategory(name) { const own = this.ownCategories(true), left = own.filter(c => !alike(c.name, name)); saveList(join(this.dir, 'categories.json'), left); return own.length - left.length; }
   // The sites a document may be uploaded on, or have its number typed on. Owner only.
   allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }
   stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; n++; } if (n) this.saveDocs(list); return n; }
@@ -190,6 +237,7 @@ export class Store {
   async dropDocRecords(d) {
     for (const i of d.files.keys()) { try { await exec(['del', this.dir, DOCNAME(d.id), 'file ' + i]); } catch {} }
     if (d.number) { try { await exec(['del', this.dir, DOCNAME(d.id), 'number']); } catch {} }
+    for (const k of Object.keys(d.fields || {})) { try { await exec(['del', this.dir, DOCNAME(d.id), FIELD(k)]); } catch {} }
   }
 
   // Returns the secret into the gateway's memory only. Callers never log it or send it to an agent.

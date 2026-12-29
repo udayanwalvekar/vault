@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | items | categories | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -217,8 +217,10 @@ case "$cmd" in
     # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
-    # A window on the owner's own screen, as them: the site and the documents about to be allowed, each with whose it is.
-    # The site stands above the names, so nothing a name holds can move it or pass for it.
+    # A window on the owner's own screen, as them: the site and the items about to be allowed (a document, a card, an
+    # address), each with its category and whose it is. The site stands above the names, so nothing a name holds can
+    # move it or pass for it. The word after the site says whether one of them can pay (pays, or plain): the window
+    # then says so in Vault's own words.
     # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
     # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
     # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
@@ -227,16 +229,23 @@ case "$cmd" in
       launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$@" 2>/dev/null <<'EOS' || echo failed
 on run argv
 	set names to ""
-	repeat with i from 3 to (count of argv)
+	repeat with i from 4 to (count of argv)
 		set names to names & "    " & (item i of argv) & linefeed
 	end repeat
-	set what to "a document"
-	set listed to "The document:"
-	if (count of argv) > 3 then
-		set what to "documents"
-		set listed to "The documents:"
+	set what to "one of your saved items"
+	set listed to "The item:"
+	set these to "it"
+	set scans to "its scans"
+	set pays to " This one can pay: what Vault types into a checkout there can be charged."
+	if (count of argv) > 4 then
+		set what to "some of your saved items"
+		set listed to "The items:"
+		set these to "them"
+		set scans to "their scans"
+		set pays to " One of these can pay: what Vault types into a checkout there can be charged."
 	end if
-	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	if (item 3 of argv) is not "pays" then set pays to ""
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type what is saved under " & these & " into forms on that website, and upload " & scans & " there." & pays & " Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"
@@ -244,7 +253,61 @@ on run argv
 end run
 EOS
     }
+    # One field of an item, asked of the owner. $1 the field, $2 what kind it is (text, number, date, month), $3 1 for a
+    # hidden one, $4 the item's name. A hidden field is typed twice and nothing shows what was typed; any other is typed
+    # once and shown, since an address typed blind is a wrong address. Leaves it in $value (empty: skipped); fails if
+    # two tries of a hidden one differ.
+    ask_field() {
+      local again hint=''
+      case "$2" in date) hint='as DD-MM-YYYY; ' ;; month) hint='as MM/YY; ' ;; esac
+      if [ "$3" = 1 ]; then
+        printf '%s of %s (not shown; %sEnter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" "$hint" >/dev/tty
+        IFS= read -rs value </dev/tty || value=''; printf '\n' >/dev/tty
+        value=$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')
+        [ -n "$value" ] || return 0
+        printf 'Once more, to be sure: ' >/dev/tty
+        IFS= read -rs again </dev/tty || again=''; printf '\n' >/dev/tty
+        [ "$value" = "$(printf '%s' "$again" | LC_ALL=C tr -d '\000-\037\177')" ] && return 0
+        value=''; echo "Those two were not the same. Again." >/dev/tty; return 1
+      fi
+      printf '%s of %s (%sEnter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" "$hint" >/dev/tty
+      IFS= read -r value </dev/tty || value=''
+      value=$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')
+    }
+    # Goes through an item's fields and saves what is typed. $1 the item's name, $2 whose, $3 one field's name, or
+    # nothing for every field that has nothing saved yet. A value the vault refuses is said, and asked for again.
+    fill_fields() {
+      local list fname ftype fhidden fsaved asked=0 small
+      small=$(printf '%s' "${3:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+      list=$(admin docs fields "$1" "$2") || exit 1
+      while IFS=$'\t' read -r fname ftype fhidden fsaved <&3; do
+        [ -n "$fname" ] || continue
+        if [ -n "$small" ]; then [ "$(printf '%s' "$fname" | LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$small" ] || continue
+        else [ "$fsaved" = 0 ] || continue; fi
+        asked=$((asked + 1))
+        while :; do
+          until ask_field "$fname" "$ftype" "$fhidden" "$1"; do :; done
+          [ -n "$value" ] || break
+          if printf '%s' "$value" | admin docs set "$1" "$2" "$fname"; then value=''; break; fi
+          value=''
+        done
+      done 3<<<"$list"
+      [ "$asked" != 0 ] || { if [ -n "$small" ]; then printf '' | admin docs set "$1" "$2" "$3"; else echo "Every field of $(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177') has something saved. To change one: vault items set \"<its name>\" \"<the field>\""; fi; }
+    }
     case "${1:-}" in
+      new)   # docs new <name> <whose|me> <until|-> <category> [file]...: vault items add --category, at the owner's Terminal
+        [ $# -ge 5 ] || fail "usage: vault items add \"HDFC card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD]"
+        you_here add
+        name=$2 whose=$3 until=$4 kind=$5; shift 5
+        if [ $# -gt 0 ]; then { printf '\n'; yours read "$@"; } | admin docs add "$name" "$whose" "$until" "$kind"
+        else printf '\n{"files":[]}\n' | admin docs add "$name" "$whose" "$until" "$kind"; fi
+        fill_fields "$name" "$whose"
+        ;;
+      set)   # docs set <whose|-> <name> [field]: one field of an item, or every field of it that has nothing saved yet
+        { [ $# -eq 3 ] || [ $# -eq 4 ]; } || fail "usage: vault items set \"HDFC card\" [field] [--for <company>]"
+        you_here set
+        fill_fields "$3" "$2" "${4:-}"
+        ;;
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
         [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]"
         you_here add   # replacing a document or saving its number is yours alone (a new one needs no Touch ID: vault docs add)
@@ -290,7 +353,7 @@ EOS
           [ "$missed" = 0 ] || fail "$missed of those numbers could not be saved: the reason is above each. Run vault docs number again for them"
         fi
         ;;
-      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
+      allow)   # docs allow <site> <whose|-> <name>... | off: which items agents may use on that site (have their fields typed, their scans uploaded)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
         shift
         # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
@@ -311,8 +374,13 @@ EOS
           esac
         fi
         admin docs allow "$@" ;;
-      *) fail "usage: vault docs add | open | number | remove | allow" ;;
+      *) fail "usage: vault docs add | open | number | remove | allow, or vault items add | set | open | remove | allow" ;;
     esac
+    ;;
+  categories)   # categories add <pays|plain> <name> <field>... | remove <name>: saying a category can pay, and removing one, are yours
+    { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... --pays   (or: remove \"<name>\")"
+    [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault categories $1 in your own Terminal"
+    admin categories "$@"
     ;;
   import)
     # Chrome's list and key are read as you (macOS asks you once), decrypted in memory and piped straight to the
@@ -356,5 +424,5 @@ EOS
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, categories, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac
