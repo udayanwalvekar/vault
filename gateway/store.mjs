@@ -181,12 +181,14 @@ export class Store {
   // entry in the list last. When a field can't be written, what was written is taken out again and nothing is listed.
   // Returns the entry; throws with { left: how many sealed records could not be taken out again } when it failed.
   async addWhole({ name, kind, fields }) {   // fields: [[name, value, card]]
-    const id = randomBytes(8).toString('hex'), done = [];
-    try { for (const [k, v] of fields) { await exec(['put', this.dir, DOCNAME(id), FIELD(k)], v); done.push(k); } }
-    catch (e) { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), FIELD(k)]); } catch { left++; } } throw Object.assign(new Error('not saved'), { left }); }
-    const entry = { id, name, whose: '', until: '', number: false, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), fields: Object.fromEntries(fields.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) };
+    const id = randomBytes(8).toString('hex'), done = [], rec = k => alike(k, 'number') ? 'number' : FIELD(k);   // a field called "number" is kept where a document's number is
+    const undo = async () => { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), rec(k)]); } catch { left++; } } return left; };
+    try { for (const [k, v] of fields) { await exec(['put', this.dir, DOCNAME(id), rec(k)], v); done.push(k); } }
+    catch { throw Object.assign(new Error('not saved'), { left: await undo() }); }
+    const num = fields.find(([k]) => alike(k, 'number')), rest = fields.filter(([k]) => !alike(k, 'number'));
+    const entry = { id, name, whose: '', until: '', number: !!num, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(rest.length ? { fields: Object.fromEntries(rest.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) } : {}), ...(num?.[2] ? { numberCard: true } : {}) };
     try { this.saveDocs([...this.docs(), entry]); }
-    catch (e) { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), FIELD(k)]); } catch { left++; } } throw Object.assign(new Error('not listed'), { left }); }
+    catch { throw Object.assign(new Error('not listed'), { left: await undo() }); }
     return entry;
   }
   async openDoc(d) {
