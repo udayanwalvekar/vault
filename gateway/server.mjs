@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Browser } from './browser.mjs';
 import { Tab } from './tab.mjs';
 import { Store, WAYS, NOTED } from './store.mjs';
-import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, sentBy, numberBox, fillNumber, emptyNumbers, stillPaying, NUMBER_SAYS, VALUE_SAYS } from './fill.mjs';
+import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind, wantsTap, sentBy, numberBox, fillNumber, emptyNumbers, stillPaying, pasteable, NUMBER_SAYS, VALUE_SAYS } from './fill.mjs';
 import { fieldSpec, fieldOf, toSave, toType } from './items.mjs';
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
@@ -336,7 +336,8 @@ const CHROME_ONLY = {
   none: ['wrong_page', 'no tab of the owner\'s Chrome is on that address. Give the form\'s own address as url=, as your browser tool shows it'],
   many: ['wrong_page', 'more than one tab of the owner\'s Chrome is on that address: close the others, then run this again'],
   cursor: ['wrong_page', 'no box on that page has the cursor. Click the box with your own browser tool, then run this again'],
-  frame: ['not_a_box', 'the cursor is in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself'],
+  frame: ['not_a_box', 'the cursor is in a frame inside the page that the vault cannot type into (not a payment company\'s form frame it knows, or shut in a sandbox). The vault types into a box of the page itself, or of a payment company\'s frame directly below it'],
+  deep: ['not_a_box', 'the cursor is in a frame inside another frame. The vault types into a payment company\'s frame only when it sits directly below the page of the site the item is allowed on'],
   notmine: ['not_a_box', 'the vault typed no number into the box that has the cursor there, so there is nothing of its own to empty. Click the box it filled with your own browser tool, then run this again'],
 };
 const CHROME_SAYS = { ...NUMBER_SAYS, ...CHROME_ONLY }, CHROME_SAYS_VALUE = { ...VALUE_SAYS, ...CHROME_ONLY };
@@ -351,6 +352,14 @@ async function inChrome(args, who, says = CHROME_SAYS) {
   let said; try { said = await chromeFill(chrome, args); } catch { return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : { result: 'no_browser', ...who, why: CHROME_GONE }; }
   if (said === 'ok') return args.look ? null : { result: 'filled' };
   if (said === 'cleared') return { result: 'cleared', ...who };
+  // The cursor is in a frame that is not on the vault's list of payment companies' form frames. The add-on names the
+  // frame's address (the browser's own word for it); only an address that reads as one is passed on, with the owner's line.
+  if (said.startsWith('unlisted ')) {
+    const frame = siteIn(said.slice(9), ALLOW_HTTP_LOCAL);
+    if (!frame || !pasteable(frame)) return { result: 'not_a_box', why: says.frame[1] };
+    return { result: 'not_a_box', frame, why: `the cursor is in a frame from ${frame}, and that address is not on Vault's list of payment companies' form frames (vault frames lists them), so nothing was typed. Vault types into a frame only when it knows whose it is. If ${frame} is the payment company this shop takes cards through, the owner can add it: give them the reply line as it is. Never look for another way to get the value into that frame`,
+      reply: `Nothing was typed: on ${args.origin} the box sits in a frame from ${frame}, and Vault does not know that address as a payment company's form. If it is the company that shop takes payments through, add it in your own Terminal: vault frames add ${frame}  Then tell me to carry on.` };
+  }
   const [result, why] = Object.hasOwn(says, said) ? says[said] : ['failed', 'the owner\'s Chrome did not do that step; look at the page there, then try again'];
   return { result, why };
 }
@@ -463,6 +472,15 @@ const COMMANDS = {
     return { categories: store.categories().map(c => ({ name: c.name, fields: c.fields.map(f => ({ name: f.name, type: f.type || 'text', hidden: f.hidden || undefined, added_by: f.by })), can_pay: c.pays || undefined, added_by: c.by, items: used.filter(d => store.kindOf(d).name === c.name).length })),
       note: 'a category says which fields an item has. text is typed as saved; number as letters and digits only (as=saved: exactly as saved); date and month in the form the box wants (as=DD-MM-YYYY, as=MM/YY). Add one, or fields to one, with vault categories add' };
   },
+  // vault frames: the addresses of payment companies' form frames the vault knows. In the owner's Chrome, a box inside one
+  // of these, directly below a page of the site an item is allowed on, is typed into like a box of the page (vault fill
+  // in=chrome). Only the owner adds one (vault frames add, their own Terminal).
+  async frames({ action }) {
+    if (action !== undefined) throw new Error('vault frames lists them. Adding or removing one is the owner\'s, in their own Terminal: vault frames add https://host');
+    const own = store.ownFrames();
+    return { frames: store.frames().map(f => ({ frame: f, added_by_owner: own.includes(f) && !store.startsWith(f) || undefined })), shared_checkouts: store.sharedCheckouts(),
+      note: 'shared_checkouts are checkout pages that every shop of a payment company uses: an item allowed on one is allowed for all of them. A shop\'s card boxes often sit in a frame of its payment company. In the owner\'s Chrome, vault fill in=chrome types into a box inside one of these frames when the frame is directly below a page of the site the item is allowed on: give url= the SHOP page\'s address, with the cursor in the box' };
+  },
   // vault attach tab=N ref=R doc="Passport" [page=1] [for=<company>]: puts the document's files into an upload box of the
   // page, on a site the owner allowed for it. ref is the upload box, or the button that opens its file picker. The agent
   // hears that it was done; it never gets a file.
@@ -517,13 +535,13 @@ const COMMANDS = {
       origin = originOf(await t.url());
       if (!/^https?:/.test(origin || '')) return { result: 'not_a_box', why: 'this tab is not on a website: open the form first' };
     }
-    if (far && clear) return await chromeReady() || inChrome({ url: href, origin, clear: true }, { origin });
+    if (far && clear) return await chromeReady() || inChrome({ url: href, origin, clear: true, frames: store.frames() }, { origin });
     if (!doc) throw new Error(USE);
     const { d, no: none } = docNamed(doc, whoseArg); if (none) return none;
     const kind = store.kindOf(d), f = fieldOf(kind, field);
     if (!f) return { result: 'no_field', document: d.name, category: kind.name, why: `"${d.name}" (${kind.name}) has no field called "${String(field ?? 'number').slice(0, 30)}". ${kind.fields.length ? `Say which with field=: ${kind.fields.map(x => x.name).join(', ')}` : 'Its category has no fields'}` };
     // A document's number keeps the words it had before there were fields; every other field has words of its own.
-    const number = fieldOf(kind, 'number') === f, says = number ? NUMBER_SAYS : VALUE_SAYS, shape = toType(f.type || 'text', f.type === 'month' ? '2000-01' : '2000-01-01', as);
+    const number = fieldOf(kind, 'number') === f, says = number ? NUMBER_SAYS : VALUE_SAYS, shape = toType(f.type || 'text', f.type === 'month' ? '2000-01' : '2000-01-01', as, !!f.hidden);
     if (shape.error) throw new Error(shape.error);
     const who = { document: d.name, ...(number && field === undefined ? {} : { field: f.name }), origin }, ok = d.sites?.includes(origin), has = store.hasField(d, f.name);
     // What the owner has to do first comes as one line to paste: today that is often both, the value and the site.
@@ -542,14 +560,14 @@ const COMMANDS = {
       if (t) t.busy = true;
       try {
         // Before the value is taken out: is there such a box? A wrong one costs nothing, and the value stays where it is.
-        const no = far ? await chromeReady() || await inChrome({ url: href, origin, look: true, how: shape.how }, who, number ? CHROME_SAYS : CHROME_SAYS_VALUE) : await numberBox(t, Number(ref), origin, shape.how, says); if (no) return { ...no, ...who };
-        let { s: value, how } = toType(f.type || 'text', await store.field(d, f.name), as);
+        const no = far ? await chromeReady() || await inChrome({ url: href, origin, look: true, how: shape.how, frames: store.frames() }, who, number ? CHROME_SAYS : CHROME_SAYS_VALUE) : await numberBox(t, Number(ref), origin, shape.how, says); if (no) return { ...no, ...who };
+        let { s: value, how } = toType(f.type || 'text', await store.field(d, f.name), as, !!f.hidden);
         if (!value) return { result: 'no_number', ...who, why: `what is saved as the number on "${d.name}" has no letter or digit in it`, reply: `Nothing was typed: the number saved on "${d.name}" has no letter or digit in it. To save it again, run this in your own Terminal: vault docs number ${shq(d.name)}${forWhom(d)}  Then tell me to carry on.` };
         numberUses.push(Date.now());
         let r;
         if (far) {
           log({ caller, cmd: 'fill', in: 'chrome', doc: d.name, field: number ? undefined : f.name, result: number ? 'typing the number' : 'typing a saved value', origin });   // from before it leaves the vault, whatever answers there
-          r = await inChrome({ url: href, origin, value, how }, who, number ? CHROME_SAYS : CHROME_SAYS_VALUE);
+          r = await inChrome({ url: href, origin, value, how, frames: store.frames() }, who, number ? CHROME_SAYS : CHROME_SAYS_VALUE);
         } else r = await fillNumber(t, Number(ref), value, origin, how, says);
         value = how = null;
         if (r.result === 'filled' && kind.pays && t) t.paying.add(Number(ref));   // from here on a press on this page gets a second look (paysHeld)
@@ -900,7 +918,7 @@ function docsAllow(head, check = false) {
     if (Object.values(found[0].fields || {}).some(x => x.by === 'agent')) fieldsByAgent.push(found[0].name);
   }
   if (!check) store.allowDocs(ids, origin);
-  return { allowed: origin, documents: said, whose: theirs, kinds, pays, no_number: bare, number_by_agent: byAgent, fields_by_agent: fieldsByAgent };
+  return { allowed: origin, documents: said, whose: theirs, kinds, pays, shared: store.sharedCheckout(origin), no_number: bare, number_by_agent: byAgent, fields_by_agent: fieldsByAgent };
 }
 // vault items set "<name>" [field] (and vault docs number): one field of an item that is already there. The owner saves
 // or changes it. An agent the owner gave the value to may save it only where there is none, and that is remembered: a
@@ -942,6 +960,20 @@ function categoriesAdd({ name, specs, pays = false }, byAgent = false) {
   if (had && !fresh.length && !(pays && !had.pays)) return { category: had.name, created: false, added: [], fields: had.fields.map(f => f.name), can_pay: !!had.pays };
   const r = store.addCategory({ name, fields, pays, byAgent });
   return { category: r.category.name, created: r.created, added: r.added, fields: r.category.fields.map(f => f.name), can_pay: !!r.category.pays };
+}
+// vault frames add | remove https://host: the owner says that an address is a payment company's form frame, or takes one
+// of their own back. An agent never adds one: a frame on this list is typed into on every shop an item is allowed on.
+function framesAdmin(head) {
+  const origin = siteIn(String(head.site ?? ''), ALLOW_HTTP_LOCAL);
+  if (!origin || !pasteable(origin)) return { error: 'give the frame\'s address as https://host, like: vault frames add https://js.stripe.com' };
+  if (head.action === 'add') {
+    if (store.frames().includes(origin)) return { frame: origin, known: true };
+    if (store.ownFrames().length >= 50) return { error: 'the vault holds 50 frames of your own already: remove one first (vault frames remove)' };
+    store.addFrame(origin); return { frame: origin, added: true };
+  }
+  if (head.action !== 'remove') return { error: 'vault frames: add or remove' };
+  if (store.startsWith(origin)) return { error: `${origin} is one of the frames Vault starts with, and those stay` };
+  return { frame: origin, removed: store.dropFrame(origin) };
 }
 function categoriesAdmin(head) {
   if (head.action === 'add') return categoriesAdd({ name: head.name, specs: Array.isArray(head.specs) ? head.specs.map(String) : [], pays: !!head.pays });
@@ -1075,6 +1107,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else if (head.cmd === 'docs') res = big ? { error: 'too large: at most 10 files, 20 MB each and 60 MB in all' }
         : await (docsQueue = docsQueue.catch(() => {}).then(() => docsAdmin(head, Buffer.concat(docChunks).toString('utf8'))));
       else if (head.cmd === 'categories') res = await (docsQueue = docsQueue.catch(() => {}).then(() => categoriesAdmin(head)));
+      else if (head.cmd === 'frames') res = await (docsQueue = docsQueue.catch(() => {}).then(() => framesAdmin(head)));
       else if (head.cmd === 'codes') {
         // Authenticator codes between two of the owner's Macs, over Tailscale (gateway/codes.mjs).
         if (head.action === 'serve') res = await codes.serve(String(head.host ?? ''), String(head.name ?? ''));
@@ -1082,10 +1115,10 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
         else if (head.action === 'stop') res = await codes.stop();
         else { await codes.sync(); res = codes.status(); }
       }
-      else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, categories, list, unlock, status' };
+      else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, categories, frames, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields'].includes(head.action))) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
+    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields'].includes(head.action))) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories', 'frames'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.cmd === 'frames' ? res.frame : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

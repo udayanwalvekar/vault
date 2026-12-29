@@ -1,6 +1,6 @@
 // The add-on's own part: keeps the line to the vault open, and carries out its few requests. A request can open a sign-in
 // page in a new tab, type into its boxes, send it and close that tab; or type one value into the box that has the cursor
-// on a page that is already open (a document's number, vault fill). Nothing here can read a page, run code the vault
+// on a page that is already open, or in a payment company's frame directly below it (a document's number, a card: vault fill). Nothing here can read a page, run code the vault
 // sends, or open, move, send or close a tab the add-on did not open, so whoever got hold of the line could do no more.
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from './link.mjs';
 
@@ -41,12 +41,27 @@ const REQUESTS = {
   // A document's number, into the box that has the cursor on a page the owner has open. The tab is found by its address
   // (the page asked for, with or without what follows a ? or #) and must be the only one. It is typed into and nothing
   // else: never opened, moved, sent or closed, and never remembered as one of the add-on's own.
-  async fill({ url, origin, value, until, clear, look, how }) {
+  // When the cursor is not in a box of the page itself but in a frame, and the vault sent its list of payment companies'
+  // form frames: the page passes a word made for this request down to the frame that has the cursor, and that frame, if
+  // it is such a frame directly below a page of the allowed site, types (page.js framed). Every check is made inside the
+  // frame, in the step that types. The add-on needs no more leave than it has: it already may run its own script in a tab.
+  async fill({ url, origin, value, until, clear, look, how, frames }) {
     const part = (u, whole) => { try { const x = new URL(u); return x.origin === origin ? x.origin + x.pathname + (whole ? x.search : '') : null; } catch { return null; } };
     const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
     if (at.length !== 1) return at.length ? 'many' : 'none';
-    return clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, look ? '' : String(value), until, !!look, how || { kind: 'number', picks: [] });
+    how ||= { kind: 'number', picks: [] }; value = look ? '' : String(value);
+    const said = await (clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, value, until, !!look, how));
+    if (!Array.isArray(frames) || said !== (clear ? 'notmine' : 'frame')) return said;
+    const every = { tabId: at[0].id, allFrames: true }, word = crypto.randomUUID();
+    await chrome.scripting.executeScript({ target: every, files: ['page.js'] });
+    if (!(await inPage(at[0].id, 'point', word))) return said;
+    for (let i = 0; i < 5; i++) {   // the word reaches the frame a moment after it is sent
+      const answers = await chrome.scripting.executeScript({ target: every, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
+      const one = answers.map(r => r.result).find(r => r && r !== 'no'); if (one) return one;
+      await sleep(60);
+    }
+    return said;
   },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {

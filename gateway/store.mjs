@@ -8,7 +8,6 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { totp } from './totp.mjs';
-import { STARTER } from './categories.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), 'vaultkey');
 // An authenticator key is sealed under a name no saved site can have: a site is a URL origin, which has no spaces.
@@ -20,6 +19,13 @@ const DOCNAME = id => 'doc ' + id;
 const FIELD = name => name.toLowerCase() === 'number' ? 'number' : 'field ' + name.toLowerCase();
 const DOC_BUFFER = 96 << 20;   // a document's file can be up to 20 MB
 const alike = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+// What Vault starts with is data beside the program, never code: the categories (a name and its fields; nothing in the
+// program knows a category by name), and the addresses of payment companies' form frames. Both are read once.
+// A category's field: type is text (typed as saved), number (typed as letters and digits only), date or month (a card's
+// expiry); hidden: typed twice at the owner's prompt and never shown. pays: its items can pay, so the vault takes a
+// second look before a button is pressed while one of them is in a form.
+const HERE = dirname(fileURLToPath(import.meta.url)), data = f => JSON.parse(readFileSync(join(HERE, f), 'utf8'));
+const STARTER = data('categories.json'), PAYMENT = data('payment-frames.json');
 
 const exec = (args, input, maxBuffer = 1 << 20) => new Promise((resolve, reject) => {
   const p = execFile(BIN, args, { maxBuffer, encoding: 'buffer' }, (err, stdout, stderr) =>
@@ -208,7 +214,7 @@ export class Store {
   }
 
   // Categories (vault categories): what kind of thing an item is, and which fields it has. The ones Vault starts with
-  // (categories.mjs) and the owner's own (categories.json in the vault folder: names and kinds of field, never a value).
+  // (categories.json) and the owner's own (categories.json in the vault folder: names and kinds of field, never a value).
   // The owner's file adds categories, and adds fields to one Vault starts with; it never takes a field away.
   // A damaged file reads as none of the owner's for a look, but stops a save, so saving can never drop what was there.
   ownCategories(strict = false) { const f = join(this.dir, 'categories.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { if (strict) throw new Error('the list of your categories (categories.json) is damaged, so nothing was changed'); return []; } }
@@ -229,6 +235,16 @@ export class Store {
     saveList(join(this.dir, 'categories.json'), own);
     return { created: !had, added: fresh.map(f => f.name), category: this.category(name) };
   }
+  // Payment companies' form frames (vault frames): the addresses where a shop's card boxes really sit, one level below
+  // the shop's page. The ones Vault starts with (payment-frames.json) and the owner's own (frames.json in the vault
+  // folder), which only the owner adds to. shared: checkout addresses that every shop of a payment company uses.
+  ownFrames(strict = false) { const f = join(this.dir, 'frames.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { if (strict) throw new Error('the list of your payment frames (frames.json) is damaged, so nothing was changed'); return []; } }
+  frames() { return [...new Set([...PAYMENT.frames, ...this.ownFrames()])]; }
+  startsWith(origin) { return PAYMENT.frames.includes(origin); }
+  sharedCheckout(origin) { return PAYMENT.shared.includes(origin); }
+  sharedCheckouts() { return [...PAYMENT.shared]; }
+  addFrame(origin) { const own = this.ownFrames(true); if (!own.includes(origin)) saveList(join(this.dir, 'frames.json'), [...own, origin]); }
+  dropFrame(origin) { const own = this.ownFrames(true), left = own.filter(o => o !== origin); if (left.length !== own.length) saveList(join(this.dir, 'frames.json'), left); return own.length - left.length; }
   removeCategory(name) { const own = this.ownCategories(true), left = own.filter(c => !alike(c.name, name)); saveList(join(this.dir, 'categories.json'), left); return own.length - left.length; }
   // The sites a document may be uploaded on, or have its number typed on. Owner only.
   allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }

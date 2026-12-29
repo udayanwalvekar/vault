@@ -203,8 +203,10 @@ async function fresh(store, { origin, username }) {   // a code about to run out
 // types in one step, and answers in one fixed word. how: what kind of value it is (gateway/items.mjs toType).
 // As for a password, the typing has a deadline the page checks, and a busy page is asked again. clear: empty what it typed.
 // look: only ask whether there is such a tab and such a box, so the value stays in the vault until there is.
-export async function chromeFill(line, { url, origin, value, clear = false, look = false, how }) {
+// frames: the vault's list of payment companies' form frames. A box in one of those, directly below a page of the allowed
+// site, is typed into as well (the add-on checks all of that inside the frame: addon/page.js framed).
+export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames }) {
   const on = line.live;
-  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, how, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
+  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
   return 'late';
 }

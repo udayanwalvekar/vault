@@ -1,7 +1,8 @@
 // What the add-on can do on a page, and all it can do: find the sign-in boxes, type into them, send the form, and say in
 // a few fixed words what the page looks like; and put one value the vault sends into the box that has the cursor (a
 // document's number, a card's expiry, a line of an address: vault fill). It never reports what a page says or what a box holds. It runs in a world of its own,
-// which the page's own scripts can't see into, and only in the page itself, never in a frame of it.
+// which the page's own scripts can't see into, and only in the page itself. The one exception is a value typed into a
+// payment company's frame directly below the page (framed, below): there it runs in that frame, and checks that frame.
 globalThis.vault ??= (() => {
   const refs = {}, typed = new Set(), numbers = new Set(); let blocked = false;   // typed: the boxes the vault put something in for a sign-in; numbers: a saved value (vault fill)
   const inside = el => el.shadowRoot || chrome.dom?.openOrClosedShadowRoot?.(el) || null;
@@ -54,6 +55,56 @@ globalThis.vault ??= (() => {
     return ![...document.querySelectorAll('[name=cf-turnstile-response], [name=h-captcha-response], [name=g-recaptcha-response]')].some(el => el.value);
   }
   const set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true })); };
+
+  // Puts one value into one box: what the box is, the typing and the look afterwards, in one go. base: the address the
+  // box's form may send to (the page's own site; inside a payment frame, the frame's own). One fixed word comes back.
+  function put(el, base, value, look, how) {
+    if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement) return 'frame';
+    if (!el || el === document.body || el === document.documentElement) return 'cursor';
+    const drop = el instanceof HTMLSelectElement, area = el instanceof HTMLTextAreaElement, box = el instanceof HTMLInputElement;
+    if (!drop && !area && !box) return 'kind';
+    if (area && how.kind !== 'text') return 'area';
+    const role = (el.getAttribute('role') || '').toLowerCase();   // a box that suggests as you type takes only a field of words that is not hidden (how.combo); a real search box takes nothing
+    if (!drop && (el.type === 'search' || role === 'searchbox' || (role === 'combobox' && !how.combo) || el.closest('search, [role=search]') || (el.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
+    const dated = box && ['date', 'month'].includes(el.type);
+    if (dated ? !(how.kind === 'date' && (el.type === 'date') === (how.iso.length === 10)) : box && !['text', 'tel', 'number', 'password'].concat(how.kind === 'text' ? ['email'] : []).includes(el.type)) return 'kind';
+    if (el.disabled || el.readOnly) return 'kind';
+    const f = el.form, attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
+    if (f) {   // sent by address: never
+      if (attr(f, 'method') === 'get' || buttonsOf(f).some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
+      if (sendsTo(el).some(o => o !== base)) return 'elsewhere';
+    }
+    if (look) return 'ok';
+    const norm = v => String(v).replace(/\s+/g, ' ').trim().toLowerCase(), key = how.kind === 'text' ? norm : how.kind === 'date' ? v => String(v).replace(/\D/g, '') : v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const method = f && of(f, 'method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;   // says nothing about how it is sent: in the body, if the browser sends it
+    const asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
+    if (drop) {
+      const picks = how.picks.map(norm), words = o => norm(o.text).split(/[^a-z0-9]+/).filter(Boolean);
+      const fits = [...el.options].filter(o => !o.disabled && (picks.includes(norm(o.text)) || picks.includes(norm(o.value)) || (how.loose && words(o).length > 0 && words(o).every(w => picks.includes(w)))));
+      if (fits.length !== 1) return 'lost';
+      if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, fits[0].index); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
+      numbers.add(el); return 'ok';
+    }
+    if (dated) {
+      const was = el.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
+      set(el, how.iso); if (el.value === how.iso) { numbers.add(el); return 'ok'; }
+      set(el, was); asItWas(); return 'lost';
+    }
+    if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'lost';
+    el.select?.();
+    const boxes = [...new Set([el, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(x => [x, x.value]));   // the box itself too: one inside a web component is not among the page's own
+    if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
+    if (!document.execCommand('insertText', false, value) || key(el.value) !== key(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly
+    if (key(el.value) === key(value)) { numbers.add(el); return 'ok'; }
+    for (const x of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(x) ?? ''; if (x.value !== old && (x === el || key(x.value).includes(key(value)))) set(x, old); }
+    asItWas();
+    return 'lost';
+  }
+  // In a frame: the word the page above passed down to the one frame that has its cursor (page.point). Only from the
+  // page directly above, and only kept, never answered.
+  let pointed = null;
+  if (self !== top) addEventListener('message', e => { if (e.source === parent && e.data && typeof e.data.vault === 'string') pointed = e.data.vault; });
 
   const page = {
     look() {
@@ -114,48 +165,31 @@ globalThis.vault ??= (() => {
     fill(origin, value, until, look, how) {
       if (!(Date.now() < until)) return 'late';
       if (here() !== origin) return 'site';
-      const el = cursor();
-      if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement) return 'frame';
-      if (!el || el === document.body || el === document.documentElement) return 'cursor';
-      const drop = el instanceof HTMLSelectElement, area = el instanceof HTMLTextAreaElement, box = el instanceof HTMLInputElement;
-      if (!drop && !area && !box) return 'kind';
-      if (area && how.kind !== 'text') return 'area';
-      if (!drop && (el.type === 'search' || ['searchbox', 'combobox'].includes((el.getAttribute('role') || '').toLowerCase()) || el.closest('search, [role=search]') || (el.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
-      const dated = box && ['date', 'month'].includes(el.type);
-      if (dated ? !(how.kind === 'date' && (el.type === 'date') === (how.iso.length === 10)) : box && !['text', 'tel', 'number', 'password'].concat(how.kind === 'text' ? ['email'] : []).includes(el.type)) return 'kind';
-      if (el.disabled || el.readOnly) return 'kind';
-      const f = el.form, attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
-      if (f) {   // sent by address: never
-        if (attr(f, 'method') === 'get' || buttonsOf(f).some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
-        if (sendsTo(el).some(o => o !== origin)) return 'elsewhere';
-      }
-      if (look) return 'ok';
-      const norm = v => String(v).replace(/\s+/g, ' ').trim().toLowerCase(), key = how.kind === 'text' ? norm : how.kind === 'date' ? v => String(v).replace(/\D/g, '') : v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
-      const method = f && of(f, 'method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;   // says nothing about how it is sent: in the body, if the browser sends it
-      const asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
-      if (drop) {
-        const picks = how.picks.map(norm), words = o => norm(o.text).split(/[^a-z0-9]+/).filter(Boolean);
-        const fits = [...el.options].filter(o => !o.disabled && (picks.includes(norm(o.text)) || picks.includes(norm(o.value)) || (how.loose && words(o).length > 0 && words(o).every(w => picks.includes(w)))));
-        if (fits.length !== 1) return 'lost';
-        if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, fits[0].index); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
-        numbers.add(el); return 'ok';
-      }
-      if (dated) {
-        const was = el.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-        set(el, how.iso); if (el.value === how.iso) { numbers.add(el); return 'ok'; }
-        set(el, was); asItWas(); return 'lost';
-      }
-      if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'lost';
-      el.select?.();
-      const boxes = [...new Set([el, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(x => [x, x.value]));   // the box itself too: one inside a web component is not among the page's own
-      if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-      if (!document.execCommand('insertText', false, value) || key(el.value) !== key(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly
-      if (key(el.value) === key(value)) { numbers.add(el); return 'ok'; }
-      for (const x of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(x) ?? ''; if (x.value !== old && (x === el || key(x.value).includes(key(value)))) set(x, old); }
-      asItWas();
-      return 'lost';
+      return put(cursor(), origin, value, look, how);
     },
+    // The same, when the box with the cursor is inside a payment company's frame (Stripe, Razorpay and the like put a
+    // shop's card boxes in a frame of their own, one level below the shop's page). This runs inside that frame, and
+    // checks there, in the same step as the typing: that the page above passed this frame the word for this request
+    // (so it is the one frame that has the cursor); that the frame is a direct child of the page, and that page is the
+    // site the item is allowed on (the browser's own word for who is above, not the page's); that the frame's own
+    // address is on the vault's list of payment companies' form frames; and then everything about the box itself. A
+    // frame that is not on the list is named, so the owner can be told which address it is. Every other frame says no.
+    framed(word, origin, value, until, look, how, list) {
+      if (self === top || !word || pointed !== word) return 'no';
+      if (!(Date.now() < until)) return 'late';
+      const above = location.ancestorOrigins;
+      if (above.length !== 1) return 'deep';
+      if (above[0] !== origin) return 'site';
+      if (self.origin !== location.origin) return 'frame';   // shut in a sandbox: not the payment company's own page
+      const el = cursor();
+      if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement) return 'deep';   // the cursor is one frame further down: this frame only wraps it
+      if (!Array.isArray(list) || !list.includes(location.origin)) return 'unlisted ' + location.origin;
+      return put(el, location.origin, value, look, how);
+    },
+    // In the page itself: passes a word, made for this one request, down to the frame that has the cursor. The frame's
+    // own scripts may see the word; it opens nothing by itself.
+    point(word) { const el = cursor(); if (!(el instanceof HTMLIFrameElement) || !el.contentWindow) return false; el.contentWindow.postMessage({ vault: word }, '*'); return true; },
+    unframed(word) { return self === top || !word || pointed !== word ? 'no' : page.unfill(); },
     // Empties the box that has the cursor, if the vault put a value into it (the agent had the cursor in the wrong one). A
     // dropdown goes back to the choice the page came with. all: every box a value went into, when the page is left.
     unfill(all) {

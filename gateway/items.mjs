@@ -1,6 +1,6 @@
 // What the vault knows about the fields of an item: four types, how a value of each is checked when it is saved, and how
 // it is made ready to be typed. Nothing here knows a category by name, so a new category never needs a change of the program.
-import { TYPES } from './categories.mjs';
+const TYPES = ['text', 'number', 'date', 'month'];
 
 // "name[:type][:hidden]", as vault categories add takes it -> { name, type, hidden? }, or { error }.
 // plain: the vault's rule for a name that is shown to the owner (gateway/server.mjs plainName).
@@ -40,11 +40,13 @@ const PART = 'YYYY|YY|MM|M|DD|D', PATTERN = new RegExp(`^(?:${PART})(?:[-/. ]?(?
 // loose (a part of a date: a choice made only of those words fits, like "08 - Aug").
 // as: for a number, only "saved" (exactly as saved, not just its letters and digits). For a date or a month, a pattern
 // of DD, D, MM, M, YYYY and YY with - / . or a space between them.
-export function toType(type, saved, as) {
+// hidden: the field is one never shown as it is typed. Words that are not hidden may also go into a box that suggests
+// as you type (how.combo): an address line is often one. A number, a date and a hidden field never do.
+export function toType(type, saved, as, hidden = false) {
   if (type === 'number' || type === 'text') {
     if (as !== undefined && as !== 'saved') return { error: 'as= takes only saved here (exactly as the owner saved it). A pattern like as=DD-MM-YYYY is for a date or a month' };
     const s = type === 'text' || as === 'saved' ? saved : saved.replace(/[^A-Za-z0-9]/g, '');
-    return { s, how: { kind: type, picks: [...new Set([s, saved])] } };
+    return { s, how: { kind: type, picks: [...new Set([s, saved])], ...(type === 'text' && !hidden ? { combo: true } : {}) } };
   }
   const [y, m, d] = saved.split('-'), p = as === undefined ? (type === 'month' ? 'MM/YY' : 'DD/MM/YYYY') : String(as);
   if (!PATTERN.test(p) || (type === 'month' && p.includes('D'))) return { error: `as= takes a pattern of ${type === 'month' ? 'MM, M, YYYY and YY' : 'DD, D, MM, M, YYYY and YY'} for this field, with - / . or a space between them, the way the box wants it (like ${type === 'month' ? 'as=MM/YYYY' : 'as=DD-MM-YYYY'})` };

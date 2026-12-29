@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 const APP = process.env.VAULT_APP || '';
 const SOCK = process.env.VAULT_SOCK || join(process.env.VAULT_DIR || join(homedir(), '.agent-vault'), 'gateway.sock');
-const AGENT = ['open', 'goto', 'see', 'click', 'type', 'choose', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'items', 'categories', 'attach', 'fill', 'download', 'downloads', 'share', 'browser'];
+const AGENT = ['open', 'goto', 'see', 'click', 'type', 'choose', 'press', 'login', 'tick', 'tabs', 'close', 'status', 'lock', 'log', 'missing', 'how', 'docs', 'items', 'categories', 'frames', 'attach', 'fill', 'download', 'downloads', 'share', 'browser'];
 const OWNER = ['add', 'how', '2fa', 'codes', 'import', 'list', 'remove', 'unlock', 'update', 'updates', 'repair', 'uninstall'];
 const VERSION = (() => { try { return readFileSync(join(APP, 'VERSION'), 'utf8').trim(); } catch { return 'dev'; } })();
 
@@ -46,7 +46,9 @@ For agents (the skill explains each step):
   vault categories                              the categories, and what kind each field is
   vault fill tab=N ref=R item="HDFC card" field="expiry" [as=MM/YY]   the vault types that one field into a box (or
                                                 picks it in a dropdown), on a site the owner allowed for that item
-  vault fill in=chrome url=<the page> item="Home address" field="city"   the same in the owner's Chrome
+  vault fill in=chrome url=<the page> item="Home address" field="city"   the same in the owner's Chrome; also when the
+                                                box sits in a payment company's frame on that page (url= the shop's page)
+  vault frames                                  the payment companies' form frames the vault types into there
   vault click tab=N ref=R sure=owner-asked-to-pay|not-paying   after spends_money: a press while a card is in the form
   vault items add "Home address" --category Address   a new item, with nothing in its fields yet (no Touch ID)
   printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you, where none is saved
@@ -90,6 +92,8 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
                                can add one for you too); --pays: its items can pay, so Vault looks twice before a
                                button is pressed while one is in a form
   vault categories remove "Loyalty card"   only while nothing is saved in it
+  vault frames add https://host   a payment company's form frame Vault may type into in your Chrome, on the shops you
+                               allowed an item on (vault frames lists the ones it knows); vault frames remove takes it back
   vault unlock                 open the vault after someone ran "vault lock"
   vault nudges [on|off]        whether Vault reminds your agents to use it at a login page (no password needed)
   vault update                 update now (it also updates itself once a day)
@@ -136,6 +140,7 @@ function mayAsk(args, asked = false, word = args[0]) {   // word: the command as
     + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it signs in, or says why not (no_login, which_account, other_way, owner_only).' : '')
     + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
     + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
+    + (args[0] === 'frames' ? '\nAn agent never adds a frame. Give the owner the reply line of the answer that named the frame, as it is, and let them decide whether that address is their shop\'s payment company.' : '')
     + (args[0] === 'categories' ? '\nAdding a category, or fields to one, needs no Touch ID: vault categories add "<name>" "<field>" ... (without --pays). Marking one as able to pay, and removing one, are the owner\'s.' : '')
     + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
   return false;
@@ -165,6 +170,12 @@ await keepUp();
 
 if (['docs', 'items'].includes(cmd) && rest.length) process.exit(await docsCommand(rest, cmd));
 if (cmd === 'categories' && rest.length) process.exit(await categoriesCommand(rest));
+// vault frames add | remove <https://host> is the owner's; plain vault frames lists them for anyone.
+if (cmd === 'frames' && rest.length) {
+  let ok = false; try { const u = new URL(rest[1]); ok = u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch {}
+  if (rest.length !== 2 || !['add', 'remove'].includes(rest[0]) || !ok) { console.error('usage: vault frames                       the payment companies\' form frames Vault knows\n       vault frames add https://host       (yours) one more, like https://js.stripe.com\n       vault frames remove https://host    (yours) take one of your own back'); process.exit(1); }
+  process.exit(asOwner(['frames', ...rest]));
+}
 // vault share <site> <port|off> is the owner's; vault share and vault share tab=N are for agents.
 if (cmd === 'share' && rest.length && !rest[0].startsWith('tab=')) {
   if (rest.length !== 2) { console.error('usage: vault share https://site.example <debugging port>   (or: off)'); process.exit(1); }
@@ -473,7 +484,7 @@ if (cmd === 'items') req.as = 'items';
 for (const a of rest) { const i = a.indexOf('='); if (i > 0) req[a.slice(0, i)] = a.slice(i + 1); }
 if (noting) [req.site, req.way, req.account] = rest;
 const c = net.createConnection(SOCK, () => c.write(JSON.stringify(req) + '\n'));
-let out = ''; c.on('data', d => out += d); c.on('end', async () => { process.stdout.write(cmd === 'missing' ? await missingText(out) : ['docs', 'items'].includes(cmd) && process.stdout.isTTY ? docsText(out) : cmd === 'categories' && process.stdout.isTTY ? categoriesText(out) : out); });
+let out = ''; c.on('data', d => out += d); c.on('end', async () => { process.stdout.write(cmd === 'missing' ? await missingText(out) : ['docs', 'items'].includes(cmd) && process.stdout.isTTY ? docsText(out) : cmd === 'categories' && process.stdout.isTTY ? categoriesText(out) : cmd === 'frames' && process.stdout.isTTY ? framesText(out) : out); });
 c.on('error', e => { console.error('vault gateway not running: ' + e.message + (APP ? '. Try: vault repair' : '')); process.exit(2); });
 
 // vault docs and vault items, for a person at a terminal (agents get the JSON). A document reads as it always did; any
@@ -498,6 +509,14 @@ function categoriesText(out) {
   if (r.error) return 'vault: ' + clean(r.error) + '\n';
   const lines = r.categories.map(c => `${clean(c.name)}${c.can_pay ? '  (can pay)' : ''}${c.added_by ? '  (added by an agent)' : ''}  ${c.items} saved\n    ` + (c.fields.map(f => clean(f.name) + (f.type !== 'text' || f.hidden ? ` (${[f.type !== 'text' && f.type, f.hidden && 'hidden'].filter(Boolean).join(', ')})` : '')).join(', ') || 'no fields yet'));
   return lines.join('\n') + '\n\nA category of your own: vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"\nSave something in one: vault items add "<a name for it>" --category "<category>"\n';
+}
+
+// vault frames, for a person at a terminal.
+function framesText(out) {
+  let r; try { r = JSON.parse(out); } catch { return out; }
+  if (r.error) return 'vault: ' + clean(r.error) + '\n';
+  return 'Payment companies\' form frames Vault types into, in your Chrome, on a shop you allowed an item on:\n' + r.frames.map(f => '  ' + clean(f.frame) + (f.added_by_owner ? '   (added by you)' : '')).join('\n')
+    + '\n\nCheckouts that every shop of a payment company shares (allowing an item on one allows them all):\n' + r.shared_checkouts.map(f => '  ' + clean(f)).join('\n') + '\n\nOne more: vault frames add https://host\n';
 }
 
 // vault missing, as a list (agents get the same words). One group is worked out here, as you: Chrome's own list of sites

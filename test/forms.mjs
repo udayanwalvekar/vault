@@ -93,12 +93,24 @@ const PAGES = other => ({
     <label>Country <select name="country"><option>Bhutan</option><option selected>India</option><option>Nepal</option></select></label>
     <label>Date of birth <input name="dob" type="date"></label><label>Born on <input name="dobtext" maxlength="10" placeholder="DD-MM-YYYY"></label><label>Member since <input name="since" type="month"></label>
     <button type="submit">Deliver here</button></form>`),
+  // A payment company's form, as a shop shows it in a frame: card number, an expiry that puts in its own " / ", a
+  // security code, an address line that suggests as you type, and a search box. Each at a fixed place, so a test can
+  // click it from the page above.
+  '/cardframe': page('Card form', `<form method="post" action="/cardframe">${[['ccnum', 'Card number', ''], ['ccexp', 'Expiry', `maxlength="7" oninput="const d = this.value.replace(/\\D/g, '').slice(0, 4); this.value = d.length > 2 ? d.slice(0, 2) + ' / ' + d.slice(2) : d"`], ['cvc', 'Security code', 'type="password" maxlength="4"'], ['addr', 'Address line 1', 'role="combobox" aria-autocomplete="list"'], ['find', 'Search', 'type="search"']]
+    .map(([n, label, more], i) => `<input name="${n}" aria-label="${label}" ${more} style="position:absolute;left:10px;top:${10 + 40 * i}px;width:200px;height:24px">`).join('')}</form>`),
+  // A shop's checkout: the name on the card is a box of the shop's own page, the card boxes sit in the payment company's
+  // frame (another address), directly below the page. Then the same frame one level too deep: inside a frame of the
+  // shop's own, and inside a frame of another site.
+  '/shop': page('Shop checkout', `<label>Name on card <input name="ccname"></label><iframe src="${other()}/cardframe" style="position:absolute;left:0;top:200px;width:400px;height:220px;border:0"></iframe>`),
+  '/shopdeep': page('Shop, framed', `<iframe src="/shop" style="position:absolute;left:0;top:0;width:500px;height:500px;border:0"></iframe>`),
+  '/shopwrap': page('Shop, with another site in between', `<iframe src="${other()}/shop" style="position:absolute;left:0;top:0;width:500px;height:500px;border:0"></iframe>`),
   // A page that prints back what is typed, as a "check your details" page does.
   '/echo': page('Echo', `<label>ID number <input name="id" oninput="o.textContent = 'You typed: ' + this.value"></label><p id="o"></p>`),
 });
 
 // saw: what each box of each page holds now ("/tax pan" -> value). asked: every address asked for. posts: every form sent.
-export function startForms(other = () => '') {
+// port: a port chosen beforehand (a test that tells Chrome about an address before it is there), else any free one.
+export function startForms(other = () => '', port = 0) {
   const saw = new Map(), when = new Map(), asked = [], posts = [], pages = () => PAGES(other);
   const server = http.createServer((req, res) => {
     const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
@@ -106,8 +118,10 @@ export function startForms(other = () => '') {
       asked.push(req.url);
       if (path === '/saw') { try { const { p, n, v, at } = JSON.parse(body), k = `${p} ${n}`; if (!(at < when.get(k))) { saw.set(k, v); when.set(k, at); } } catch {} res.writeHead(204); return res.end(); }   // the latest, in whatever order they arrive
       if (req.method === 'POST') { posts.push({ path, fields: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page('Received', '<p>Thank you.</p>')); }
-      res.writeHead(200, { 'content-type': 'text/html' }); res.end(pages()[path] || page('Hello', '<p>Nothing here.</p>'));
+      // The payment company's form asks for a process of its own (as a frame from another site gets by itself; these fake
+      // sites differ only by their port, which Chrome would otherwise put in one process).
+      res.writeHead(200, { 'content-type': 'text/html', ...(path === '/cardframe' ? { 'origin-agent-cluster': '?1' } : {}) }); res.end(pages()[path] || page('Hello', '<p>Nothing here.</p>'));
     });
   });
-  return new Promise(done => server.listen(0, '127.0.0.1', () => done({ origin: `http://127.0.0.1:${server.address().port}`, saw, asked, posts, close: () => server.close() })));
+  return new Promise(done => server.listen(port, '127.0.0.1', () => done({ origin: `http://127.0.0.1:${server.address().port}`, saw, asked, posts, close: () => server.close() })));
 }

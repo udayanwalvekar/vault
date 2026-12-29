@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | items | categories | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | items | categories | frames | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -219,8 +219,8 @@ case "$cmd" in
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     # A window on the owner's own screen, as them: the site and the items about to be allowed (a document, a card, an
     # address), each with its category and whose it is. The site stands above the names, so nothing a name holds can
-    # move it or pass for it. The word after the site says whether one of them can pay (pays, or plain): the window
-    # then says so in Vault's own words.
+    # move it or pass for it. The word after the site is Vault's own (pays: one of them can pay; shared: the site is a
+    # checkout every shop of a payment company uses; plain: neither): the window then says so in Vault's own words.
     # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
     # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
     # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
@@ -244,8 +244,10 @@ on run argv
 		set scans to "their scans"
 		set pays to " One of these can pay: what Vault types into a checkout there can be charged."
 	end if
-	if (item 3 of argv) is not "pays" then set pays to ""
-	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type what is saved under " & these & " into forms on that website, and upload " & scans & " there." & pays & " Press Allow only if you asked for this."
+	if (item 3 of argv) does not contain "pays" then set pays to ""
+	set shared to ""
+	if (item 3 of argv) contains "shared" then set shared to " Every shop that uses this checkout shares this address: this allows them all."
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type what is saved under " & these & " into forms on that website, and upload " & scans & " there." & shared & pays & " Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"
@@ -377,6 +379,11 @@ EOS
       *) fail "usage: vault docs add | open | number | remove | allow, or vault items add | set | open | remove | allow" ;;
     esac
     ;;
+  frames)   # frames add|remove <https://host>: a payment company's form frame the vault may type into in your Chrome. Yours alone
+    { [ $# -eq 2 ] && { [ "$1" = add ] || [ "$1" = remove ]; }; } || fail "usage: vault frames add https://host   (or: remove https://host)"
+    [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault frames $1 in your own Terminal"
+    admin frames "$@"
+    ;;
   categories)   # categories add <pays|plain> <name> <field>... | remove <name>: saying a category can pay, and removing one, are yours
     { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... --pays   (or: remove \"<name>\")"
     [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault categories $1 in your own Terminal"
@@ -424,5 +431,5 @@ EOS
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, categories, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, categories, frames, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

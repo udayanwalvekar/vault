@@ -547,7 +547,9 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
 // everything happens in one step inside the page, so nothing can move the page in between: its address, what the box is,
 // whether the box would cut the value, the typing, and the look afterwards. What the box is is asked of the browser,
 // never judged by what it holds.
-// Not a search box, not a box whose form sends its fields in the page address or to another site. A form that says nothing
+// Not a search box, not a box whose form sends its fields in the page address or to another site. A box that suggests as
+// you type (role combobox) takes only words that are not hidden (how.combo: a line of an address), since what is typed
+// there goes to whoever makes the suggestions as each letter lands. A form that says nothing
 // about how it is sent would go by address if the browser sent it, so it is set to send in the body instead; a form the
 // page's own script sends is not touched by that.
 // how (gateway/items.mjs toType) says what kind of value it is, and so which boxes take it and how the look afterwards
@@ -568,7 +570,8 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
   const drop = this instanceof HTMLSelectElement, area = this instanceof HTMLTextAreaElement, box = this instanceof HTMLInputElement;
   if (!drop && !area && !box) return 'kind';
   if (area && how.kind !== 'text') return 'area';
-  if (!drop && (this.type === 'search' || ['searchbox', 'combobox'].includes((this.getAttribute('role') || '').toLowerCase()) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
+  const role = (this.getAttribute('role') || '').toLowerCase();
+  if (!drop && (this.type === 'search' || role === 'searchbox' || (role === 'combobox' && !how.combo) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
   const dated = box && ['date', 'month'].includes(this.type);
   if (dated ? !(how.kind === 'date' && (this.type === 'date') === (how.iso.length === 10)) : box && !['text', 'tel', 'number', 'password'].concat(how.kind === 'text' ? ['email'] : []).includes(this.type)) return 'kind';
   if (this.disabled || this.readOnly) return 'kind';
