@@ -101,11 +101,20 @@ try {
   check('the number goes into the box, and the site has it', r.result === 'filled' && r.document === 'PAN card' && r.origin === A.origin && sawPan === PAN && r2.result === 'filled' && sawAad === AADHAAR, `${r.result} ${r2.result} ${sawPan === PAN} ${sawAad === AADHAAR}`);
   check('vault see shows the box as filled by the vault, never what is in it', new RegExp(`\\[${pan}\\] textbox "PAN" \\(filled by the vault\\)`).test(view.page) && new RegExp(`\\[${aad}\\] [^\\n]*\\(filled by the vault\\)`).test(view.page) && !SECRETS.some(s => view.page.includes(s)));
 
-  // 5b. A box the page calls a button is a box all the same: after the number goes in, vault see marks it as filled
-  // and lists nothing of what is in it. (Found 29 Dec: such a box's contents were listed as words of the page.)
-  const ot = (await call('open', { url: A.origin + '/odd' })).tab, oddPan = refOf(await call('see', { tab: ot }), /\[(\d+)\] button "PAN"/);
-  const oddFill = await fill(ot, oddPan, 'PAN card', { for: 'me' }), oddSaw = await held(A, '/odd pan'), oddView = await call('see', { tab: ot }); await call('close', { tab: ot });
-  check('a box the page calls a button: the number goes in, and vault see shows it as filled by the vault, never what is in it', oddFill.result === 'filled' && oddSaw === PAN && new RegExp(`\\[${oddPan}\\] button "PAN" \\(filled by the vault\\)`).test(oddView.page) && !SECRETS.some(s => oddView.page.includes(s)), `${oddFill.result}; the site has it: ${oddSaw === PAN}; the view: ${(oddView.page || '').split('\n').filter(l => l.includes('[' + oddPan + ']')).join(' ').replace(PAN, '<THE NUMBER>')}${SECRETS.some(s => (oddView.page || '').includes(s)) ? ' AND THE NUMBER IN PLAIN' : ''}`);
+  // 5b. What the vault typed is shown nowhere in the view, whatever the page's markup does with the box. A box the page
+  // calls a button is a box all the same; a heading and a link with a box inside them, and a button named after that
+  // box, take their name from what the box holds, and each such name is left out. A date box's parts stay listed: they are the
+  // page's own. (Found 29 Dec: each of these listed the number as words of the page.)
+  const ot = (await call('open', { url: A.origin + '/odd' })).tab, oddFirst = await call('see', { tab: ot }), oddRef = name => refOf(oddFirst, new RegExp(`\\[(\\d+)\\] (?:textbox|button) "${name}"`));
+  // One number only goes in here (the hour's allowance of 30 is shared with every check of this file): into the plain
+  // box. The box the page calls a button gets words typed by the agent, which are hidden the same way.
+  const oddPan = oddRef('PAN number'), TYPED_HERE = 'typed-by-the-agent-48151623', typedIn = await call('type', { tab: ot, ref: oddPan, text: TYPED_HERE }), oddFill = await fill(ot, refOf(oddFirst, /\[(\d+)\] textbox "Plain box"/), 'Aadhaar');
+  const oddSaw = await held(A, '/odd aadhaar'), oddView = await call('see', { tab: ot }), oddPage = oddView.page || '', leftOut = (oddPage.match(/\(its name repeats what the vault typed, so it is not shown\)/g) || []).length; await call('close', { tab: ot });
+  check('a box inside a link inside a heading, with a button named after it: the number goes in, and vault see shows it nowhere; the three names made from it are left out',
+    oddFill.result === 'filled' && oddSaw === AADHAAR && !SECRETS.some(s => oddPage.includes(s)) && leftOut === 3 && /\[\d+\] heading \(its name repeats/.test(oddPage) && /\[\d+\] link \(its name repeats/.test(oddPage) && /\[\d+\] button \(its name repeats/.test(oddPage) && /textbox "Plain box" \(filled by the vault\)/.test(oddPage),
+    `${oddFill.result}; the site has it: ${oddSaw === AADHAAR}; names left out: ${leftOut}${SECRETS.some(s => oddPage.includes(s)) ? '; THE NUMBER IN PLAIN: ' + oddPage.split('\n').filter(l => SECRETS.some(s => l.includes(s))).map(l => l.replace(/\d{6,}/g, '<...>')).join(' | ') : ''}`);
+  check('a box the page calls a button is a box all the same: what is typed in it is not listed, and the view says it has text', typedIn.ok === true && await held(A, '/odd pan') === TYPED_HERE && !oddPage.includes(TYPED_HERE) && new RegExp(`\\[${oddPan}\\] button "PAN number" \\(has text\\)`).test(oddPage), oddPage.split('\n').filter(l => l.includes('[' + oddPan + ']') || l.includes(TYPED_HERE)).join(' | '));
+  check('a date box is listed as before: its day, month and year, each with a ref', /\[\d+\] spinbutton "Day/.test(oddFirst.page) && /\[\d+\] spinbutton "Month/.test(oddPage) && /\[\d+\] spinbutton "Year/.test(oddPage), oddPage.split('\n').filter(l => /spinbutton|date/i.test(l)).join(' | '));
 
   // 6. An agent can't type over a box the vault filled, and can have it emptied if it pointed at the wrong one.
   const over = await call('type', { tab: t, ref: pan, text: 'x' }), still = await held(A, '/tax pan');

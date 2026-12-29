@@ -13,7 +13,7 @@ import { login, okScheme, originOf, codeBoxes, enterCode, pageText, codePageKind
 import { parseKey, totp } from './totp.mjs';
 import { Codes } from './codes.mjs';
 import { Share, refusal, siteIn, sameSite, savedFor } from './share.mjs';
-import { Attach, uploadBoxes } from './attach.mjs';
+import { Attach } from './attach.mjs';
 import { Outside, OutsideBrowser } from './outside.mjs';
 import { ChromeLine, chromeLogin, chromeFill } from './chrome.mjs';
 
@@ -350,7 +350,7 @@ const COMMANDS = {
     const t = tabOf(tab); t.uploads = null; const r = await t.see(); seen(t, r.url);
     // Upload boxes are pointed out, so an agent knows where one of the owner's documents can go (vault attach).
     try {
-      const boxes = t.uploads || await uploadBoxes(t);   // the look itself has just listed them
+      const boxes = t.uploads || [];   // the look itself has just listed them
       if (boxes.length) {
         let shown = 0;
         r.page = r.page.split('\n').map(l => { const m = /^\[(\d+)\] /.exec(l); if (m && boxes.includes(Number(m[1]))) { shown++; return l + ' (upload box: vault attach puts one of the owner\'s documents here)'; } return l; }).join('\n');

@@ -57,7 +57,11 @@ const PAGES = other => ({
   '/framed': page('Framed', `<iframe src="${other()}/udyam" width="600" height="200"></iframe><iframe src="/udyam" width="600" height="200"></iframe>`),
   '/opens': page('Opens', '<a href="/udyam" target="_blank">Open the form</a>'),
   // Boxes the page calls something else: a button, a link. They are boxes all the same.
-  '/odd': page('Odd labels', `<form method="post" action="/odd"><label>PAN <input name="pan" role="button" aria-label="PAN"></label><label>Card <input name="card" role="link" aria-label="Card"></label><button type="submit">Send</button></form>`),
+  // And parts that take their name from a box: a heading and a link with one inside, a button named after one. Plus a
+  // date box, whose parts (day, month, year) are the page's own and stay listed.
+  '/odd': page('Odd labels', `<form method="post" action="/odd"><label>PAN <input name="pan" role="button" aria-label="PAN number"></label>
+    <h2>Aadhaar <a href="#x">number <input name="aadhaar" id="plainbox" aria-label="Plain box"></a></h2><button type="button" aria-labelledby="plainbox">?</button>
+    <label>Date of birth <input name="dob" type="date"></label><button type="submit">Send</button></form>`),
   // A page that prints back what is typed, as a "check your details" page does.
   '/echo': page('Echo', `<label>ID number <input name="id" oninput="o.textContent = 'You typed: ' + this.value"></label><p id="o"></p>`),
 });
