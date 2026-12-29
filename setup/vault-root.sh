@@ -1,5 +1,5 @@
 #!/bin/bash
-# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | import | list | remove | unlock | update |
+# Vault's owner commands, run as root through sudo by `vault add | how | 2fa | codes | share | browser | docs | items | categories | frames | import | list | remove | unlock | update |
 # updates on|off | repair | uninstall`, and every hour by the self-update job (`update --background`).
 # Installed as /Library/AgentVault/bin/vault-root, owned by root, so nothing running as you can change it.
 set -euo pipefail
@@ -217,8 +217,11 @@ case "$cmd" in
     # Opening and removing need a Terminal, which an agent's own shell doesn't have. A program can fake one, so this only
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
-    # A window on the owner's own screen, as them: the site and the documents about to be allowed, each with whose it is.
-    # The site stands above the names, so nothing a name holds can move it or pass for it.
+    # A window on the owner's own screen, as them: the site and the items about to be allowed (a document, a card, an
+    # address), each with its category, whose it is and every field by name (allowing a card allows its security code
+    # too; a field an agent saved, and a category an agent made, say so). The site stands above the names, so nothing a name holds can
+    # move it or pass for it. The word after the site is Vault's own (pays: one of them can pay; shared: the site is a
+    # checkout every shop of a payment company uses; plain: neither): the window then says so in Vault's own words.
     # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
     # The site and the names go in as arguments, so whatever they hold is shown as text and can never run as script.
     # With "say" in place of "show" the script only gives back the words it would show (the tests read them that way).
@@ -227,16 +230,25 @@ case "$cmd" in
       launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$@" 2>/dev/null <<'EOS' || echo failed
 on run argv
 	set names to ""
-	repeat with i from 3 to (count of argv)
+	repeat with i from 4 to (count of argv)
 		set names to names & "    " & (item i of argv) & linefeed
 	end repeat
-	set what to "a document"
-	set listed to "The document:"
-	if (count of argv) > 3 then
-		set what to "documents"
-		set listed to "The documents:"
+	set what to "one of your saved items"
+	set listed to "The item:"
+	set these to "it"
+	set scans to "its scans"
+	set pays to " This one can pay: what Vault types into a checkout there can be charged. In your Chrome it can be typed for the next 15 minutes; in Vault's own browser until you take this back."
+	if (count of argv) > 4 then
+		set what to "some of your saved items"
+		set listed to "The items:"
+		set these to "them"
+		set scans to "their scans"
+		set pays to " One of these can pay: what Vault types into a checkout there can be charged. In your Chrome it can be typed for the next 15 minutes; in Vault's own browser until you take this back."
 	end if
-	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets your agents upload a scan there and have Vault type the number into forms there. Press Allow only if you asked for this."
+	if (item 3 of argv) does not contain "pays" then set pays to ""
+	set shared to ""
+	if (item 3 of argv) contains "shared" then set shared to " Every shop that uses this checkout shares this address: this allows them all."
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type every field named there into forms on that website, and upload " & scans & " there." & shared & pays & " Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"
@@ -244,7 +256,124 @@ on run argv
 end run
 EOS
     }
+    # One field of an item, asked of the owner. $1 the field, $2 what kind it is (text, number, date, month), $3 1 for a
+    # hidden one, $4 the item's name. A hidden field is typed twice and nothing shows what was typed; any other is typed
+    # once and shown, since an address typed blind is a wrong address. Leaves it in $value (empty: skipped); fails if
+    # two tries of a hidden one differ.
+    ask_field() {
+      local again hint=''
+      case "$2" in date) hint='as DD-MM-YYYY; ' ;; month) hint='as MM/YY; ' ;; esac
+      if [ "$3" = 1 ]; then
+        printf '%s of %s (not shown; %sEnter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" "$hint" >/dev/tty
+        IFS= read -rs value </dev/tty || value=''; printf '\n' >/dev/tty
+        value=$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')
+        [ -n "$value" ] || return 0
+        printf 'Once more, to be sure: ' >/dev/tty
+        IFS= read -rs again </dev/tty || again=''; printf '\n' >/dev/tty
+        [ "$value" = "$(printf '%s' "$again" | LC_ALL=C tr -d '\000-\037\177')" ] && return 0
+        value=''; echo "Those two were not the same. Again." >/dev/tty; return 1
+      fi
+      printf '%s of %s (%sEnter to skip): ' "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')" "$(printf '%s' "$4" | LC_ALL=C tr -d '\000-\037\177')" "$hint" >/dev/tty
+      IFS= read -r value </dev/tty || value=''
+      value=$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')
+    }
+    # Goes through an item's fields and saves what is typed. $1 the item's name, $2 whose, $3 one field's name, or
+    # nothing for every field that has nothing saved yet. The vault itself finds a named field (its own folding of
+    # capitals). A value the vault refuses is said, and asked for again. A field that was added at the agents' door is
+    # marked as such where it is asked for, and with no field named it is not asked for at all: an agent can add a field
+    # called anything ("ATM PIN") to any category, and this prompt speaks in Vault's voice. Those are named at the end.
+    fill_fields() {
+      local list fname ftype fhidden fsaved fagent asked=0 theirs='' label
+      list=$(admin docs fields "$1" "$2" ${3:+"$3"}) || exit 1
+      while IFS=$'\t' read -r fname ftype fhidden fsaved fagent <&3; do
+        [ -n "$fname" ] || continue
+        label=$fname
+        if [ -z "${3:-}" ]; then
+          [ "$fsaved" = 0 ] || continue
+          if [ "$fagent" = 1 ]; then theirs="$theirs${theirs:+, }$fname"; continue; fi
+        elif [ "$fagent" = 1 ]; then label="$fname (added by an agent, not by you)"; fi
+        asked=$((asked + 1))
+        while :; do
+          until ask_field "$label" "$ftype" "$fhidden" "$1"; do :; done
+          [ -n "$value" ] || break
+          if printf '%s' "$value" | admin docs set "$1" "$2" "$fname"; then value=''; break; fi
+          value=''
+        done
+      done 3<<<"$list"
+      [ "$asked" != 0 ] || [ -n "$theirs" ] || echo "Every field of $(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177') has something saved. To change one: vault items set \"<its name>\" \"<the field>\""
+      [ -z "$theirs" ] || echo "Not asked for: $(printf '%s' "$theirs" | LC_ALL=C tr -d '\000-\037\177'). An agent added $([ "${theirs#*, }" = "$theirs" ] && printf 'that field' || printf 'those fields') to the category, not you. If you want one: vault items set \"<its name>\" \"<the field>\""
+    }
     case "${1:-}" in
+      new)   # docs new <name> <whose|me> <until|-> <category> <new|replace> [file]...: vault items add --category, at the owner's Terminal
+        [ $# -ge 6 ] || fail "usage: vault items add \"Main card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD] [--replace]"
+        you_here add
+        name=$2 whose=$3 until=$4 kind=$5 mode=$6; shift 6
+        [ "$mode" = replace ] || mode=new   # a name that is there is replaced only when you said --replace; the vault refuses it otherwise, before anything changes
+        if [ $# -gt 0 ]; then { printf '\n'; yours read "$@"; } | admin docs add "$name" "$whose" "$until" "$kind" "$mode"
+        else printf '\n{"files":[]}\n' | admin docs add "$name" "$whose" "$until" "$kind" "$mode"; fi
+        fill_fields "$name" "$whose"
+        ;;
+      propose)   # docs propose <id>: what an agent proposed (vault items add ... --owner-asked), shown to you whole before anything is saved
+        [ $# -eq 2 ] || fail "usage: vault items add \"<name>\" --category <category> --owner-asked   (an agent's; the details come on its standard input)"
+        # Started by an agent, as an allow can be: there is no Terminal then. So after the fingerprint Vault itself shows
+        # you everything that would be saved, every value in full (this is the one place a value is shown, on your own
+        # screen: you have to be able to compare it with what you were sent), and nothing is kept unless you press Save.
+        # The lines go to the window on its standard input, never as arguments: what a program was started with can be
+        # read by every other program on this Mac. Whatever they hold is shown as text and can never run as script.
+        ASKED=1
+        saved=$(admin docs propose-check "$2") || exit 2
+        left=${saved%%$'\n'*}; saved=${saved#*$'\n'}   # the first line: how many seconds the window may stay up (what is left of the proposal's two minutes)
+        drop() { admin docs propose-drop "$2" >/dev/null 2>&1 || true; }
+        case "$left" in ''|*[!0-9]*) drop "$@"; echo "vault: the vault gave no proposal to show. Nothing was saved." >&2; exit 4 ;; esac
+        if [ "$(stat -f %Su /dev/console)" != "$OWNER" ]; then drop "$@"; echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was saved." >&2; exit 4; fi
+        # (read, not $(cat ...): the old bash this Mac comes with counts the quotes of a heredoc inside $( ) and stops on an odd one)
+        IFS= read -r -d '' window <<'EOP' || true
+use framework "Foundation"
+use scripting additions
+on run argv
+	set fed to current application's NSFileHandle's fileHandleWithStandardInput()'s readDataToEndOfFile()
+	set got to paragraphs of ((current application's NSString's alloc()'s initWithData:fed encoding:(current application's NSUTF8StringEncoding)) as text)
+	set fieldLines to ""
+	repeat with i from 8 to (count of got)
+		if (item i of got) is not "" then set fieldLines to fieldLines & "    " & (item i of got) & linefeed
+	end repeat
+	set topLine to "An agent asked Vault to save this. Nothing is saved yet."
+	set endLine to "Save keeps it in Vault, as yours to use. Press it only if every line is right."
+	set saveWord to "Save"
+	if (item 1 of got) is not "-" then
+		set topLine to "An agent asked Vault to save this, and to let your agents use it on this website:" & linefeed & linefeed & "    " & (item 1 of got) & linefeed & linefeed & "Nothing is saved yet. What would be saved:"
+		set endLine to "Save and allow keeps it in Vault, as yours to use, and lets Vault type it into forms on that website. Press it only if every line is right and you asked for this."
+		set saveWord to "Save and allow"
+	end if
+	set fromLine to "The agent did not say where it took these from."
+	if (item 5 of got) is not "-" then set fromLine to "The agent says it took these from (the agent's words, not Vault's): " & (item 5 of got)
+	-- Vault's own lines hold no word of the agent's: the warning names nobody, and the line about one that is already
+	-- there is made by the vault from what it holds.
+	set checkLine to ""
+	if (item 6 of got) is "check" then set checkLine to linefeed & linefeed & "Check every number here against what you were sent, digit by digit. A changed account number sends your money to someone else."
+	if (item 6 of got) is "check-own" then set checkLine to linefeed & linefeed & "Check every number here, digit by digit, before you save it."
+	set heldLine to ""
+	if (item 7 of got) is not "-" then set heldLine to linefeed & (item 7 of got) & linefeed
+	set msg to topLine & linefeed & linefeed & "    Name: " & (item 2 of got) & linefeed & "    Whose: " & (item 3 of got) & linefeed & "    Category: " & (item 4 of got) & linefeed & heldLine & linefeed & "The labels and values below are the agent's words, not Vault's." & linefeed & linefeed & fieldLines & linefeed & fromLine & checkLine & linefeed & linefeed & endLine
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Don't save", saveWord} giving up after ((item 2 of argv) as integer) with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOP
+        answer=$(printf '%s\n' "$saved" | launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript -e "$window" show "$left" 2>/dev/null || echo failed)
+        case "$answer" in
+          Save|"Save and allow") admin docs propose "$2" ;;
+          "Don't save") drop "$@"; echo "vault: Don't save was pressed in Vault's window. Nothing was saved." >&2; exit 3 ;;
+          'timed out') drop "$@"; echo "vault: Vault's window got no answer in time. Nothing was saved." >&2; exit 4 ;;
+          *) drop "$@"; echo "vault: Vault's window could not be shown. Nothing was saved." >&2; exit 4 ;;
+        esac
+        ;;
+      set)   # docs set <whose|-> <name> [field]: one field of an item, or every field of it that has nothing saved yet
+        { [ $# -eq 3 ] || [ $# -eq 4 ]; } || fail "usage: vault items set \"Main card\" [field] [--for <company>]"
+        you_here set
+        fill_fields "$3" "$2" "${4:-}"
+        ;;
       add)   # docs add <name> <whose|me> <until|-> <ask for the number: 0|1> <file>...
         [ $# -ge 6 ] || fail "usage: vault docs add \"PAN card\" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]"
         you_here add   # replacing a document or saving its number is yours alone (a new one needs no Touch ID: vault docs add)
@@ -290,7 +419,7 @@ EOS
           [ "$missed" = 0 ] || fail "$missed of those numbers could not be saved: the reason is above each. Run vault docs number again for them"
         fi
         ;;
-      allow)   # docs allow <site> <whose|-> <name>... | off: which documents agents may use on that site (upload it, have its number typed)
+      allow)   # docs allow <site> <whose|-> <name>... | off: which items agents may use on that site (have their fields typed, their scans uploaded)
         [ $# -ge 4 ] || fail "usage: vault docs allow https://site.example \"PAN card\" [more names] [--for <company>]   (or: off)"
         shift
         # An agent may start this when the owner asked for it (--owner-asked, as with vault browser chrome): there is no
@@ -311,14 +440,82 @@ EOS
           esac
         fi
         admin docs allow "$@" ;;
-      *) fail "usage: vault docs add | open | number | remove | allow" ;;
+      *) fail "usage: vault docs add | open | number | remove | allow, or vault items add | set | open | remove | allow" ;;
     esac
+    ;;
+  frames)   # frames add|remove <https://frame> <https://shop|->: a payment company's form frame the vault may type into in your Chrome, on one shop. Yours alone
+    { [ $# -eq 3 ] && { [ "$1" = add ] || [ "$1" = remove ]; }; } || fail "usage: vault frames add https://pay.example --on https://shop.example   (or: remove https://pay.example)"
+    [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault frames $1 in your own Terminal"
+    if [ "$1" = add ]; then
+      # An agent may have handed you this line, with an address a page chose. So after the fingerprint Vault itself
+      # shows you the shop and the frame's address, as they will be saved, and waits for your Allow.
+      saved=$(admin frames add-check "$2" "$3") || exit 2
+      if [ "$saved" != known ]; then
+        what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
+        [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was added." >&2; exit 4; }
+        answer=$(launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "${what[@]}" 2>/dev/null <<'EOW' || echo failed
+on run argv
+	set msg to "Vault was asked to type what you allowed on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "also into boxes that belong to this other address, inside that website's pages:" & linefeed & linefeed & "    " & (item 3 of argv) & linefeed & linefeed & "Whoever runs that other address gets what is typed there: a card, if you allowed one. Press Allow only if you know it is the company this website takes payments through."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOW
+)
+        case "$answer" in
+          Allow) ;;
+          "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was added." >&2; exit 3 ;;
+          *) echo "vault: Vault's window got no Allow. Nothing was added." >&2; exit 4 ;;
+        esac
+      fi
+    fi
+    admin frames "$@"
+    ;;
+  categories)   # categories add <pays|cannot|-> <name> <field>... | remove <name>: a category of your own; saying one can pay or cannot, and removing one, are yours
+    { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... [--pays | --cannot-pay]   (or: remove \"<name>\")"
+    [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault categories $1 in your own Terminal"
+    if [ "$1" = add ] && [ "$2" = cannot ]; then
+      # Saying that a category cannot pay takes a guard off (the stop before paying, the short time in your Chrome), and a
+      # program with a terminal of its own can type this line. So after the fingerprint Vault itself shows you the
+      # category by name and waits for your Allow.
+      shown=$(printf '%s' "$3" | LC_ALL=C tr -d '\000-\037\177')
+      [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was changed." >&2; exit 4; }
+      answer=$(launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$shown" 2>/dev/null <<'EOC' || echo failed
+on run argv
+	set msg to "Vault was asked to stop treating what is saved in this category as something that can pay:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "After that, Vault no longer stops an agent before a button is pressed once something from it was typed, and types it in your Chrome for as long as it is allowed. An item that holds a card number, or a value in a field an agent added to the category, stays one that can pay all the same. Press Allow only if you asked for this."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOC
+)
+      case "$answer" in
+        Allow) ;;
+        "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was changed." >&2; exit 3 ;;
+        *) echo "vault: Vault's window got no Allow. Nothing was changed." >&2; exit 4 ;;
+      esac
+    fi
+    admin categories "$@"
     ;;
   import)
     # Chrome's list and key are read as you (macOS asks you once), decrypted in memory and piped straight to the
     # vault account. Nothing touches the disk on the way, and nothing is printed but counts.
     [ "${SUDO_USER:-}" = "$OWNER" ] || fail "run vault import from $OWNER's account"
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
+    # vault import cards | addresses: what Chrome saved besides passwords. Read as you, shown to you one by one on your own
+    # screen, and what you name goes down a pipe to the vault account. Only in your own Terminal: it asks you for names.
+    if [ "${1:-}" = cards ] || [ "${1:-}" = addresses ]; then
+      [ $# -eq 1 ] || fail "usage: vault import cards   (or: vault import addresses)"
+      [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault import $1 in your own Terminal"
+      # Allow lets this one import use Chrome's key. Always Allow would let any program that runs this helper read the
+      # cards later with no prompt at all: the one wall there is would be gone.
+      [ "$1" = addresses ] || echo "macOS will ask once to let Vault read the cards Chrome saved: type your Mac password, then press Allow. Never press Always Allow: any program on this Mac could then read those cards without asking you."
+      # (After cards came in, the last line says that Chrome keeps its own copies, and where to delete them.)
+      admin docs names | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-details.mjs" "$1" | admin docs import "$1"
+      exit 0
+    fi
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."
     ALL=''; [ "${1:-}" = --all ] && ALL=--all
     sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/sites.mjs" --export $ALL \
@@ -356,5 +553,5 @@ EOS
     rm -rf "$DATA" "$RUN" "$STATE" "$APP"
     echo "Vault is removed, with every password that was in it."
     ;;
-  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
+  *) fail "owner commands: add, how, 2fa, codes, share, browser, docs, categories, frames, import, list, remove, unlock, update, updates on|off, repair, uninstall" ;;
 esac

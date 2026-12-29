@@ -1,6 +1,6 @@
 // The add-on's own part: keeps the line to the vault open, and carries out its few requests. A request can open a sign-in
 // page in a new tab, type into its boxes, send it and close that tab; or type one value into the box that has the cursor
-// on a page that is already open (a document's number, vault fill). Nothing here can read a page, run code the vault
+// on a page that is already open, or in a payment company's frame directly below it (a document's number, a card: vault fill). Nothing here can read a page, run code the vault
 // sends, or open, move, send or close a tab the add-on did not open, so whoever got hold of the line could do no more.
 import { PORT, lineKeys, newSide, open, pairKeys, random, seal } from './link.mjs';
 
@@ -15,6 +15,9 @@ const keep = () => chrome.storage.session.set({ mine: [...mine], working, left }
 const back = (async () => { const was = await chrome.storage.session.get(['mine', 'working', 'left']); left = was.left ?? null; for (const t of was.mine || []) mine.add(t); if (was.working != null) await REQUESTS.done({ tab: was.working, close: true }); })().catch(() => {});
 // The owner went to look at one: it is theirs from then on, and the add-on never closes it.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => { await back; if (mine.delete(tabId)) await keep(); });
+// A frame that the page handed a word to says so here (page.js): word -> who waits for it.
+const hearing = new Map();
+chrome.runtime.onMessage.addListener((m, from) => { if (from.id === chrome.runtime.id && from.tab && typeof m?.holds === 'string') hearing.get(m.holds)?.(from); });
 const inPage = async (tabId, fn, ...args) => {
   await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['page.js'] });
   const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: (f, a) => vault[f](...a), args: [fn, args] });
@@ -41,12 +44,50 @@ const REQUESTS = {
   // A document's number, into the box that has the cursor on a page the owner has open. The tab is found by its address
   // (the page asked for, with or without what follows a ? or #) and must be the only one. It is typed into and nothing
   // else: never opened, moved, sent or closed, and never remembered as one of the add-on's own.
-  async fill({ url, origin, value, until, clear, look }) {
+  // When the cursor is not in a box of the page itself but in a frame, and the vault sent its list of payment companies'
+  // form frames: the page passes a word made for this request down to the frame that has the cursor, and that frame, if
+  // it is such a frame directly below a page of the allowed site, types (page.js framed). Every check is made inside the
+  // frame, in the step that types. The add-on needs no more leave than it has: it already may run its own script in a tab.
+  async fill({ url, origin, value, until, clear, look, how, frames, own }) {
     const part = (u, whole) => { try { const x = new URL(u); return x.origin === origin ? x.origin + x.pathname + (whole ? x.search : '') : null; } catch { return null; } };
     const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
     if (at.length !== 1) return at.length ? 'many' : 'none';
-    return clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, look ? '' : String(value), until, !!look);
+    value = look ? '' : String(value);   // (no "how": a gateway of before there were items; the page then goes by a document number's rules)
+    // The shop's own page is first asked, with nothing of the owner's in the question, whether the box with the cursor is
+    // one of its own. Only then is the value handed to it. When the box sits in a payment company's frame, the shop's
+    // page never gets the value at all (it used to: review, 29 Dec). blank: how the value is to be put in, without the value.
+    const blank = how && { ...how, picks: [], ...(how.iso ? { iso: how.iso.replace(/\d/g, '0') } : {}), ...(how.month ? { month: 1 } : {}) };
+    const said = await (clear ? inPage(at[0].id, 'unfill', false, !!own) : inPage(at[0].id, 'fill', origin, '', until, true, blank));
+    if (!clear && !look && said === 'ok') return inPage(at[0].id, 'fill', origin, value, until, false, how);
+    if (!Array.isArray(frames) || said !== (clear ? 'notmine' : 'frame')) return said;
+    // The value is never handed into a frame it is not for (a shop's page has others: ads, counters), and no step waits
+    // on every frame of the tab: a frame that can't run a script just then (a browser tool holds each new frame for a
+    // moment) would stall the whole fill, and the vault would call Chrome closed. So the add-on's script is put into the
+    // frames without waiting for them, the page hands the word to the frame that has the cursor, and that frame says by
+    // itself that it has it. About a second is waited for that; then the value goes to that one frame alone, which
+    // checks everything again by itself in the step that types. If no frame answers, the answer is the page's own.
+    const tabId = at[0].id, word = crypto.randomUUID();
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['page.js'] }).catch(() => {});
+    let from = null; const heard = new Promise(y => hearing.set(word, y));
+    try {
+      for (let i = 0; i < 12 && !from; i++) {
+        if (!(await inPage(tabId, 'point', word))) return said;
+        from = await Promise.race([heard, sleep(90).then(() => null)]);
+        if (from && (from.tab?.id !== tabId || !(from.frameId > 0))) return said;
+      }
+    } finally { hearing.delete(word); }
+    if (!from) return said;
+    // To that one document, by its own id (a frame that has gone elsewhere since is another document, and gets nothing).
+    // And for a value, the document is first asked once more with no value, and answers for itself: a frame that says
+    // it holds the word is not taken at its word. (Second security read, 29 Dec: an unlisted frame that took the cursor
+    // between the vault's look and its typing was handed the number as an argument, though it typed nothing.)
+    const inDoc = async args => { const r = await Promise.race([chrome.scripting.executeScript({ target: from.documentId ? { tabId, documentIds: [from.documentId] } : { tabId, frameIds: [from.frameId] }, func: (f, a) => vault[f](...a), args }), sleep(1500).then(() => null)]).catch(() => null); return r?.[0]?.result; };
+    const answer = r => r && r !== 'no' ? r : said;
+    if (clear) return answer(await inDoc(['unframed', [word, !!own]]));
+    const first = await inDoc(['framed', [word, origin, '', until, true, blank, frames]]);
+    if (look || first !== 'ok') return answer(first);
+    return answer(await inDoc(['framed', [word, origin, value, until, false, how, frames]]));
   },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {
@@ -70,7 +111,7 @@ async function connect() {
     let q; try { q = await open(line, m.data); } catch { return met === 'taken' ? end() : no(); }   // anything the vault did not seal for this add-on ends the line here
     if (q.op === 'hi') {
       met = 'taken'; chrome.storage.session.set({ no: false });
-      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version } }); chrome.storage.session.set({ up: true });
+      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version, fills: 3 } }); chrome.storage.session.set({ up: true });   // fills 2: this add-on knows items (any field, dropdowns, payment frames); 3: and a clear of the vault's very own box only (own); one from before says nothing
       beat = setInterval(() => say({ beat: 1 }), 20000);   // keeps this worker awake
       // The vault was updated, and the files of the add-on with it: start again from them. Once for each version, so a
       // copy loaded from somewhere else doesn't go round and round.

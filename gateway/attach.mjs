@@ -29,7 +29,7 @@ export class Attach {
   dropAll() { for (const f of [...this.held.keys()]) this.drop(f); try { for (const f of readdirSync(this.dir)) rmSync(join(this.dir, f), { recursive: true, force: true }); } catch {} }
 
   // files: [{ type, data }] already opened by the gateway, in the order the owner saved them.
-  async put(tab, ref, { name, files, origin }) {
+  async put(tab, ref, { name, files, origin, mayPress, pressed }) {
     const here = async () => originOf(await tab.url()) === origin;
     let target = null, many = false;
     const at = await whereIs(tab, ref);
@@ -39,10 +39,12 @@ export class Attach {
       target = ref; many = 'multiple' in at.attrs;
     } else {
       // Not a file box: press it, as a person would, and take the file picker it opens. Nothing is shown on any screen.
+      // It is a press like any other (the ref can be a checkout's Pay button), so the gateway's second look comes first.
+      const held = await mayPress?.(); if (held) return held;
       await tab.send('Page.setInterceptFileChooserDialog', { enabled: true });
       try {
         const opened = tab.b.waitFor(m => m.sessionId === tab.sessionId && m.method === 'Page.fileChooserOpened', PICKER_MS).catch(() => null);
-        await tab.click(ref);
+        await tab.click(ref); pressed?.();
         const ev = await opened;
         if (!ev) return { result: 'not_upload', why: 'pressing that did not open a file picker. Give the ref of the upload box itself (vault see marks them), or of the button that opens the picker' };
         const box = await whereIs(tab, ev.params.backendNodeId);

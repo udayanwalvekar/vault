@@ -454,7 +454,7 @@ async function scripts() {
   const PLAIN = ['vault-admin.mjs', 'vault.mjs', 'agents.mjs', 'setup.mjs'];
   const starts = SCRIPTS.flatMap(f => commands(f).flatMap(l => [...l.matchAll(/"?\$APP\/node"? (--disable-sigusr1 )?"?\$APP\/(?:cli|gateway)\/([\w-]+\.mjs)/g)].map(m => ({ in: f, program: m[2], off: !!m[1] }))));
   const open2 = starts.filter(x => !x.off && !PLAIN.includes(x.program)), shutOnes = [...new Set(starts.filter(x => x.off).map(x => x.program))].sort().join();
-  check(`of the ${starts.length} places the install and owner scripts start Vault's Node.js, every one outside the four that hold nothing secret has that signal switched off (your documents' opened copies, the Chrome import)`, starts.length >= 9 && open2.length === 0 && shutOnes === 'docs-files.mjs,import-chrome.mjs,sites.mjs', `plain where it must not be: ${open2.map(x => x.in + ' ' + x.program).join(', ') || 'none'}; switched off: ${shutOnes}`);
+  check(`of the ${starts.length} places the install and owner scripts start Vault's Node.js, every one outside the four that hold nothing secret has that signal switched off (your documents' opened copies, the Chrome import)`, starts.length >= 9 && open2.length === 0 && shutOnes === 'docs-files.mjs,import-chrome.mjs,import-details.mjs,sites.mjs', `plain where it must not be: ${open2.map(x => x.in + ' ' + x.program).join(', ') || 'none'}; switched off: ${shutOnes}`);
 }
 
 // ---- E. a gateway that takes the call and never answers ----

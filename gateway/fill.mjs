@@ -2,6 +2,7 @@
 // types the password itself, presses sign in, and tells the agent only what happened.
 // Checks inside the page run in a private "isolated world": the page's own scripts can't see or change them.
 import { sameSite, savedFor } from './share.mjs';
+import { AUTOFILL } from './items.mjs';
 import { NOTED } from './store.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -542,76 +543,190 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
   } finally { code = null; await guard.stop(); await emptyBoxes(tab, boxes); }
 }
 
-// A document's number (vault fill): the agent points at a text box, the vault types the number there and says only
-// whether the box took it. As with a password, everything happens in one step inside the page, so nothing can move the
-// page in between: its address, what the box is, whether the box would cut the number, the typing, and the look
-// afterwards. What the box is is asked of the browser, never judged by what it holds.
-// Not a search box, not a box whose form sends its fields in the page address or to another site. A form that says nothing
+// A saved value (vault fill): the agent points at a box, the vault puts one field of one of the owner's items there (a
+// document's number, a card's expiry, a line of an address) and says only whether the box took it. As with a password,
+// everything happens in one step inside the page, so nothing can move the page in between: its address, what the box is,
+// whether the box would cut the value, the typing, and the look afterwards. What the box is is asked of the browser,
+// never judged by what it holds.
+// Not a search box, not a box whose form sends its fields in the page address or to another site. A box that suggests as
+// you type (role combobox) takes only words that are not hidden (how.combo: a line of an address), since what is typed
+// there goes to whoever makes the suggestions as each letter lands. A form that says nothing
 // about how it is sent would go by address if the browser sent it, so it is set to send in the body instead; a form the
 // page's own script sends is not touched by that.
-// The look afterwards compares letters and digits only, without regard to capitals: real boxes add spaces, drop them and
-// put letters in capitals. A box that did not keep the number gets back what it held before, and so does any other box
-// the number reached meanwhile: nothing the vault did not change is touched, and the form is sent as it was before.
-// What the boxes held is noted first, the box itself included (one inside a web component is not among the page's own).
-// A box too short for the number is left alone and answered in the same word, so the answer says nothing of its length.
+// how (gateway/items.mjs toType) says what kind of value it is, and so which boxes take it and how the look afterwards
+// goes. A number: letters and digits only count, capitals aside (real boxes add spaces, drop them and put letters in
+// capitals). Words: capitals and runs of spaces aside; they may go into a text area and an email box too. A date:
+// digits only count (a box may add its own " / "); a browser's own date or month box is set directly, in the one form
+// it takes. A dropdown takes any of them but a document's number (how.plain: that goes into plain boxes only, as it
+// always did): CHOICE below says which one choice is the value, and none is picked if that is not plain. A pick the
+// page takes back at once is not called filled: the choice that was there is put back.
+// A box that did not keep the value gets back what it held before, and so does any other box the value reached
+// meanwhile: nothing the vault did not change is touched, and the form is sent as it was before. What the boxes held is
+// noted first, the box itself included (one inside a web component is not among the page's own).
+// A box too short for the value, and a dropdown with no choice for it, are left alone and answered in the same word, so
+// the answer says nothing of the value.
 // Kept the same as fill() in addon/page.js, which does this in the owner's Chrome.
-const NUMBER = `function (s, origin, until, look) { if (Date.now() > until) return 'late';
+// Which one choice of a dropdown is the saved value: that option, or null when none is, or when it can't be told.
+// What a choice shows (its label) counts first; its value only when nothing shown fits, and never against it: when the
+// words say one choice and a value says another, none is picked.
+// A month asked for alone (how.month) is picked only when the choice itself says which month it is: what it shows
+// holds that month's number or its English name (and names no other month), or, when what it shows names no month, its
+// value is that month's English name. Never by its place in the list, and never by a number that is only its value: a
+// list numbered from 0 has the next month under that number, and every way of reading the numbering off the list
+// picked a neighbour month for some list (August became September, then July; reviews of 29 and 30 Dec). In a list
+// that shows a "0" the numbers shown count from nought, so they name nothing either. A list in which no choice says
+// its month this way is answered 'unsure': it would have to be read by position alone, and that is the owner's to pick.
+// A choice that is switched off, by itself or with its group, is not picked. The same text is in addon/page.js.
+export const CHOICE = `(sel, how) => {
+  const norm = v => String(v).replace(/\\s+/g, ' ').trim().toLowerCase(), words = t => norm(t).split(/[^a-z0-9]+/).filter(Boolean), picks = how.picks.map(norm);
+  const off = o => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled), all = [...sel.options], live = all.filter(o => !off(o));
+  const shows = o => picks.includes(norm(o.label)) || (!!how.loose && words(o.label).length > 0 && words(o.label).every(w => picks.includes(w)));
+  if (how.month) {
+    const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'], named = w => names.findIndex(n => n === w || n.slice(0, 3) === w) + 1;
+    const nought = all.some(o => words(o.label).some(w => /^0{1,2}$/.test(w)));
+    const says = o => words(o.label).flatMap(w => /^\\d{1,2}$/.test(w) ? [nought ? -1 : Number(w)] : [named(w)].filter(Boolean)), byValue = o => !says(o).length && named(norm(o.value)) === how.month;
+    const by = live.filter(o => says(o).length && says(o).every(m => m === how.month));
+    if (by.length) return by.length === 1 ? by[0] : null;
+    const valued = live.filter(byValue); if (valued.length) return valued.length === 1 ? valued[0] : null;
+    return all.some(o => says(o).some(m => m > 0) || named(norm(o.value))) ? null : 'unsure';
+  }
+  const shown = live.filter(shows), valued = live.filter(o => picks.includes(norm(o.value)));
+  if (shown.length === 1) return valued.every(o => o === shown[0]) ? shown[0] : null;
+  return !shown.length && valued.length === 1 ? valued[0] : null;
+}`;
+// What a box says it is for, in the web's own words: the last of the standard autofill words in its autocomplete
+// attribute ("shipping address-line2" is address-line2), or nothing. A fixed word from a fixed list, never the page's
+// own text. A real card form moves the cursor on by itself (Stripe: from the number to the expiry), and a click can land
+// one box off: so a field that names the words it fits (how.fits, from the category's data) is not typed into a box
+// that declares another, and what is typed is answered with the box's own word, so the agent sees which box took it.
+// (Found on a real Stripe form, 29 Dec: the security code went into the expiry box and was answered "filled".)
+// The same text is in addon/page.js.
+export const MARKED = `(el) => { const std = ${JSON.stringify(AUTOFILL)}; return (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).filter(t => std.includes(t)).pop() || ''; }`;
+const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) return 'late';
   if (location.origin !== origin || self.origin !== origin) return 'site';
   if (self !== top || this.ownerDocument !== document) return 'frame';
-  if (!(this instanceof HTMLInputElement)) return 'kind';
-  if (this.type === 'search' || ['searchbox', 'combobox'].includes((this.getAttribute('role') || '').toLowerCase()) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search') return 'search';
-  if (!['text', 'tel', 'number', 'password'].includes(this.type) || this.disabled || this.readOnly) return 'kind';
+  const drop = this instanceof HTMLSelectElement, area = this instanceof HTMLTextAreaElement, box = this instanceof HTMLInputElement;
+  if (!drop && !area && !box) return 'kind';
+  if (drop && (how.plain || this.multiple)) return 'kind';
+  if (area && how.kind !== 'text') return 'area';
+  const role = (this.getAttribute('role') || '').toLowerCase();
+  if (!drop && (this.type === 'search' || role === 'searchbox' || (role === 'combobox' && !how.combo) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
+  const dated = box && ['date', 'month'].includes(this.type);
+  if (dated ? !(how.kind === 'date' && (this.type === 'date') === (how.iso.length === 10)) : box && !['text', 'tel', 'number', 'password'].concat(how.kind === 'text' ? ['email'] : []).includes(this.type)) return 'kind';
+  if (this.matches(':disabled') || this.readOnly) return 'kind';   // switched off by itself or by the fieldset around it
   const f = this.form, of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f), attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
   if (f) { const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image'));
     if (attr(f, 'method') === 'get' || bs.some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
     if ([of('action')].concat(bs.filter(b => b.hasAttribute('formaction')).map(b => b.formAction)).some(u => { try { return new URL(u, document.baseURI).origin !== origin; } catch { return true; } })) return 'elsewhere'; }
+  const marked = (${MARKED})(this), tail = marked ? ' ' + marked : '';
+  if (marked && how.fits && how.fits.length && !how.fits.includes(marked)) return 'elsebox';
   if (look) return 'ok';
+  const norm = v => String(v).replace(/\\s+/g, ' ').trim().toLowerCase(), key = how.kind === 'text' ? norm : how.kind === 'date' ? v => String(v).replace(/\\D/g, '') : v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
+  const method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined, asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
+  if (drop) { const fit = (${CHOICE})(this, how); if (!fit || fit === 'unsure') return fit || 'lost';
+    const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), was = index.get.call(this), old = this.options[was] || null, pick = i => { index.set.call(this, i); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); };
+    // What the pick is meant to be, in its own words and value, noted before the page hears of it: a page can put its
+    // own choice back at once, or rewrite the picked choice in place ("Aug" made "Sep" under the same choice).
+    const want = [fit.label, fit.value], before = old ? [was, old.label, old.value] : null;
+    if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
+    this.focus(); pick(fit.index);
+    const now = this.isConnected ? this.options[index.get.call(this)] : null;
+    // (still switched on after the page heard of it, its group too: a page can switch the group off as it is picked)
+    if (now && now.label === want[0] && now.value === want[1] && !now.disabled && !(now.parentElement instanceof HTMLOptGroupElement && now.parentElement.disabled) && !this.matches(':disabled')) return JSON.stringify({ ok: 1, was: before, box: marked });   // was: the choice before (where it stood, its words, its value), so clear=yes can put that very one back
+    if (this.isConnected) { const back = old && [...this.options].includes(old) ? old.index : -1; if (index.get.call(this) !== back) pick(back); }
+    asItWas(); return 'lost'; }
+  if (dated) { const was = this.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
+    set(this, how.iso); if (this.value === how.iso) return 'ok' + tail;
+    set(this, was); asItWas(); return 'lost'; }
   if (this.type !== 'number' && this.maxLength >= 0 && this.maxLength < s.length) return 'lost';
   this.focus(); if (this.select) this.select();
   if (this.getRootNode().activeElement !== this) return 'lost';
-  const bare = v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase(), set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
-  const boxes = [...new Set([this, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(el => [el, el.value])), method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;
+  const boxes = [...new Set([this, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(el => [el, el.value]));
   if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-  if (!document.execCommand('insertText', false, s) || bare(this.value) !== bare(s)) set(this, s);   // a box that takes no typing gets the value put in directly
-  if (bare(this.value) === bare(s)) return 'ok';
-  for (const el of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || bare(el.value).includes(bare(s)))) set(el, old); }
-  if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method);
+  if (!document.execCommand('insertText', false, s) || key(this.value) !== key(s)) set(this, s);   // a box that takes no typing gets the value put in directly
+  if (key(this.value) === key(s)) return 'ok' + tail;
+  for (const el of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || key(el.value).includes(key(s)))) set(el, old); }
+  asItWas();
   return 'lost'; }`;
+// A list of months that would have to be read by position: said in words of its own, the same in both browsers.
+export const UNSURE = 'the choices of that dropdown do not say which month each one is: none shows a month\'s number or its English name. The vault never picks a month by its place in a list (a list can count from 0, and the neighbour month would be picked), so nothing was picked. Picking it for the owner is not possible here: tell them that this one choice on the form is theirs to make';
 const FRAME = 'that box sits in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself';
-// What each word from the page means for the agent. Shared with the owner's Chrome (gateway/server.mjs).
+// What each word from the page means for the agent, for a document's number. Shared with the owner's Chrome (gateway/server.mjs).
 export const NUMBER_SAYS = {
   site: ['wrong_page', 'the page is not on that site any more, so nothing was typed'],
   frame: ['not_a_box', FRAME],
   kind: ['not_a_box', 'that is not a box a number can go into. The vault types into a plain text, number, phone or password box that can be typed in'],
+  area: ['not_a_box', 'that is a text area, for free text: the vault types no document number into one'],
   search: ['not_a_box', 'that is a search box: the vault types no document number into one'],
   address: ['not_a_box', 'that box sits in a form that sends its fields in the page address, where they stay in the history and can be read. The vault types no document number into one'],
   elsewhere: ['not_a_box', 'that box sits in a form that sends to another site, so nothing was typed'],
+  elsebox: ['not_taken', 'that box is one the page marks for something else than this field (its own autofill word says so), so nothing was typed. Point at the right box, then try again'],
   lost: ['not_taken', 'that box did not take the number, and nothing of it is left on the page. It may not be the box for it, or the form may want it as the owner wrote it (as=saved types it exactly as saved)'],
+  unsure: ['not_taken', UNSURE],
   late: ['not_taken', 'the page was too busy to take the number in time; nothing was typed. Try once more'],
   gone: ['wrong_page', 'the page changed while the vault looked at that box. Run vault see again, then try once more'],
 };
-const said = word => { const [result, why] = NUMBER_SAYS[word] || NUMBER_SAYS.lost; return { result, why }; };
-// Is that ref a box a number can go into? Asked before the number is taken out of the vault, so pointing at the wrong
+// The same for every other field (a card's expiry, a line of an address): where the words above speak of a number.
+export const VALUE_SAYS = { ...NUMBER_SAYS,
+  kind: ['not_a_box', 'that is not a box this field can go into. The vault types into a text, number, phone or password box that can be typed in, picks a choice in a dropdown, sets a browser\'s own date box (a date only), and types words into an email box or a text area too'],
+  area: ['not_a_box', 'that is a text area, for free text: the vault types only a field of words into one, never a number or a date'],
+  search: ['not_a_box', 'that is a search box: the vault types nothing saved into one'],
+  address: ['not_a_box', 'that box sits in a form that sends its fields in the page address, where they stay in the history and can be read. The vault types nothing saved into one'],
+  lost: ['not_taken', 'that box did not take it, and nothing of it is left on the page. It may not be the box for that field. A date or a month may need as= in the form the box wants (like as=DD-MM-YYYY or as=MM/YYYY); a dropdown is picked only when exactly one of its choices fits'],
+  late: ['not_taken', 'the page was too busy to take it in time; nothing was typed. Try once more'],
+};
+const said = (word, says) => { const [result, why] = says[word] || says.lost; return { result, why }; };
+const NUMBER_HOW = { kind: 'number', picks: [] };
+// Is that ref a box the value can go into? Asked before the value is taken out of the vault, so pointing at the wrong
 // thing costs nothing. null: it is. The typing step asks all of it again, in the same breath as it types.
-export async function numberBox(tab, ref, origin) {
+export async function numberBox(tab, ref, origin, how = NUMBER_HOW, says = NUMBER_SAYS) {
   const at = await whereIs(tab, ref);
   if (!at) return { result: 'not_a_box', why: 'no such ref on this page: run vault see again and use a ref from it' };
-  if (at.name !== 'INPUT') return { result: 'not_a_box', why: at.name === 'TEXTAREA' ? 'that is a text area, for free text: the vault types no document number into one' : NUMBER_SAYS.kind[1] };
+  if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(at.name)) return said('kind', says);
+  if (at.name === 'TEXTAREA' && how.kind !== 'text') return said('area', says);
   if (!at.main || originOf(at.docUrl) !== origin) return { result: 'not_a_box', why: FRAME };
-  const word = await inPage(tab, { id: ref, frameId: await tab.mainFrameId() }, NUMBER, '', origin, Date.now() + 30e3, true).catch(() => 'gone');
-  return word === 'ok' ? null : said(word);
+  const word = await inPage(tab, { id: ref, frameId: await tab.mainFrameId() }, VALUE, '', origin, Date.now() + 30e3, true, how).catch(() => 'gone');
+  return word === 'ok' ? null : said(word, says);
 }
-export async function fillNumber(tab, ref, number, origin) {
+export async function fillNumber(tab, ref, value, origin, how = NUMBER_HOW, says = NUMBER_SAYS) {
   const field = { id: ref, frameId: await tab.mainFrameId() };
-  const word = await inPage(tab, field, NUMBER, number, origin, Date.now() + 30e3).catch(() => 'lost');   // once: a page that goes away while it is asked holds nothing any more, and one too busy for 30 seconds is not asked again
-  if (word !== 'ok') return said(word);
+  await tab.sameLoad?.();   // what was filled on a page the tab has left is forgotten before this page's box is noted
+  const word = await inPage(tab, field, VALUE, value, origin, Date.now() + 30e3, false, how).catch(() => 'lost');   // once: a page that goes away while it is asked holds nothing any more, and one too busy for 30 seconds is not asked again
+  // A box answers "ok" and, when it says what it is for, that word; a dropdown answers with the choice it had before.
+  let picked = null; try { const j = JSON.parse(String(word)); if (j && j.ok === 1) picked = j; } catch {}
+  const ok = picked ? ['', picked.box] : /^ok()(?: ([a-z0-9-]+))?$/.exec(String(word));
+  if (!ok) return said(word, says);
   tab.numbered.add(ref);
-  return { result: 'filled' };
+  if (picked && !tab.before.has(ref)) tab.before.set(ref, Array.isArray(picked.was) ? picked.was.slice(0, 3) : null);   // a dropdown: the choice it had before the vault's first pick on this page (null: none)
+  return { result: 'filled', ...(AUTOFILL.includes(ok[1] === '' ? ok[2] : ok[1]) ? { box: ok[1] === '' ? ok[2] : ok[1] } : {}) };   // box: what the page says that box is for, when it says so in the standard words
 }
-// Empties boxes the vault typed a number into: one the agent pointed at wrongly (clear=yes), or all of them (vault lock).
+// Empties what the vault put into a box: one the agent pointed at wrongly (clear=yes), or all of them (vault lock). A
+// dropdown goes back to the choice it really had before the vault's first pick on this page (was; none, if it had
+// none): the choice the page was written with is not always the one its script had set. The page says whether it
+// is so afterwards.
+const UNFILL = `function (was) { if (this instanceof HTMLSelectElement) { const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'); let to;
+    // The very choice that was there: found by its own words and value, not by where it stood (a page can add a choice
+    // in front). When it can't be told which one that is, nothing is called cleared.
+    if (was === null) to = -1; else if (Array.isArray(was)) { const same = [...this.options].filter(o => o.label === was[1] && o.value === was[2]); if (same.length !== 1) return false; to = same[0].index; }
+    else to = Math.max([...this.options].findIndex(o => o.defaultSelected), 0);
+    index.set.call(this, to); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true }));
+    const now = this.options[index.get.call(this)] || null; return to === -1 ? index.get.call(this) === -1 : !!now && now.index === to && (!Array.isArray(was) || (now.label === was[1] && now.value === was[2])); }
+  Object.getOwnPropertyDescriptor(this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(this, '');
+  for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return this.value === ''; }`;
+// How many could not be emptied. A box stays remembered (and shown as filled, and not typed over) until the page said it
+// is empty again or it is known to be gone from the page: a browser that did not answer is neither, so it can be
+// tried again. (Before, the box was forgotten first and any failure was answered "cleared"; review, 29 Dec.)
 export async function emptyNumbers(tab, ref) {
+  await tab.sameLoad?.(); let failed = 0;
   for (const id of ref === undefined ? [...tab.numbered] : [ref]) {
-    tab.numbered.delete(id);
-    if (await onPage(tab, { id, frameId: await tab.mainFrameId() })) { try { await inPage(tab, { id, frameId: await tab.mainFrameId() }, CLEAR); } catch {} }
+    const field = { id, frameId: await tab.mainFrameId().catch(() => null) }; let done = false;
+    // Done only on a plain answer: the page says the box is gone (false), or that it is empty again (true). No answer, or
+    // an answer with nothing in it, is neither. Of the browser's own errors only the one for a part that is no longer
+    // there counts as gone.
+    try { const there = await inPage(tab, field, 'function () { return this.isConnected; }'); done = there === false || (there === true && await inPage(tab, field, UNFILL, tab.before.get(id)) === true); }
+    catch (e) { done = /No node with given id|Could not find node with given id/i.test(String(e?.message)); }
+    if (done) { tab.numbered.delete(id); tab.before.delete(id); } else failed++;
   }
+  return failed;
 }

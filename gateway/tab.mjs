@@ -22,7 +22,8 @@ export class Tab {
   constructor(browser, targetId, sessionId, id, allowHttpLocal = false) {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
-    this.numbered = new Set(); // boxes the vault typed a document's number into (vault fill): the same
+    this.numbered = new Set(); // boxes, text areas and dropdowns the vault put a saved value into (vault fill): the same
+    this.before = new Map();   // for a dropdown among them: the choice it had before the vault's first pick (clear=yes puts that back)
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -88,6 +89,7 @@ export class Tab {
   // What the agent sees: the accessibility view (roles and names), each part with a ref to click or type into.
   // Password boxes are listed, but their contents never are.
   async see() {
+    await this.sameLoad();
     // The view and the list of the page's boxes are two reads: both must be of the same page, so it is looked at again
     // if the page moved on in between. A page that cannot be read is not shown at all, rather than shown with its boxes open.
     let nodes, boxes;
@@ -103,21 +105,37 @@ export class Tab {
     // would otherwise have what is typed in it (a number the vault typed) listed as the page's own words.
     const byId = new Map(nodes.map(n => [n.nodeId, n])); const inside = new Set();
     const mark = id => { for (const c of (byId.get(id) || {}).childIds || []) { if (!inside.has(c)) { inside.add(c); mark(c); } } };
-    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value) || boxes.has(n.backendDOMNodeId)) mark(n.nodeId);
+    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value) || boxes.has(n.backendDOMNodeId) || this.numbered.has(n.backendDOMNodeId)) mark(n.nodeId);   // a date box the vault set: its day, month and year too
     // And what the vault typed is shown nowhere else in the view either. A page's markup can carry a box's contents
     // into the name of another part: a heading or a link with the box inside it, a button named after it. So what each
     // box the vault filled holds now is read here, used only to leave such a name or line out, and forgotten.
-    const typed = [];
-    for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && v.length >= 6) typed.push(v); }
-    const repeats = words => typed.some(v => words.includes(v));
-    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);   // spinbutton: a box for numbers
+    // A page seldom repeats it letter for letter: a checkout draws a picture of the card with the number in groups of
+    // four and the name in capitals (review, 29 Dec: vault see handed the agent the whole card that way). So only
+    // letters and digits are compared, capitals aside, from four of them up. A shorter one (a three-digit security
+    // code, a month) can't be found inside other words that way without hiding half the page: a line is left out when
+    // it holds that value as a number or a word of its own. Too much left out is the lesser harm. A page that shows the
+    // value changed some other way (its last four digits, a month by its name) is not caught by this.
+    const bare = v => String(v).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), long = [], short = [];
+    for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return this instanceof HTMLSelectElement ? (this.selectedOptions[0] || {}).label || "" : typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && bare(v).length >= 2) (bare(v).length >= 4 ? long : short).push(bare(v)); }   // one letter or digit alone is in every page: not looked for
+    const repeats = words => { const all = bare(words); if (long.some(v => all.includes(v))) return true; if (!short.length) return false; const own = String(words).toLowerCase().split(/[^\p{L}\p{N}]+/u); return short.some(v => own.includes(v)); };
+    const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status', 'Date', 'DateTime']);   // spinbutton: a box for numbers. Date, DateTime: a browser's own date or month box, as one part
+    // A page can draw a value in pieces of its own: each group of four digits, or each digit, as a part by itself (card
+    // pictures that turn digit by digit are built so; second security read, 29 Dec: the whole number could be read back
+    // from the view, piece by piece). So the pieces of text are also joined in the order they are shown, letters and
+    // digits only, and every piece that a typed value runs through is left out.
+    const spread = new Set();
+    if (long.length) {
+      let all = ''; const at = [];
+      for (const n of nodes) { if (n.ignored || inside.has(n.nodeId) || !(n.role && n.role.value === 'StaticText')) continue; const t = bare((n.name && n.name.value) || ''); if (t) { at.push([all.length, all.length + t.length, n.nodeId]); all += t; } }
+      for (const v of long) for (let i = all.indexOf(v); i >= 0; i = all.indexOf(v, i + 1)) for (const [a, b, id] of at) if (a < i + v.length && b > i) spread.add(id);
+    }
     const lines = [];
     const seenText = new Set();
     for (const n of nodes) {
       if (n.ignored || inside.has(n.nodeId)) continue;
       const role = n.role && n.role.value; if (!keep.has(role)) continue;
-      const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name);
-      if (role === 'StaticText') { if (!name || hidden || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
+      const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name) || spread.has(n.nodeId);
+      if (role === 'StaticText') { const line = hidden ? '(not shown: it repeats what the vault typed)' : name; if (!line || seenText.has(line)) continue; seenText.add(line); lines.push(line); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name && !hidden ? ' "' + name + '"' : ''}${hidden ? ' (its name repeats what the vault typed, so it is not shown)' : ''}`;
       const textRole = role === 'textbox' || role === 'searchbox' || role === 'spinbutton';
       if (textRole || boxes.has(n.backendDOMNodeId)) {
@@ -128,8 +146,12 @@ export class Tab {
         else if (n.value && n.value.value) line += ' (has text)';
         else if (!textRole) line += ' (a box: what is in it is not shown)';   // the page calls it something else
       }
+      // A browser's own date or month box: the vault can set a saved date there (its day, month and year have refs of their own).
+      if (role === 'Date' || role === 'DateTime') line += this.numbered.has(n.backendDOMNodeId) ? ' (filled by the vault)' : ' (a date box: vault fill sets a saved date here)';
       // A dropdown's choices are the page's own words, not something typed: they are listed, so one can be chosen.
-      if (role === 'combobox') { const o = await this.inPage(n.backendDOMNodeId, OPTIONS).catch(() => null); if (o) line += ` (dropdown${o.now ? `, now "${o.now}"` : ''}: vault choose picks one of: ${o.list.join(' | ')}${o.more ? ` | and ${o.more} more` : ''})`; }
+      // One the vault picked in shows neither its choices nor which one is chosen now.
+      if (role === 'combobox' && this.numbered.has(n.backendDOMNodeId)) { if (!line.endsWith(' (filled by the vault)')) line += ' (filled by the vault)'; }
+      else if (role === 'combobox') { const o = await this.inPage(n.backendDOMNodeId, OPTIONS).catch(() => null); if (o) line += ` (dropdown${o.now ? `, now "${o.now}"` : ''}: vault choose picks one of: ${o.list.join(' | ')}${o.more ? ` | and ${o.more} more` : ''})`; }
       lines.push(line);
       if (lines.length > 400) { lines.push('(cut at 400 lines)'); break; }
     }
@@ -140,10 +162,20 @@ export class Tab {
 
   // Which load of which page the tab shows now.
   async loaded() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return `${frame.loaderId} ${frame.url}`; }
+  // What the vault put into boxes is forgotten once the tab shows another page. A new page numbers its parts afresh,
+  // and another site starts from 1 again: a number kept from the page before would then name a box the vault never
+  // touched there, which vault see would call filled, vault type would refuse, and vault lock would empty. (Found
+  // 29 Dec: a tab sent from one site to another showed a box of the second as "filled by the vault".) The same page
+  // changing its own address is still the same load. Asked before anything reads or adds to those lists.
+  async sameLoad() {
+    let now; try { ({ frameTree: { frame: { loaderId: now } } } = await this.send('Page.getFrameTree')); } catch { return; }
+    if (now !== this.load) { this.load = now; this.numbered.clear(); this.before.clear(); }
+  }
 
   // Every part of the page itself that takes typing, whatever role the page gave it: text areas, and inputs that are
   // not a button, a tick box, a slider, a colour or a file. Date and time boxes are left out too: what shows inside
-  // them (day, month, year) are parts of the page with refs of their own, and the vault types no secret into one.
+  // them (day, month, year) are parts of the page with refs of their own. (One the vault set a saved date in is
+  // hidden whole by vault see, parts and all: it is in this.numbered.)
   // (Frames are not gone into: the view does not show them.)
   // The same walk notes the page's upload boxes (this.uploads), which the view points out, so the page is read once.
   async typedInto() {
@@ -214,7 +246,8 @@ export class Tab {
   }
 
   async type(backendNodeId, text) {
-    if (this.numbered.has(backendNodeId)) throw new Error('the vault typed a document\'s number into that box, so it can\'t be typed over. If it is the wrong box, vault fill with clear=yes empties it');
+    await this.sameLoad();
+    if (this.numbered.has(backendNodeId)) throw new Error('the vault typed something saved into that box, so it can\'t be typed over. If it is the wrong box, vault fill with clear=yes empties it');
     if (this.filled.has(backendNodeId) || await this.isPassword(backendNodeId)) throw new Error('password boxes are filled by the vault only');
     await this.send('DOM.focus', { backendNodeId });
     await this.send('Input.insertText', { text });
@@ -231,6 +264,8 @@ export class Tab {
   // A dropdown (a <select>): picks the choice with those words, and tells the page as a person's pick would. A page often
   // moves on at once (a "choose your state" page), so the address afterwards is the answer, as for a click.
   async choose(backendNodeId, option) {
+    await this.sameLoad();
+    if (this.numbered.has(backendNodeId)) throw new Error('the vault picked that choice from something saved, so it can\'t be picked over. If it is the wrong dropdown, vault fill with clear=yes puts it back');
     const r = await this.inPage(backendNodeId, CHOOSE, String(option));
     if (r === null) throw new Error('that is not a dropdown of the page: vault see marks them. Other kinds of menu open with vault click');
     if (r.no) throw new Error(`no choice "${String(option).slice(0, 60)}" in that dropdown. It has: ${r.no.join(' | ')}`);

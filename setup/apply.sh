@@ -220,7 +220,7 @@ else
     || fail @unsigned "this release is not signed by Vault's maker. Nothing changed."
 fi
 [ -z "$(find "$STAGE/src" -type l)" ] || fail "the release contains links. Nothing changed."
-for f in gateway/server.mjs gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs cli/chrome-setup setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
+for f in gateway/server.mjs gateway/categories.json gateway/payment-frames.json gateway/vaultkey cli/vault.mjs cli/vault-admin.mjs cli/chrome-setup setup/apply.sh setup/vault-root.sh skill/SKILL.md addon/manifest.json release-keys.pub; do
   [ -f "$STAGE/src/$f" ] || fail "the release is missing $f. Nothing changed."
 done
 file "$STAGE/src/gateway/vaultkey" | grep -q 'Mach-O 64-bit executable arm64' || fail "vaultkey is not an Apple silicon program. Nothing changed."

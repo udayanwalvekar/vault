@@ -1,0 +1,17 @@
+{
+  "frames": [
+    "https://js.stripe.com",
+    "https://api.razorpay.com",
+    "https://assets.braintreegateway.com",
+    "https://checkoutshopper-live.adyen.com",
+    "https://checkoutshopper-live-us.adyen.com",
+    "https://checkoutshopper-live-au.adyen.com",
+    "https://checkoutshopper-live-in.adyen.com"
+  ],
+  "shared": [
+    "https://checkout.stripe.com",
+    "https://buy.stripe.com",
+    "https://rzp.io",
+    "https://pages.razorpay.com"
+  ]
+}
