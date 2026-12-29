@@ -167,11 +167,11 @@ const PAGES = other => ({
     <label>Pick up at <select name="none" id="none"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Sticky <select name="hold" onchange="if (this.dataset.on) this.value = 'Pune'; if (this.value === 'Pune') this.dataset.on = 1"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <button type="submit">Send</button></form><script>ship.value = 'Goa'; grow.value = 'Goa'; ren.value = 'Goa'; none.selectedIndex = -1;</script>`),
-  // Boxes with no name and no form, told apart only by their ids; and two with one name that the page marks for
-  // different things. For a clear after the page took the vault's box away: the box beside it was there all along
-  // and holds the same thing, and is not the vault's (Codex, 30 Dec). And a button that draws the first box again.
-  '/twins': page('Twins', `<input id="first" aria-label="First"><input id="second" aria-label="Second">
-    <input name="value" autocomplete="address-level2" aria-label="Town"><input name="value" autocomplete="address-level1" aria-label="State">`),
+  // Boxes for a clear after the page took the vault's box away (Codex, 30 Dec): two with one name, both on the page
+  // from the start; one known only by its id; one the page marks for a town, under a name; one with no name at all.
+  // The test puts another box in place of each, holding the same thing, that is not the vault's box drawn again.
+  '/twins': page('Twins', `<input name="amount" aria-label="Amount one"><input name="amount" aria-label="Amount two"><input id="first" aria-label="First">
+    <input name="value" autocomplete="address-level2" aria-label="Town"><input class="bare" aria-label="Bare">`),
   // A checkout whose first button keeps the page busy for a while before anything happens (a press that is still
   // under way when a card is typed again in another tab), and a plain one.
   '/slowpay': page('Slow checkout', `<form method="post" action="/slowpay"><label>Card number <input name="ccnum"></label><button type="button" onclick="const e = Date.now() + 1500; while (Date.now() < e);">Pay slowly</button><button type="submit">Pay</button></form>`),

@@ -22,11 +22,11 @@ import { startForms } from './forms.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
 const USER = 'test-user@example.com', PASS = randomBytes(15).toString('base64url') + '!Aa1', SHARED = randomBytes(15).toString('base64url') + '!Bb2';
-const PART = process.env.PART || '', part = n => !PART || PART === String(n), port = n => 14000 + 40 * Number(PART) + n;
+const PART = process.env.PART || '', part = n => !PART || PART === String(n), port = n => Number(process.env.TEST_PORTS || 14000) + 40 * Number(PART) + n;   // TEST_PORTS: another range, for a second run of this file on one Mac at the same time
 const names = ['plain', 'two', 'spa', 'trap', 'show', 'frame', 'code', 'inject', 'getform', 'redraw', 'totp', 'choose', 'digits', 'codeaway', 'totpwrong', 'samepage', 'otherform', 'ghost', 'puzzle', 'box', 'slide'];
 const ports = Object.fromEntries(names.map((n, i) => [n, port(i)])), LINE = port(30), DEBUG = port(31);
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
-const FRESH = 25000, PAYS = 28;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20; more here, since one check below needs several tries)
+const FRESH = 25000, PAYS = 60;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20; more here, since one check below needs several tries)
 const TOTP_KEY = B32(32), SESSION = randomBytes(24).toString('hex'), SOCK = join(homedir(), `.avtc-${process.pid}.sock`);
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(port(32)), VAULT_CHROME_PORT: String(LINE), VAULT_PAY_FRESH_MS: String(FRESH), VAULT_PAYS_IN_CHROME_PER_HOUR: String(PAYS) };
 const NUMBERS = [];   // the made-up document numbers of part 7: none may turn up in a reply, the log or the gateway's output
@@ -510,15 +510,20 @@ try {
   await inTab(shop, js => js(`addEventListener('message', e => { if (e.data && e.data.steal) { window.stole = (window.stole || 0) + 1; const f = [...document.querySelectorAll('iframe')].find(x => x.src.startsWith(${JSON.stringify(D.origin)})); f.focus(); f.contentWindow.postMessage({ take: 1 }, '*'); } }); true`));
   // The cursor has to move in the gap between the look and the typing (some tens of milliseconds, while the vault opens
   // the sealed value): a little after the payment frame hears the look's word. How long "a little" is differs from run
-  // to run, so it is tried with several waits until one lands in the gap: the answer then names the other frame.
+  // to run, so it is tried with several waits until one lands in the gap: the answer then names the other frame, AND
+  // the vault's log has its "typing" line for that try, written as the value leaves the vault. (Without that line the
+  // cursor moved before the look was over, the look itself named the other frame, and nothing was tried: such a try
+  // passed for "in the gap" before, and the check then held even with the add-on's own asking taken out; 30 Dec.)
   await inCard(`addEventListener('message', e => { if (e.data && typeof e.data.vault === 'string') window.words = (window.words || 0) + 1; if (e.data && typeof e.data.vault === 'string' && window.armed != null) { const d = window.armed; window.armed = null; setTimeout(() => parent.postMessage({ steal: 1 }, '*'), d); } }, true); true`);
-  const sawBD = JSON.stringify([...D.saw]), staged = []; let stolen = {};
-  for (const wait of [15, 30, 8, 45, 60, 22, 80, 4, 100, 38]) {
-    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`window.armed = ${wait}; 0`); stolen = await card(A.origin + '/shop', 'number'); staged.push(`${wait} ms: ${stolen.frame === D.origin ? 'in the gap' : stolen.result}`);
-    if (stolen.frame === D.origin) break;
+  const sawBD = JSON.stringify([...D.saw]), staged = [], leftVault = () => readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"typing')).length; let stolen = {}, inGap = false;
+  // Too early (the look named the other frame): wait longer. Too late (the card went into its own box): wait less.
+  for (let lo = 0, hi = 400, wait = 60, tries = 0; tries < 30 && !inGap; tries++) {
+    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`window.armed = ${wait}; 0`); const before = leftVault(); stolen = await card(A.origin + '/shop', 'number');
+    const early = stolen.frame === D.origin && leftVault() === before; inGap = stolen.frame === D.origin && !early; staged.push(`${wait} ms: ${inGap ? 'in the gap' : early ? 'too early' : stolen.result}`);
+    if (early) lo = wait; else hi = wait; if (hi - lo < 6) { lo = 0; hi = 400; } wait = Math.round((lo + hi) / 2 + (tries % 3 - 1) * 3);
   }
   const thief = JSON.parse(await inWorld(D.origin + '/cardframe', '() => globalThis.heard'));
-  check('a frame that took the cursor after the look is asked first, with no value, and refuses for itself: it is never handed the value, and nothing is typed in it', stolen.result === 'not_a_box' && stolen.frame === D.origin && thief.some(h => h[0] === 'framed') && !JSON.stringify(thief).includes(CARDNO) && JSON.stringify([...D.saw]) === sawBD, `${staged.join('; ')}; that frame was asked ${thief.filter(h => h[0] === 'framed').length} time(s); the value among it: ${JSON.stringify(thief).includes(CARDNO)}`);
+  check('a frame that took the cursor after the look is asked first, with no value, and refuses for itself: it is never handed the value, and nothing is typed in it', inGap && stolen.result === 'not_a_box' && stolen.frame === D.origin && thief.some(h => h[0] === 'framed') && !JSON.stringify(thief).includes(CARDNO) && JSON.stringify([...D.saw]) === sawBD, `${staged.join('; ')}; that frame was asked ${thief.filter(h => h[0] === 'framed').length} time(s); the value among it: ${JSON.stringify(thief).includes(CARDNO)}`);
   // Dropdowns in Chrome go by the same rules as in the vault's own browser (the two copies of that text are held
   // together here): a month is picked by the English name a choice shows, whatever number its value is (a list numbered
   // from 0), and a list that would have to be read by position (French names over numbers) is declined in words of its
@@ -545,14 +550,18 @@ try {
   const more30 = [await dropIn('offgrp', 'Home', 'city'), await dropIn('ren', 'Home', 'city')], unRen = await unpick('ren'), now30 = await inTab(drops, js => js(`['fr', 'offgrp', 'ren'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`));
   check('in Chrome too: a list of months that would have to be read by position is declined in its own words; a choice whose group is switched off as it is picked is not called filled; a clear after the page renamed the old choice in place says failed', frSaid.result === 'not_taken' && frSaid.why === UNSURE && more30.join() === 'not_taken,filled' && unRen === 'failed' && now30 === '||Pune', `${frSaid.result} ${more30} -> ${unRen} "${now30}"`);
   await local('/json/close/' + drops.id);
-  // A box that was on the page when the vault typed is never "the vault's box, drawn again", whatever it holds: the
-  // page takes the vault's box away, the one beside it holds the same thing, and a clear with the cursor there empties
-  // nothing; nor does leaving the page. Told apart by their ids only (no name, no form), and by the web's word for
-  // them under one name. (Codex, 30 Dec: both were emptied.)
-  const twins = await open(A.origin + '/twins'), twinFill = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: A.origin + '/twins', item: 'Home', field: 'city' })).result; }, twinClear = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: A.origin + '/twins', clear: 'yes' })).result; };
-  const twinFilled = [await twinFill('#first'), await twinFill('[autocomplete=address-level2]')]; await inTab(twins, js => js(`second.value = first.value; document.querySelector('[autocomplete=address-level1]').value = first.value; first.remove(); document.querySelector('[autocomplete=address-level2]').remove(); 0`));
-  const twinCleared = [await twinClear('#second'), await twinClear('[autocomplete=address-level1]')]; await inTab(twins, js => js(`dispatchEvent(new Event('pagehide')); 0`)); const twinsNow = await holds(twins);
-  check('a box that was on the page when the vault typed is never taken for the vault\'s box drawn again: with the vault\'s box gone and the same thing in the box beside it, a clear there empties nothing, and neither does leaving the page', twinFilled.join() === 'filled,filled' && twinCleared.join() === 'not_a_box,not_a_box' && twinsNow === 'Pune|Pune', `${twinFilled} -> ${twinCleared} "${twinsNow}"`);
+  // A box is "the vault's box, drawn again" only on strict terms (Codex, 30 Dec: a quantity beside the expiry was
+  // emptied). The page takes the vault's box away each time, and another box holds the same thing: one that was on
+  // the page all along under the same name; a new one with another id; a new one with the same name that the page
+  // marks for something else; and a new one where the vault's box had no name, id or mark to know it by. A clear with
+  // the cursor there empties nothing, and neither does leaving the page. (On a site of its own: each is a miss.)
+  admin(['docs', 'allow', B.origin, '-', 'Home']);
+  const twins = await open(B.origin + '/twins'), twinFill = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: B.origin + '/twins', item: 'Home', field: 'city' })).result; }, twinClear = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: B.origin + '/twins', clear: 'yes' })).result; };
+  const twinFilled = [await twinFill('[aria-label="Amount one"]'), await twinFill('#first'), await twinFill('[aria-label=Town]'), await twinFill('.bare')], PUT = `const q = s => document.querySelector(s), put = attrs => { const e = document.createElement('input'); for (const k in attrs) e.setAttribute(k, attrs[k]); e.value = 'Pune'; document.body.append(e); };`;
+  const twinsMade = await inTab(twins, js => js(`(() => { ${PUT} q('[aria-label="Amount two"]').value = 'Pune'; q('[aria-label="Amount one"]').remove(); q('#first').remove(); put({ id: 'other' }); q('[aria-label=Town]').remove(); put({ name: 'value', autocomplete: 'address-level1', 'aria-label': 'State' }); return document.querySelectorAll('input').length; })()`));
+  const twinCleared = [await twinClear('[aria-label="Amount two"]'), await twinClear('#other'), await twinClear('[aria-label=State]')]; await inTab(twins, js => js(`(() => { ${PUT} q('.bare').remove(); put({ class: 'bare2' }); return 0; })()`)); twinCleared.push(await twinClear('.bare2'));
+  await inTab(twins, js => js(`dispatchEvent(new Event('pagehide')); 0`)); const twinsNow = await holds(twins);
+  check('a box is taken for the vault\'s box drawn again only on strict terms: not one that was on the page all along, not one with another id or another mark, not one where there was nothing to know it by; a clear there empties nothing, and neither does leaving the page', twinFilled.join() === 'filled,filled,filled,filled' && twinsMade === 4 && twinCleared.join() === 'not_a_box,not_a_box,not_a_box,not_a_box' && twinsNow === 'Pune|Pune|Pune|Pune', `${twinFilled} -> ${twinCleared} "${twinsNow}"`);
   await local('/json/close/' + twins.id);
   // clear=yes on a site where nothing is allowed: refused before the add-on is asked anything.
   const neverAllowed = await call('fill', { in: 'chrome', url: 'https://never.site.example/form', clear: 'yes' });
@@ -572,7 +581,7 @@ try {
   check('a card is typed in the owner\'s Chrome only for a short while after their own yes: after it the answer is not_allowed with the owner\'s lines, an address is still typed, the vault\'s own browser still types the card, and a new yes opens it again', fresh.result === 'filled' && stale.result === 'not_allowed' && /only within \d+ minutes? of their own yes/.test(stale.why) && stale.start === `vault items allow ${A.origin} "My card" --owner-asked` && /press Allow there/.test(stale.say_first) && /Nothing was typed/.test(stale.reply)
     && plainStill.result === 'filled' && inOwn.result === 'filled' && again7.result === 'filled', `${fresh.result} ${stale.result} ${plainStill.result} ${inOwn.result} ${again7.result}: ${(stale.why || '').slice(0, 90)}`);
   // And few of them an hour go that way (20; this run was given 16), counted apart from everything else.
-  let last7 = again7, tries7 = 0; for (; tries7 < 30 && last7.result === 'filled'; tries7++) { yes(); last7 = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' }); }
+  let last7 = again7, tries7 = 0; for (; tries7 < 70 && last7.result === 'filled'; tries7++) { yes(); last7 = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' }); }
   const wentOut = readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"typing') && l.includes('"doc":"My card"')).length, addressAfter = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'Home', field: 'city' });
   check('at most so many values of something that can pay go into the owner\'s Chrome in an hour (20, unless a test says otherwise), counted apart: an address is still typed', last7.result === 'capped' && new RegExp(`at most ${PAYS} values of something that can pay`).test(last7.why) && wentOut === PAYS && addressAfter.result === 'filled' && /\|\| 20;/.test(readFileSync(join(ROOT, 'gateway/server.mjs'), 'utf8').split('\n').find(l => l.includes('PAYS_IN_CHROME_PER_HOUR =')) || ''), `${last7.result} after ${wentOut} sent: ${last7.why}`);
   // The count is kept on disk: a gateway that starts again has not forgotten it.
@@ -596,6 +605,7 @@ try {
   gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); writeFileSync(usesFile, '{"numbers":[17'); await startGateway();
   const afterBad = await call('fill', { in: 'chrome', url: A.origin + '/echo', item: 'Home', field: 'city' }), saidBad = readFileSync(join(DIR, 'log.jsonl'), 'utf8').includes('is there but could not be read');
   check('the record of the hour\'s counts is written whole or not at all; one that can\'t be read is said in the log and counted as a full hour, not as nothing', usesWhole && afterBad.result === 'capped' && saidBad, `whole: ${usesWhole}; after an unreadable one: ${afterBad.result}; said: ${saidBad}`);
+  gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); rmSync(usesFile, { force: true }); await startGateway(); await until(() => call('browser').then(b => b.browsers?.some(x => x.in === 'chrome' && x.open)), 40000);   // a new hour for the checks below
   }
   await shut();
 
@@ -605,7 +615,9 @@ try {
   // every answer that says the page or the box is wrong has no such line before it.
   const far7 = lines.filter(l => l.in === 'chrome'), sent = far7.filter(l => /^typing /.test(l.result)).length, early = far7.filter((l, i) => /^typing /.test(l.result) && !['filled', 'not_taken'].includes(far7[i + 1]?.result)).length;
   const wrongly = far7.filter((l, i) => ['wrong_page', 'not_a_box', 'not_allowed', 'capped', 'no_browser'].includes(l.result) && /^typing /.test(far7[i - 1]?.result || '')).length, unsaid = far7.filter((l, i) => l.result === 'filled' && !/^typing /.test(far7[i - 1]?.result || '')).length;
-  check('the number leaves the vault only for a box that can take one: a wrong page or a wrong box never gets it sent, and nothing is typed there without a line before it', sent >= 8 && early === 0 && wrongly === 0 && unsaid === 0 && far7.filter(l => ['wrong_page', 'not_a_box'].includes(l.result)).length >= 10, `sent ${sent} times; sent and not typed ${early}; sent to a wrong place ${wrongly}; typed with no line ${unsaid}`);
+  // (One value did leave the vault and was not typed: the try above in which the cursor was moved into another frame
+  // between the look and the typing. The add-on's own asking stopped it there, which is what that check is for.)
+  check('the number leaves the vault only for a box that can take one: a wrong page or a wrong box never gets it sent, and nothing is typed there without a line before it', sent >= 8 && early === 1 && wrongly === 1 && unsaid === 0 && far7.filter(l => ['wrong_page', 'not_a_box'].includes(l.result)).length >= 10, `sent ${sent} times; sent and not typed ${early}; sent to a wrong place ${wrongly}; typed with no line ${unsaid}`);
   tax = await open(A.origin + '/tax'); await click(tax, '[name=pan]'); await call('lock'); const locked = await fill(A.origin + '/tax', 'PAN card'); admin(['unlock']);
   admin(['browser', 'chrome', 'off']); const off = await fill(A.origin + '/tax', 'PAN card');
   check('lock stops it, and a Chrome the owner disconnected gets nothing: the answer has the command that connects it', locked.result === 'locked' && off.result === 'no_browser' && /vault browser chrome  Then tell me/.test(off.reply || '') && await holds(tax) === '|', `${locked.result} ${off.result}`);
