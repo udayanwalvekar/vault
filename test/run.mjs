@@ -590,7 +590,9 @@ try {
     if (room >= 4e9) { const fits = await big(Math.round(room));
       check(`a big download that fits (${Math.round(room / 1e9)} GB said, on a disk with ${Math.round(freeNow() / 1e9)} GB free) is let run`, fits.state === 'downloading' && fits.total === Math.round(room) && fits.received > 0, `${fits.state}, ${fits.received} of ${fits.total}`);
     } else console.log(`SKIP  a big download that fits: this disk has ${Math.round(freeNow() / 1e9)} GB free, and the check needs 17`);
-    check('downloads: after these, nothing is left where they arrive or where they end up', readdirSync(join(DIR, 'downloading')).filter(f => join(DIR, 'downloading', f) !== PLANTED).length === 0 && readdirSync(join(DIR, 'downloads')).length === 0, readdirSync(join(DIR, 'downloading')).join() + ' | ' + readdirSync(join(DIR, 'downloads')).join());
+    // Chrome takes away the half-done file of a download that was stopped a moment after it is told to.
+    const halfDone = () => readdirSync(join(DIR, 'downloading')).filter(f => join(DIR, 'downloading', f) !== PLANTED); for (let i = 0; i < 40 && halfDone().length; i++) await sleep(250);
+    check('downloads: after these, nothing is left where they arrive or where they end up', halfDone().length === 0 && readdirSync(join(DIR, 'downloads')).length === 0, halfDone().join() + ' | ' + readdirSync(join(DIR, 'downloads')).join());
   }
 
   // 7n2. Checking the box and typing into it are one step. Here the right site's own sign-in page waits for Vault to
