@@ -1109,7 +1109,7 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     if (all > DOC_ALL_MAX) return { error: 'at most 60 MB in all for one document' };
     if (old && said && !out.length && !number) return { saved: true, replaced: false, kept: true, files: old.files.length, number: false, kept_number: !!old.number, category: kind.name, fields: kind.fields.map(f => f.name) };
     const r = await store.addDoc({ name, whose: whose ?? '', until: until || (said && old?.until) || '', number, files: out, kind: said?.name, card: number ? readsAsCard(number, paper) : undefined });
-    return { saved: true, replaced: r.replaced, files: out.length, number: !!number, kept_number: !number && !!r.entry.number, category: kind.name, fields: kind.fields.map(f => f.name) };   // kept: the number saved before stays with the new scan, and the owner is told
+    return { saved: true, replaced: r.replaced, files: out.length, number: !!number, kept_number: !number && !!r.entry.number, category: kind.name, fields: kind.fields.map(f => f.name), window_only: kind.pays_for_others === true || undefined };   // window_only: an agent saves nothing into its fields by --stdin (docsSet)   // kept: the number saved before stays with the new scan, and the owner is told
   }
 }
 // vault docs allow <site> "<name>" ...: the owner lets agents use those documents on that one site: the scan into an upload
