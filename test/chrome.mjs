@@ -414,6 +414,16 @@ try {
     const run = async (frameId, f, ...a) => (await chrome.scripting.executeScript({ target: { tabId: t.id, frameIds: [frameId] }, func: (f, a) => vault[f](...a), args: [f, a] }))[0].result;
     for (const href of ${JSON.stringify(chain)}) { await run(id(href), 'point', ${JSON.stringify(word)}); await wait(150); }
     return String(await run(id(${JSON.stringify(leaf)}), 'framed', ${JSON.stringify(word)}, ${JSON.stringify(origin)}, ${JSON.stringify(MARK)}, Date.now() + 5000, false, { kind: 'number', picks: [] }, ${JSON.stringify(frames)})); })()`));
+  // The value goes into the payment frame and into no other frame of the page. A shop's page has frames of others too
+  // (ads, counters): here a second frame from another address is put beside the payment frame, and what the add-on
+  // hands to it is recorded there, in the add-on's own world. It is asked whether it holds the word, and never given the value.
+  await inTab(shop, js => js(`new Promise(y => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(C.origin + '/echo')}; f.style = 'position:absolute;left:0;top:450px;width:300px;height:60px'; f.onload = () => y(true); document.body.append(f); })`)); await sleep(300);
+  const inOther = code => inTab(worker, js => js(`(async () => { const [t] = await chrome.tabs.query({ url: ${JSON.stringify(A.origin + '/shop')} }), all = await chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, func: () => location.href });
+    const id = all.find(f => f.result === ${JSON.stringify(C.origin + '/echo')}).frameId; await chrome.scripting.executeScript({ target: { tabId: t.id, frameIds: [id] }, files: ['page.js'] });
+    return JSON.stringify((await chrome.scripting.executeScript({ target: { tabId: t.id, frameIds: [id] }, func: ${code} }))[0].result); })()`));
+  await inOther(`() => { globalThis.heard = []; for (const f of ['framed', 'unframed', 'holds', 'fill', 'point']) { const was = vault[f]; vault[f] = (...a) => { heard.push([f, ...a.map(String)]); return was(...a); }; } return true; }`);
+  await inFrame(shop, ROW.ccnum); const besides = await card(A.origin + '/shop', 'number'), heard = JSON.parse(await inOther('() => globalThis.heard')), gotIt = await sawIn(B, 'ccnum');
+  check('a second frame on the shop\'s page, from another address, is asked only whether it holds the word, and is never handed the value', besides.result === 'filled' && gotIt === CARDNO && heard.length >= 1 && heard.every(h => h[0] === 'holds') && !JSON.stringify(heard).includes(CARDNO), `${besides.result}; the other frame was asked: ${[...new Set(heard.map(h => h[0]))].join() || 'nothing'}; the value among it: ${JSON.stringify(heard).includes(CARDNO)}`);
   // (While the shop's tab is still the one in front: a click in a tab behind does not put the cursor into a frame that runs in a process of its own.)
   await inFrame(shop, ROW.ccnum); const control = await direct(A.origin + '/shop', [A.origin + '/shop'], B.origin + '/cardframe', A.origin, [B.origin]), controlSaw = await sawIn(B, 'ccnum');
   // The same frame one level too deep: inside a frame of the shop's own, and inside a frame of another site. And on a

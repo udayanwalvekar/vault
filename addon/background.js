@@ -56,9 +56,16 @@ const REQUESTS = {
     const every = { tabId: at[0].id, allFrames: true }, word = crypto.randomUUID();
     await chrome.scripting.executeScript({ target: every, files: ['page.js'] });
     if (!(await inPage(at[0].id, 'point', word))) return said;
+    // Two steps, so the value is never handed into a frame it is not for (a shop's page has others: ads, counters).
+    // First every frame is asked, with no value, whether it holds the word. Then the value goes to that one frame
+    // alone, which checks everything again by itself in the step that types: nothing is taken on trust from the first.
     for (let i = 0; i < 5; i++) {   // the word reaches the frame a moment after it is sent
-      const answers = await chrome.scripting.executeScript({ target: every, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
-      const one = answers.map(r => r.result).find(r => r && r !== 'no'); if (one) return one;
+      const holding = (await chrome.scripting.executeScript({ target: every, func: w => vault.holds(w), args: [word] })).filter(r => r.result === true);
+      if (holding.length === 1) {
+        const [r] = await chrome.scripting.executeScript({ target: { tabId: at[0].id, frameIds: [holding[0].frameId] }, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
+        return r?.result && r.result !== 'no' ? r.result : said;
+      }
+      if (holding.length > 1) return said;   // two frames claim it: neither gets anything
       await sleep(60);
     }
     return said;

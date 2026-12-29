@@ -190,6 +190,9 @@ globalThis.vault ??= (() => {
     // own scripts may see the word; it opens nothing by itself.
     point(word) { const el = cursor(); if (!(el instanceof HTMLIFrameElement) || !el.contentWindow) return false; el.contentWindow.postMessage({ vault: word }, '*'); return true; },
     unframed(word) { return self === top || !word || pointed !== word ? 'no' : page.unfill(); },
+    // Is this the frame the page handed the word to? Asked of every frame first, with nothing of the owner's in the
+    // question, so that the value itself is then given to this one frame only (framed checks everything again).
+    holds(word) { return self !== top && !!word && pointed === word; },
     // Empties the box that has the cursor, if the vault put a value into it (the agent had the cursor in the wrong one). A
     // dropdown goes back to the choice the page came with. all: every box a value went into, when the page is left.
     unfill(all) {
