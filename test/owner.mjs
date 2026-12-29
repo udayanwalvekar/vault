@@ -87,6 +87,12 @@ try {
   check('connecting Chrome: an agent is refused before macOS can ask if the job could not be finished', says(none, /Accessibility/) && says(notYet, /Accessibility/) && refusedChrome(unasked));
   // Without Touch ID for sudo there is nothing macOS could show where there is no terminal, so it stops there too.
   const touchId = ['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')));
+  // Before that fingerprint, Vault itself tells the owner what is coming (a small window of its own, stood in for here:
+  // no test shows one). Only when an agent started it: the owner's own line in their Terminal shows none.
+  const noteSpy = join(T, 'notice-spy'), noted = join(T, 'noted'); writeFileSync(noteSpy, `#!/bin/sh\nprintf '%s' "$3" >> '${noted}'\n`, { mode: 0o755 });
+  const warned = await run(connect, false, undefined, { VAULT_NOTICE_TEST: noteSpy }), notedText = existsSync(noted) ? readFileSync(noted, 'utf8') : '', own = await run(['browser', 'chrome'], true, undefined, { VAULT_NOTICE_TEST: noteSpy }), notedAfterOwn = existsSync(noted) ? readFileSync(noted, 'utf8') : '';
+  check(`connecting Chrome, started by an agent: ${touchId ? 'before the fingerprint Vault itself tells the owner, in its own fixed words; the owner\'s own line shows no such notice' : 'nothing is shown where nothing can be asked (no Touch ID for sudo here)'}`,
+    touchId ? notedText === 'Vault: an agent is asking to connect your Chrome to Vault. Your fingerprint is next.' && /could not run sudo \(EPERM\)/.test(warned.out) && notedAfterOwn === notedText && /could not run sudo \(EPERM\)/.test(own.out) : notedText === '' && notedAfterOwn === '', `${notedText.slice(0, 70)} | ${warned.out.slice(0, 40)}`);
   check(`connecting Chrome: asked by the owner, it ${touchId ? 'goes on to sudo' : 'says to use a terminal (no Touch ID for sudo here)'}`, touchId ? /could not run sudo \(EPERM\)/.test(goes.out) : says(goes, /only works in a terminal/), goes.out.slice(0, 60));
   // vault how is the owner's word in a terminal (sudo), and an agent's note where there is none: that goes to the vault, never to sudo.
   const HOWS = [['how'], ['how', SITE, 'google', ME], ['how', SITE, 'off']], asAgent = await Promise.all(HOWS.map(a => run(a))), asOwner = await Promise.all(HOWS.map(a => run(a, true)));
