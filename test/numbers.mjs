@@ -101,6 +101,12 @@ try {
   check('the number goes into the box, and the site has it', r.result === 'filled' && r.document === 'PAN card' && r.origin === A.origin && sawPan === PAN && r2.result === 'filled' && sawAad === AADHAAR, `${r.result} ${r2.result} ${sawPan === PAN} ${sawAad === AADHAAR}`);
   check('vault see shows the box as filled by the vault, never what is in it', new RegExp(`\\[${pan}\\] textbox "PAN" \\(filled by the vault\\)`).test(view.page) && new RegExp(`\\[${aad}\\] [^\\n]*\\(filled by the vault\\)`).test(view.page) && !SECRETS.some(s => view.page.includes(s)));
 
+  // 5b. A box the page calls a button is a box all the same: after the number goes in, vault see marks it as filled
+  // and lists nothing of what is in it. (Found 29 Dec: such a box's contents were listed as words of the page.)
+  const ot = (await call('open', { url: A.origin + '/odd' })).tab, oddPan = refOf(await call('see', { tab: ot }), /\[(\d+)\] button "PAN"/);
+  const oddFill = await fill(ot, oddPan, 'PAN card', { for: 'me' }), oddSaw = await held(A, '/odd pan'), oddView = await call('see', { tab: ot }); await call('close', { tab: ot });
+  check('a box the page calls a button: the number goes in, and vault see shows it as filled by the vault, never what is in it', oddFill.result === 'filled' && oddSaw === PAN && new RegExp(`\\[${oddPan}\\] button "PAN" \\(filled by the vault\\)`).test(oddView.page) && !SECRETS.some(s => oddView.page.includes(s)), `${oddFill.result}; the site has it: ${oddSaw === PAN}; the view: ${(oddView.page || '').split('\n').filter(l => l.includes('[' + oddPan + ']')).join(' ').replace(PAN, '<THE NUMBER>')}${SECRETS.some(s => (oddView.page || '').includes(s)) ? ' AND THE NUMBER IN PLAIN' : ''}`);
+
   // 6. An agent can't type over a box the vault filled, and can have it emptied if it pointed at the wrong one.
   const over = await call('type', { tab: t, ref: pan, text: 'x' }), still = await held(A, '/tax pan');
   const emptied = await fill(t, pan, undefined, { clear: 'yes' }), gone = await held(A, '/tax pan'), again = await call('type', { tab: t, ref: pan, text: 'mine' }), notMine = await fill(t, pan, undefined, { clear: 'yes' });

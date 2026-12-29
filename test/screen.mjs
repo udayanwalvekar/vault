@@ -400,7 +400,7 @@ async function scripts() {
   // owner start Node.js with that signal switched off. Here: the command the install wrote, held open by a gateway that
   // takes its call and never answers, is sent the signal.
   const door = /Debugger listening|Starting inspector/, sig = async (cmd, args, env) => {
-    const c = spawn(cmd, args, { env, stdio: ['ignore', 'ignore', 'pipe'] }); let err = ''; c.stderr.on('data', d => err += d);
+    const c = sandboxed(cmd, args, { env, stdio: ['ignore', 'ignore', 'pipe'] }); let err = ''; c.stderr.on('data', d => err += d);
     const what = () => spawnSync('/bin/ps', ['-o', 'command=', '-p', String(c.pid)], { encoding: 'utf8' }).stdout;
     let node = false; for (let i = 0; i < 100 && !node; i++) { await sleep(50); node = !/^\/bin\/bash |sandbox-exec/.test(what()) && /vault\.mjs status|setTimeout/.test(what()); }
     await sleep(700); const line = what().trim(); try { process.kill(c.pid, 'SIGUSR1'); } catch {} await sleep(1500);
@@ -427,17 +427,34 @@ async function scripts() {
   spawnSync('/usr/bin/curl', ['-fsS', '-o', join(DIR, 'fetched-plain'), 'file:///etc/shells'], { env: asYou }); spawnSync('/bin/sh', ['-c', 'plutil -help >/dev/null 2>&1'], { env: asYou });
   const bites = existsSync(hijacked) && existsSync(ranAsRoot); rmSync(hijacked, { force: true }); rmSync(ranAsRoot, { force: true });
   const theirs = moved(readFileSync(join(ROOT, 'install.sh'), 'utf8'), world.SB), sudoLine = '/usr/bin/sudo /bin/bash -c "$ROOT"', installer = join(DIR, 'install.sh');
-  writeFileSync(installer, theirs.replace(sudoLine, `'${join(world.SB, 'sudo-as-the-mac-does')}' /bin/bash -c "$ROOT"`));
-  const inst = await new Promise(done => { const c = sandboxed('/bin/bash', [installer], { env: { ...asYou, VAULT_INSTANCE: 't' }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d); c.on('close', code => done({ code, out, err })); });
-  check('the planted things do work where nothing guards against them (so the next check means something)', bites && theirs.split(sudoLine).length === 2);
-  check('the real installer, from nothing, with those planted: Vault 0.0.1 is installed and answers; root ran none of the look-alike tools and fetched nothing the settings file asked for',
-    inst.code === 0 && world.version() === '0.0.1' && world.answers()?.logins === 214 && !existsSync(ranAsRoot) && !existsSync(hijacked), `exit ${inst.code}, version ${world.version()}, look-alikes run: ${existsSync(ranAsRoot) ? readFileSync(ranAsRoot, 'utf8').trim().split('\n').join(',') : 'none'}, fetched for the settings file: ${existsSync(hijacked)}\n${inst.err.slice(-400)}`);
+  const macSudo = join(world.SB, 'sudo-as-the-mac-does'), swapped = theirs.split(sudoLine).length === 2;
+  check('the planted things do work where nothing guards against them (so the next checks mean something), and the installer\'s one sudo line is the stand-in\'s', bites && swapped);
+  if (!swapped) throw new Error('install.sh no longer starts its root part the way this test expects: not run');
+  writeFileSync(installer, theirs.replace(sudoLine, `'${macSudo}' /bin/bash -c "$ROOT"`));
+  const asRoot = (cmd, args, env) => new Promise(done => { const c = sandboxed(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d); c.on('close', code => done({ code, out, err })); });
+  const homes = () => { const f = join(world.SB, 'curl-homes'); try { return [...new Set(readFileSync(f, 'utf8').trim().split('\n'))].join(); } catch { return 'no download made'; } finally { rmSync(f, { force: true }); } };
+  const planted = () => `look-alikes run: ${existsSync(ranAsRoot) ? [...new Set(readFileSync(ranAsRoot, 'utf8').trim().split('\n'))].join(',') : 'none'}, fetched for the settings file: ${existsSync(hijacked)}`;
+  homes(); const inst = await asRoot('/bin/bash', [installer], { ...asYou, VAULT_INSTANCE: 't' }), instHomes = homes();
+  check('the real installer, from nothing, with those planted: Vault 0.0.1 is installed and answers; root ran none of the look-alike tools, fetched nothing the settings file asked for, and made every download with its own home',
+    inst.code === 0 && world.version() === '0.0.1' && world.answers()?.logins === 214 && !existsSync(ranAsRoot) && !existsSync(hijacked) && instHomes === '/var/root', `exit ${inst.code}, version ${world.version()}, ${planted()}, homes: ${instHomes}\n${inst.err.slice(-400)}`);
+  // The same for the updater that is installed from then on (every owner command starts in it), and the update it applies.
+  world.serve('0.0.2'); const upd = await asRoot(macSudo, ['/bin/bash', world.root, 'update'], asYou), updHomes = homes();
+  check('an update on that Mac, started the way the Mac\'s sudo starts it: installed, and again root ran no look-alike, fetched nothing for the settings file, and downloaded with its own home',
+    upd.code === 0 && world.version() === '0.0.2' && !existsSync(ranAsRoot) && !existsSync(hijacked) && updHomes === '/var/root', `exit ${upd.code}, version ${world.version()}, ${planted()}, homes: ${updHomes}\n${upd.err.slice(-400)}`);
   check('... and the link under the command\'s name is left as it is, with the script it points at untouched; the installer says where Vault\'s command is instead',
     lstatSync(cmdLink).isSymbolicLink() && readlinkSync(cmdLink) === ownScript && readFileSync(ownScript, 'utf8') === SCRIPT && (statSync(ownScript).mode & 0o777) === 0o755 && inst.out.includes(`is another program, so Vault's command is ${world.APP}/bin/vault`), inst.out.slice(-300));
-  const curls = ['install.sh', 'setup/apply.sh', 'setup/vault-root.sh'].flatMap(f => readFileSync(join(ROOT, f), 'utf8').split('\n').filter(l => /(^|[ ({;])curl -/.test(l) && !/^\s*#/.test(l)));
-  check(`each of the ${curls.length} downloads root makes tells curl first of all to read no settings file`, curls.length >= 3 && curls.every(l => /curl -q /.test(l)), curls.filter(l => !/curl -q /.test(l)).join('\n'));
-  const asOwner = readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8').split('\n').filter(l => /sudo -u "\$OWNER"/.test(l) && /"\$APP\/node"/.test(l) && !/^\s*#/.test(l));
-  check(`vault-root.sh: each of the ${asOwner.length} helpers it runs as the owner (your documents' opened copies, the Chrome import) starts Node.js with that signal switched off`, asOwner.length >= 3 && asOwner.every(l => /"\$APP\/node" --disable-sigusr1 /.test(l)), asOwner.filter(l => !/--disable-sigusr1/.test(l)).join('\n'));
+  // The three scripts, read: whole commands (a line that goes on over the next is one), without the comment lines.
+  const SCRIPTS = ['install.sh', 'setup/apply.sh', 'setup/vault-root.sh'], commands = f => readFileSync(join(ROOT, f), 'utf8').replace(/\\\n\s*/g, ' ').split('\n').filter(l => !/^\s*#/.test(l));
+  const curls = SCRIPTS.flatMap(f => commands(f).filter(l => /\bcurl\b/.test(l) && !/^\s*(say|echo|fail|note)\b/.test(l)));
+  check(`each of the ${curls.length} downloads root makes tells curl first of all to read no settings file`, curls.length >= 3 && curls.every(l => [...l.matchAll(/\bcurl\b(.{0,4})/g)].every(m => m[1].startsWith(' -q '))), curls.filter(l => !/curl -q /.test(l)).join('\n'));
+  // Every place those scripts start Vault's own Node.js on a program of Vault's. Four of them hold nothing an agent may
+  // not have and run plain: the owner tool (it runs as the hidden account, which the owner's programs cannot signal),
+  // root's own look at the gateway, the agents' note, and the welcome. Every other one has the signal switched off:
+  // a new helper is either started that way or added to the four on purpose.
+  const PLAIN = ['vault-admin.mjs', 'vault.mjs', 'agents.mjs', 'setup.mjs'];
+  const starts = SCRIPTS.flatMap(f => commands(f).flatMap(l => [...l.matchAll(/"?\$APP\/node"? (--disable-sigusr1 )?"?\$APP\/(?:cli|gateway)\/([\w-]+\.mjs)/g)].map(m => ({ in: f, program: m[2], off: !!m[1] }))));
+  const open2 = starts.filter(x => !x.off && !PLAIN.includes(x.program)), shutOnes = [...new Set(starts.filter(x => x.off).map(x => x.program))].sort().join();
+  check(`of the ${starts.length} places the install and owner scripts start Vault's Node.js, every one outside the four that hold nothing secret has that signal switched off (your documents' opened copies, the Chrome import)`, starts.length >= 9 && open2.length === 0 && shutOnes === 'docs-files.mjs,import-chrome.mjs,sites.mjs', `plain where it must not be: ${open2.map(x => x.in + ' ' + x.program).join(', ') || 'none'}; switched off: ${shutOnes}`);
 }
 
 // ---- E. a gateway that takes the call and never answers ----

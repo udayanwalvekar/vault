@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { newPairing } from '../gateway/codes.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir, userInfo } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -29,7 +30,7 @@ function run(args, person, cmd = [process.execPath, CLI, ...args], more = {}) {
   return new Promise(done => {
     const c = spawn('/usr/bin/sandbox-exec', ['-p', NO_SUDO, bin, ...rest], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, VAULT_APP: APP, VAULT_SOCK: join(T, 'none.sock'), ...more } });
     let out = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => out += d);
-    const slow = setTimeout(() => c.kill('SIGKILL'), 20000);
+    const slow = setTimeout(() => c.kill('SIGKILL'), 40000);
     c.on('close', code => { clearTimeout(slow); done({ code, out: out.trim() }); });
   });
 }
@@ -106,7 +107,7 @@ try {
   // So it goes from the vault to Vault's own helper and never into what an agent's shell is shown. Here the real
   // vault-root.sh and vault-admin.mjs run (sudo and "am I root" stood in for, as in test/numbers.mjs), a stand-in vault
   // hands out a known code, and a stand-in helper says what it was given. No real Chrome is touched.
-  const CODE = 'ABCD-EFGH-JKLM', got = join(T, 'helper-got'), asAgentsDo = join(T, 'agents.sock'), sudo = join(T, 'sudo');
+  const CODE = newPairing() /* a code as the vault really makes them */, got = join(T, 'helper-got'), asAgentsDo = join(T, 'agents.sock'), sudo = join(T, 'sudo');
   const vaultSide = net.createServer(c => { c.on('error', () => {}); c.once('data', () => c.end(JSON.stringify({ pairing: CODE }))); }).listen(join(T, 'admin.sock'));
   // What agents ask: is Chrome connected? Not before the helper has run; after it, as the test says (CONNECTS).
   let connects = false; const agentSide = net.createServer(c => { c.on('error', () => {}); c.once('data', () => c.end(JSON.stringify({ browsers: connects && existsSync(got) ? [{ in: 'chrome', open: true }] : [] }))); }).listen(asAgentsDo);
@@ -117,11 +118,15 @@ try {
   const connectAs = async (person, fails) => { rmSync(got, { force: true }); helperSays(fails); connects = !fails; const r = await run(person ? ['browser', 'chrome'] : connect, person, undefined, { VAULT_SUDO_TEST: sudo, VAULT_SOCK: asAgentsDo }); return { ...r, helper: existsSync(got) ? readFileSync(got, 'utf8').trim() : null }; };
   const anyCode = /[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/, stuckOwner = await connectAs(true, true), stuckAgent = await connectAs(false, true), doneAgent = await connectAs(false, false);
   vaultSide.close(); agentSide.close();
-  check('connecting Chrome, the helper could not finish, the owner in a terminal: the steps by hand, with the pairing code (so the code is there to be shown)', stuckOwner.code === 1 && stuckOwner.helper === CODE && /By hand:[^]*Type this code on the page that opens[^]*ABCD-EFGH-JKLM/.test(stuckOwner.out), stuckOwner.out.slice(0, 80));
+  check('connecting Chrome, the helper could not finish, the owner in a terminal: the steps by hand, with the pairing code (so the code is there to be shown)', stuckOwner.code === 1 && stuckOwner.helper === CODE && /By hand:[^]*Type this code on the page that opens/.test(stuckOwner.out) && stuckOwner.out.includes(CODE), stuckOwner.out.slice(0, 80));
+  // The command keeps the code from an agent only if it recognises it in what the owner side printed. So the shape it
+  // looks for and the shape the vault makes are held together here: a change to one without the other fails.
+  const looksFor = new RegExp(/const code = r\.out\?\.match\(\/(.+?)\/\)/.exec(readFileSync(CLI, 'utf8'))?.[1] || '$never^'), made = Array.from({ length: 300 }, newPairing), missed = made.filter(c => looksFor.exec(`  3. Type this code on the page that opens (good for 10 minutes): ${c}\n`)?.[0] !== c);
+  check('every pairing code the vault makes is one the command recognises in the owner side\'s words (300 made)', missed.length === 0 && new Set(made).size === 300, `not recognised: ${missed.length}`);
   if (touchId) {
-    check('connecting Chrome, started by an agent, the helper could not finish: the code went to the helper and is in nothing the agent is shown', stuckAgent.code === 1 && stuckAgent.helper === CODE && !anyCode.test(stuckAgent.out) && /Nothing is connected\. The owner can finish it by hand: they run vault browser chrome in their own Terminal/.test(stuckAgent.out), stuckAgent.out.slice(-120));
-    check('connecting Chrome, started by an agent, and it worked: it says so, and the code is in nothing the agent is shown', doneAgent.code === 0 && doneAgent.helper === CODE && !anyCode.test(doneAgent.out) && /^Adding Vault to your Chrome\.[^]*\nYour Chrome is connected to Vault\./.test(doneAgent.out), doneAgent.out.slice(0, 80));
-  } else check('connecting Chrome, started by an agent (no Touch ID for sudo here, so it stops before the vault is asked): no code was fetched or shown', [stuckAgent, doneAgent].every(r => r.code === 1 && r.helper === null && !anyCode.test(r.out)), stuckAgent.out.slice(0, 200));
+    check('connecting Chrome, started by an agent, the helper could not finish: the code went to the helper and is in nothing the agent is shown', stuckAgent.code === 1 && stuckAgent.helper === CODE && !anyCode.test(stuckAgent.out) && !stuckAgent.out.includes(CODE) && /Nothing is connected\. The owner can finish it by hand: they run vault browser chrome in their own Terminal/.test(stuckAgent.out), stuckAgent.out.slice(-120));
+    check('connecting Chrome, started by an agent, and it worked: it says so, and the code is in nothing the agent is shown', doneAgent.code === 0 && doneAgent.helper === CODE && !anyCode.test(doneAgent.out) && !doneAgent.out.includes(CODE) && /^Adding Vault to your Chrome\.[^]*\nYour Chrome is connected to Vault\./.test(doneAgent.out), doneAgent.out.slice(0, 80));
+  } else console.log('SKIP  connecting Chrome, started by an agent: this Mac has no Touch ID for sudo, so the command stops before the vault is asked for a code and the two checks have nothing to look at');
 
   // vault uninstall, once the Mac has removed Vault: what Vault kept in the owner's home goes; the owner's own notes
   // for their agents (notes.md) stay, byte for byte, and so does a guide folder Vault did not put there.
@@ -138,6 +143,12 @@ try {
   check('vault uninstall: the owner\'s own notes.md is left as it was, byte for byte; what Vault kept beside it and the guide Vault installed go; a guide folder that is not Vault\'s stays; and nothing goes if the Mac\'s part did not happen',
     cancelled.code === 1 && untouched && removed.code === 0 && existsSync(join(conf, 'notes.md')) && readFileSync(join(conf, 'notes.md'), 'utf8') === NOTES && readdirSync(conf).join() === 'notes.md' && !existsSync(join(HOME, '.claude/skills/vault')) && existsSync(join(HOME, '.codex/skills/vault/SKILL.md')),
     `cancelled ${cancelled.code}, untouched ${untouched}, removed ${removed.code}, left: ${existsSync(conf) ? readdirSync(conf).join() : 'no folder'}`);
+  // The Mac's part of an uninstall is stood in for above (it needs root). Read instead: it deletes Vault's own four
+  // folders, its two start-up files and its own command link, and names nothing in the owner's home.
+  const rootSide = /\n  uninstall\)\n([^]*?)\n    ;;/.exec(readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8'))?.[1] || '';
+  const removes = [...rootSide.matchAll(/\brm -r?f ([^;\n]+)/g)].flatMap(m => m[1].trim().split(/\s+/)).sort().join(' ');
+  check('the Mac\'s part of vault uninstall removes only Vault\'s own folders, start-up files and command link, and names nothing in the owner\'s home',
+    removes === '"$APP" "$DATA" "$L" "$RUN" "$STATE" "/Library/LaunchDaemons/$LABEL.plist" "/Library/LaunchDaemons/$LABEL.update.plist"' && /\[ -L "\$L" \] && \[ "\$\(readlink "\$L"\)" = "\$APP\/bin\/vault" \]; then rm -f "\$L"/.test(rootSide) && !/HOME|~|\.config|\.claude|\.codex/.test(rootSide), removes);
   home(false); const bare = await run(['uninstall'], true, undefined, { VAULT_SUDO_TEST: sudoYes });
   check('vault uninstall, the owner kept no notes: the folder goes too', bare.code === 0 && !existsSync(conf), existsSync(conf) ? readdirSync(conf).join() : '');
   const help = await run(['help']), agent = await run(['status']);

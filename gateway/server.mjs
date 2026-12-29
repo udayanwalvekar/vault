@@ -347,10 +347,10 @@ const COMMANDS = {
   },
   async goto({ tab, url }) { const t = tabOf(tab); t.expectDownloadUntil = 0; sent(t, url); await t.goto(url); const w = await t.where(); seen(t, w.url); return w; },
   async see({ tab }) {
-    const t = tabOf(tab); const r = await t.see(); seen(t, r.url);
+    const t = tabOf(tab); t.uploads = null; const r = await t.see(); seen(t, r.url);
     // Upload boxes are pointed out, so an agent knows where one of the owner's documents can go (vault attach).
     try {
-      const boxes = await uploadBoxes(t);
+      const boxes = t.uploads || await uploadBoxes(t);   // the look itself has just listed them
       if (boxes.length) {
         let shown = 0;
         r.page = r.page.split('\n').map(l => { const m = /^\[(\d+)\] /.exec(l); if (m && boxes.includes(Number(m[1]))) { shown++; return l + ' (upload box: vault attach puts one of the owner\'s documents here)'; } return l; }).join('\n');

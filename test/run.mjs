@@ -193,8 +193,8 @@ try {
   // What Vault reads as a button's name is never what is typed in a box. A page on such an address gives a text box
   // the role of a button; what is typed in it starts like a button's word. Enter there is an ordinary Enter, and the
   // typed text is in no answer and not in the log.
-  const typedPage = await call('open', { url: provider + '/typed?client_id=acme-web' }), typedEnter = await call('press', { tab: typedPage.tab, key: 'Enter' }); await call('close', { tab: typedPage.tab });
-  check('a text box a page calls a button, with typed text that starts like "Yes": Enter in it is not held, and the text is in no answer and not in the log', typedEnter.ok === true && !replies.some(x => x.includes('Yes@2026x')) && !readFileSync(join(DIR, 'log.jsonl'), 'utf8').includes('Yes@2026x'), JSON.stringify(typedEnter).slice(0, 160));
+  const typedPage = await call('open', { url: provider + '/typed?client_id=acme-web' }), typedEnter = await call('press', { tab: typedPage.tab, key: 'Enter' }), typedLook = await call('see', { tab: typedPage.tab }); await call('close', { tab: typedPage.tab });
+  check('a text box a page calls a button, with typed text that starts like "Yes": Enter in it is not held, and the text is in no answer (a look at the page included) and not in the log', typedEnter.ok === true && typeof typedLook.page === 'string' && !replies.some(x => x.includes('Yes@2026x')) && !readFileSync(join(DIR, 'log.jsonl'), 'utf8').includes('Yes@2026x'), JSON.stringify(typedEnter).slice(0, 160) + ' look: ' + JSON.stringify(typedLook).slice(0, 400));
   const straight = await call('open', { url: provider + '/go' }), down = await call('open', { url: `http://127.0.0.1:${port(8742)}/` }), far = await call('open', { url: provider + '/far' });
   check('with nothing listening there, the answer names that address and says it could not be loaded; an address elsewhere that fails is not named', [gone.seen, gone.listed, straight].every(x => x.url === back && x.could_not_load === true) && !/chrome-error/.test(JSON.stringify([gone, straight]))
     && Number.isInteger(straight.tab) && !!down.error && down.url === undefined && !JSON.stringify(far).includes('vault-test.invalid'), JSON.stringify(gone.listed) + ' ' + JSON.stringify(down) + ' ' + JSON.stringify(far));
@@ -585,11 +585,13 @@ try {
       for (let i = 0; i < 24; i++) { await sleep(250); d = ((await call('downloads')).downloads || []).find(x => x.download === b.download) || {}; if (d.state !== 'downloading' && i > 2) break; }
       if (b.download) await call('downloads', { clear: b.download }); await call('close', { tab: tt }); return d;
     };
-    const tooBig = await big(Math.round(freeNow() - 10e9 + 3e9)), room = freeNow() - 10e9 - 3e9;
+    // Margins a busy disk cannot cross in a few seconds: the first says it is all but 1 GB of what is free (9 GB would
+    // have to be freed for it to fit), the second half of what may be used (as much again would have to be written).
+    const tooBig = await big(Math.round(freeNow() - 1e9)), room = (freeNow() - 10e9) / 2;
     check('a download that would leave under 10 GB free is stopped as soon as its size is known', /^stopped: the disk would drop under 10 GB free$/.test(tooBig.state || ''), `${tooBig.state}, ${tooBig.received} of ${tooBig.total}`);
     if (room >= 4e9) { const fits = await big(Math.round(room));
       check(`a big download that fits (${Math.round(room / 1e9)} GB said, on a disk with ${Math.round(freeNow() / 1e9)} GB free) is let run`, fits.state === 'downloading' && fits.total === Math.round(room) && fits.received > 0, `${fits.state}, ${fits.received} of ${fits.total}`);
-    } else console.log(`SKIP  a big download that fits: this disk has ${Math.round(freeNow() / 1e9)} GB free, and the check needs 17`);
+    } else console.log(`SKIP  a big download that fits: this disk has ${Math.round(freeNow() / 1e9)} GB free, and the check needs 18`);
     // Chrome takes away the half-done file of a download that was stopped a moment after it is told to.
     const halfDone = () => readdirSync(join(DIR, 'downloading')).filter(f => join(DIR, 'downloading', f) !== PLANTED); for (let i = 0; i < 40 && halfDone().length; i++) await sleep(250);
     check('downloads: after these, nothing is left where they arrive or where they end up', halfDone().length === 0 && readdirSync(join(DIR, 'downloads')).length === 0, halfDone().join() + ' | ' + readdirSync(join(DIR, 'downloads')).join());

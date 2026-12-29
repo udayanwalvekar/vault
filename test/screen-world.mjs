@@ -55,9 +55,14 @@ find() { local a; for a in "$@"; do [ "$a" != -user ] || return 0; done; /usr/bi
 dscl() {   # dscl . -read|-create|-search|-delete <path> [attribute] [value], kept as files
   local f="$SB/dscl\${3:-}"
   case "\${2:-}" in
-    -read) if [ -n "\${4:-}" ]; then [ -f "$f/$4" ] && printf '%s: %s\\n' "$4" "$(cat "$f/$4")"; else [ -d "$f" ]; fi ;;
+    -read)   # printed the way the Mac prints it: its own settings carry a prefix, and a value with a space goes on a line of its own
+      if [ -n "\${4:-}" ]; then [ -f "$f/$4" ] || return 1; local v pre=''; v=$(cat "$f/$4"); [ "$4" != IsHidden ] || pre=dsAttrTypeNative:
+        case "$v" in *' '*) printf '%s%s:\\n %s\\n' "$pre" "$4" "$v" ;; *) printf '%s%s: %s\\n' "$pre" "$4" "$v" ;; esac
+      else [ -d "$f" ]; fi ;;
+    -search|-list) ;;
     -create) mkdir -p "$f"; [ -z "\${4:-}" ] || printf '%s' "\${5:-}" > "$f/$4"; echo "create \${3:-} \${4:-}" >> "$SB/account-writes" ;;
     -delete) rm -rf "$f"; echo "delete \${3:-}" >> "$SB/account-writes" ;;
+    *) echo "\${2:-} \${3:-} \${4:-}" >> "$SB/account-writes" ;;   # any other way of changing an account counts as a write too
   esac
 }
 dsmemberutil() { if [ -f "$SB/dscl/member" ]; then echo "user is a member of the group"; else echo "user is not a member of the group"; fi; }
@@ -81,6 +86,7 @@ launchctl() {   # a job is "loaded" while its file is there; the file holds when
 curl() {   # releases come from the scratch folder (the real curl reads them); Node.js is the stand-in below
   local url='' out='' a prev=''
   for a in "$@"; do [ "$prev" != -o ] || out=$a; prev=$a; url=$a; done
+  echo "\${HOME:-unset}" >> "$SB/curl-homes"   # the home a download ran with: root's own, never the caller's
   if [ -f "$SB/offline" ]; then pace 2; echo "curl: (6) Could not resolve host: github.com" >&2; return 6; fi
   case "$url" in
     https://nodejs.org/*)
