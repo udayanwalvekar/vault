@@ -1252,12 +1252,13 @@ function proposeItem({ name, whose, kind: said, site, from, fields }) {
   // Nothing is saved and nothing is asked of the owner yet. The answer has the shape of an allow's: what to say to
   // them, and a start line that is another, short command. Running that line is what reaches their fingerprint and
   // the window (real agents ran "the same line again" at once and told the owner nothing, 25 times in 25; 30 Dec).
-  return { result: 'needs_owner', say_first: `Your Mac is about to ask for your fingerprint, and then Vault will show a window with every value of "${name}" in full${origin ? `, to save it and allow it on ${origin}` : ', to save it'}: compare every number digit by digit with what you were sent, and press Save only if it is the same.` + (already ? ' ' + already : ''), start: `vault items confirm ${id}`,
+  return { result: 'needs_owner', say_first: `Your Mac is about to ask for your fingerprint, and then Vault will show a window with every value of "${name}" in full${origin ? `, to save it and allow it on ${origin}` : ', to save it'}${w ? ': compare every number digit by digit with what you were sent, and press Save only if it is the same.' : '. Check every number there, digit by digit, before you save it.'}` + (already ? ' ' + already : ''), start: `vault items confirm ${id}`,
     why: `Nothing is saved, and nothing was asked of the owner yet. "${name}" waits in Vault's memory for ten minutes. Write the say_first line to the owner, then run the start line: it brings up their fingerprint and Vault's own window, where they see every value and press Save or Don't save`, proposed: id, name, category: kind.name, fields: got.map(([n]) => n), ...(already ? { already } : {}) };
 }
 // The owner's side of it (setup/vault-root.sh, after their fingerprint). check: what Vault's window is given, one line
 // each: the site or "-", the name, whose, the category, where the agent says it took them from or "-", "check" when it
-// holds a number, Vault's line about one like it that is already there or "-", then every field with its whole value. save: on their yes. drop: on their no.
+// holds a number ("check-own" when the item is the owner's own: nothing was sent to them to compare it with),
+// Vault's line about one like it that is already there or "-", then every field with its whole value. save: on their yes. drop: on their no.
 async function proposed(head) {
   const p = waiting(head.id);
   if (!p) return { error: 'that proposal is not waiting any more (its start line is good for ten minutes, and the window waits two minutes for your answer; then nothing of it is kept). Nothing was saved' };
@@ -1266,7 +1267,7 @@ async function proposed(head) {
   const spare = Math.min(10e3, PROPOSE_MS / 12);
   if (head.action === 'propose-check' && p.shown) { proposals.delete(String(head.id)); return { error: 'that proposal was shown already: a start line is good once. Nothing was saved' }; }
   if (head.action === 'propose-check') p.shown = Date.now();
-  if (head.action === 'propose-check') return { left: Math.max(1, Math.floor((PROPOSE_MS - spare) / 1000)), lines: [p.origin || '-', p.name, p.whose || 'yours', p.kind + (store.category(p.kind)?.by === 'agent' ? ' (an agent added this category: its labels are the agent\'s words too)' : ''), p.from || '-', p.check ? 'check' : '-', p.already || '-', ...p.fields.map(([n, v]) => `${n}: ${v}`)] };
+  if (head.action === 'propose-check') return { left: Math.max(1, Math.floor((PROPOSE_MS - spare) / 1000)), lines: [p.origin || '-', p.name, p.whose || 'yours', p.kind + (store.category(p.kind)?.by === 'agent' ? ' (an agent added this category: its labels are the agent\'s words too)' : ''), p.from || '-', p.check ? p.whose ? 'check' : 'check-own' : '-', p.already || '-', ...p.fields.map(([n, v]) => `${n}: ${v}`)] };
   proposals.delete(String(head.id));
   if (store.findDocs(p.name).length) return { error: `"${p.name}" is in Vault already. Nothing was saved`, exists: true };
   let entry; try { entry = await store.addWhole({ name: p.name, whose: p.whose, kind: p.kind, confirmed: new Date().toISOString().slice(0, 10), fields: p.fields.map(([n, v]) => [n, v, readsAsCard(v, false)]) }); }

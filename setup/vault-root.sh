@@ -351,6 +351,7 @@ on run argv
 	-- there is made by the vault from what it holds.
 	set checkLine to ""
 	if (item 6 of got) is "check" then set checkLine to linefeed & linefeed & "Check every number here against what you were sent, digit by digit. A changed account number sends your money to someone else."
+	if (item 6 of got) is "check-own" then set checkLine to linefeed & linefeed & "Check every number here, digit by digit, before you save it."
 	set heldLine to ""
 	if (item 7 of got) is not "-" then set heldLine to linefeed & (item 7 of got) & linefeed
 	set msg to topLine & linefeed & linefeed & "    Name: " & (item 2 of got) & linefeed & "    Whose: " & (item 3 of got) & linefeed & "    Category: " & (item 4 of got) & linefeed & heldLine & linefeed & "The labels and values below are the agent's words, not Vault's." & linefeed & linefeed & fieldLines & linefeed & fromLine & checkLine & linefeed & linefeed & endLine
