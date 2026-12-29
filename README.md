@@ -1,6 +1,6 @@
 # Vault
 
-Give your AI agents the ability to use passwords, 2FA & important docs without looking at them directly. Locally hosted, and post-quantum encrypted.
+Give your AI agents the ability to use passwords, 2FA, cards & important docs without looking at them directly. Locally hosted, and post-quantum encrypted.
 
 - Signs your agents in to websites with your saved passwords.
 - Runs as a normal program, not AI.
