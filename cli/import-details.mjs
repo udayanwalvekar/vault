@@ -109,7 +109,8 @@ export function addresses(from = files()) {
       const phone = phoneOf(p.get(PART.phone)); if (phone === null) left.push('phone: it has an extension or letters, which a phone box does not take');
       const fields = { 'full name': plain(p.get(PART.full)) || plain(`${p.get(PART.first) || ''} ${p.get(PART.last) || ''}`), phone: phone || '', 'line 1': lines[0] || '', 'line 2': lines.slice(1).join(', '), city: plain(p.get(PART.city)), state: plain(p.get(PART.state)), 'PIN code': plain(p.get(PART.zip)).replace(/[^A-Za-z0-9 -]/g, ''), country };
       for (const k of Object.keys(fields)) { if (fields[k].length > 200) { left.push(`${k}: longer than 200 characters`); delete fields[k]; } else if (!fields[k]) delete fields[k]; }
-      if (!fields['line 1'] && !fields.city) { if (left.length) out.push({ shown: `An address${fields['full name'] ? ' of ' + fields['full name'].slice(0, 60) : ''}`, unreadable: true, why: 'its first line is longer than Vault keeps' }); continue; }
+      // No first line and no city: nothing to know it by. Said with what was left out of it and why, or that it has neither.
+      if (!fields['line 1'] && !fields.city) { if (Object.keys(fields).length || left.length) out.push({ shown: `An address${fields['full name'] ? ' of ' + fields['full name'].slice(0, 60) : ''}`, unreadable: true, why: left.some(l => /^line 1/.test(l)) ? 'its first line is longer than Vault keeps, and it has no city' : `it has no first line and no city${left.length ? ' (left out of it: ' + left.join('; ') + ')' : ''}` }); continue; }
       out.push({ shown: [fields['line 1'], fields.city].filter(Boolean).join(', ') + (fields['full name'] ? ` (${fields['full name']})` : ''), fields, left });
     }
   }

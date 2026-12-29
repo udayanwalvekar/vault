@@ -119,12 +119,22 @@ export class Tab {
     for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return this instanceof HTMLSelectElement ? (this.selectedOptions[0] || {}).label || "" : typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && bare(v).length >= 2) (bare(v).length >= 4 ? long : short).push(bare(v)); }   // one letter or digit alone is in every page: not looked for
     const repeats = words => { const all = bare(words); if (long.some(v => all.includes(v))) return true; if (!short.length) return false; const own = String(words).toLowerCase().split(/[^\p{L}\p{N}]+/u); return short.some(v => own.includes(v)); };
     const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status', 'Date', 'DateTime']);   // spinbutton: a box for numbers. Date, DateTime: a browser's own date or month box, as one part
+    // A page can draw a value in pieces of its own: each group of four digits, or each digit, as a part by itself (card
+    // pictures that turn digit by digit are built so; second security read, 29 Dec: the whole number could be read back
+    // from the view, piece by piece). So the pieces of text are also joined in the order they are shown, letters and
+    // digits only, and every piece that a typed value runs through is left out.
+    const spread = new Set();
+    if (long.length) {
+      let all = ''; const at = [];
+      for (const n of nodes) { if (n.ignored || inside.has(n.nodeId) || !(n.role && n.role.value === 'StaticText')) continue; const t = bare((n.name && n.name.value) || ''); if (t) { at.push([all.length, all.length + t.length, n.nodeId]); all += t; } }
+      for (const v of long) for (let i = all.indexOf(v); i >= 0; i = all.indexOf(v, i + 1)) for (const [a, b, id] of at) if (a < i + v.length && b > i) spread.add(id);
+    }
     const lines = [];
     const seenText = new Set();
     for (const n of nodes) {
       if (n.ignored || inside.has(n.nodeId)) continue;
       const role = n.role && n.role.value; if (!keep.has(role)) continue;
-      const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name);
+      const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name) || spread.has(n.nodeId);
       if (role === 'StaticText') { const line = hidden ? '(not shown: it repeats what the vault typed)' : name; if (!line || seenText.has(line)) continue; seenText.add(line); lines.push(line); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name && !hidden ? ' "' + name + '"' : ''}${hidden ? ' (its name repeats what the vault typed, so it is not shown)' : ''}`;
       const textRole = role === 'textbox' || role === 'searchbox' || role === 'spinbutton';

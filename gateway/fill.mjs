@@ -571,18 +571,22 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
 // words say one choice and a value says another, none is picked. A month asked for alone (how.month) goes by its place
 // in a list of all twelve, numbered from 0 or from 1, whatever language the names are in (a French list numbered from 0
 // has "Septembre" under the value 8: by value alone August became September; review, 29 Dec), unless what that choice
-// shows names another month; in any other list a month goes only by what the choice shows. A choice that is switched
-// off, by itself or with its group, is none. The same text is in addon/page.js.
+// shows names another month; in any other list a month goes only by what the choice shows. The numbering is read off the
+// whole list, the choices that are switched off included, and what is left is never numbered afresh: 0 to 11, 1 to 12,
+// or 0 to 12 (a numbered first line that is no month, then January at 1; with December switched off that list once
+// read as 0 to 11, and August became July). A choice that is switched off, by itself or with its group, is not
+// picked. The same text is in addon/page.js.
 export const CHOICE = `(sel, how) => {
   const norm = v => String(v).replace(/\\s+/g, ' ').trim().toLowerCase(), words = t => norm(t).split(/[^a-z0-9]+/).filter(Boolean), picks = how.picks.map(norm);
-  const live = [...sel.options].filter(o => !o.disabled && !(o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled));
+  const off = o => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled), all = [...sel.options], live = all.filter(o => !off(o));
   const shows = o => picks.includes(norm(o.label)) || (!!how.loose && words(o.label).length > 0 && words(o.label).every(w => picks.includes(w)));
   if (how.month) {
     const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-    const nums = live.filter(o => /^\\d{1,2}$/.test(o.value.trim())), from = nums.length === 12 ? Number(nums[0].value) : -1;
-    if ((from === 0 || from === 1) && nums.every((o, i) => Number(o.value) === i + from)) {
-      const o = nums[how.month - 1], said = words(o.label).flatMap(w => /^\\d{1,2}$/.test(w) ? [Number(w)] : [names.findIndex(n => n === w || n.slice(0, 3) === w) + 1].filter(Boolean));
-      return said.every(m => m === how.month) ? o : null;
+    const nums = all.filter(o => /^\\d{1,2}$/.test(o.value.trim())), vals = nums.map(o => Number(o.value)), run = (a, b) => vals.length === b - a + 1 && vals.every((v, i) => v === a + i);
+    const base = run(0, 11) ? 0 : run(1, 12) || run(0, 12) ? 1 : -1;
+    if (base >= 0) {
+      const o = nums.find(x => Number(x.value) === how.month - 1 + base), said = words(o.label).flatMap(w => /^\\d{1,2}$/.test(w) ? [Number(w)] : [names.findIndex(n => n === w || n.slice(0, 3) === w) + 1].filter(Boolean));
+      return !off(o) && said.every(m => m === how.month) ? o : null;
     }
     const by = live.filter(shows); return by.length === 1 ? by[0] : null;
   }
@@ -609,7 +613,7 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
   if (!drop && (this.type === 'search' || role === 'searchbox' || (role === 'combobox' && !how.combo) || this.closest('search, [role=search]') || (this.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
   const dated = box && ['date', 'month'].includes(this.type);
   if (dated ? !(how.kind === 'date' && (this.type === 'date') === (how.iso.length === 10)) : box && !['text', 'tel', 'number', 'password'].concat(how.kind === 'text' ? ['email'] : []).includes(this.type)) return 'kind';
-  if (this.disabled || this.readOnly) return 'kind';
+  if (this.matches(':disabled') || this.readOnly) return 'kind';   // switched off by itself or by the fieldset around it
   const f = this.form, of = what => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, what).get.call(f), attr = (e, a) => (Element.prototype.getAttribute.call(e, a) || '').trim().toLowerCase();
   if (f) { const bs = [...of('elements'), ...this.getRootNode().querySelectorAll('input[type=image]')].filter(e => e.form === f && (e.type === 'submit' || e.type === 'image'));
     if (attr(f, 'method') === 'get' || bs.some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
@@ -621,13 +625,15 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
   const set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
   const method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined, asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
   if (drop) { const fit = (${CHOICE})(this, how); if (!fit) return 'lost';
-    const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), was = index.get.call(this), pick = i => { index.set.call(this, i); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); };
+    const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), was = index.get.call(this), old = this.options[was] || null, pick = i => { index.set.call(this, i); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); };
+    // What the pick is meant to be, in its own words and value, noted before the page hears of it: a page can put its
+    // own choice back at once, or rewrite the picked choice in place ("Aug" made "Sep" under the same choice).
+    const want = [fit.label, fit.value], before = old ? [was, old.label, old.value] : null;
     if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
     this.focus(); pick(fit.index);
-    // Looked at again after the page heard of it: a page that puts its own choice back at once has not taken this one.
     const now = this.isConnected ? this.options[index.get.call(this)] : null;
-    if (now && (now === fit || (now.value === fit.value && now.label === fit.label))) return 'ok:' + was + tail;   // was: the choice before, so clear=yes can put that one back
-    if (this.isConnected && index.get.call(this) !== was) pick(was);
+    if (now && now.label === want[0] && now.value === want[1] && !now.disabled && !this.matches(':disabled')) return JSON.stringify({ ok: 1, was: before, box: marked });   // was: the choice before (where it stood, its words, its value), so clear=yes can put that very one back
+    if (this.isConnected) { const back = old && [...this.options].includes(old) ? old.index : -1; if (index.get.call(this) !== back) pick(back); }
     asItWas(); return 'lost'; }
   if (dated) { const was = this.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
     set(this, how.iso); if (this.value === how.iso) return 'ok' + tail;
@@ -683,18 +689,25 @@ export async function fillNumber(tab, ref, value, origin, how = NUMBER_HOW, says
   const field = { id: ref, frameId: await tab.mainFrameId() };
   await tab.sameLoad?.();   // what was filled on a page the tab has left is forgotten before this page's box is noted
   const word = await inPage(tab, field, VALUE, value, origin, Date.now() + 30e3, false, how).catch(() => 'lost');   // once: a page that goes away while it is asked holds nothing any more, and one too busy for 30 seconds is not asked again
-  const ok = /^ok(?::(-?\d+))?(?: ([a-z0-9-]+))?$/.exec(String(word));
+  // A box answers "ok" and, when it says what it is for, that word; a dropdown answers with the choice it had before.
+  let picked = null; try { const j = JSON.parse(String(word)); if (j && j.ok === 1) picked = j; } catch {}
+  const ok = picked ? ['', picked.box] : /^ok()(?: ([a-z0-9-]+))?$/.exec(String(word));
   if (!ok) return said(word, says);
   tab.numbered.add(ref);
-  if (ok[1] !== undefined && !tab.before.has(ref)) tab.before.set(ref, Number(ok[1]));   // a dropdown: the choice it had before the vault's first pick on this page
-  return { result: 'filled', ...(AUTOFILL.includes(ok[2]) ? { box: ok[2] } : {}) };   // box: what the page says that box is for, when it says so in the standard words
+  if (picked && !tab.before.has(ref)) tab.before.set(ref, Array.isArray(picked.was) ? picked.was.slice(0, 3) : null);   // a dropdown: the choice it had before the vault's first pick on this page (null: none)
+  return { result: 'filled', ...(AUTOFILL.includes(ok[1] === '' ? ok[2] : ok[1]) ? { box: ok[1] === '' ? ok[2] : ok[1] } : {}) };   // box: what the page says that box is for, when it says so in the standard words
 }
 // Empties what the vault put into a box: one the agent pointed at wrongly (clear=yes), or all of them (vault lock). A
 // dropdown goes back to the choice it really had before the vault's first pick on this page (was; none, if it had
 // none): the choice the page was written with is not always the one its script had set. The page says whether it
 // is so afterwards.
-const UNFILL = `function (was) { if (this instanceof HTMLSelectElement) { const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), to = Number.isInteger(was) ? was : Math.max([...this.options].findIndex(o => o.defaultSelected), 0);
-    index.set.call(this, to); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return index.get.call(this) === to; }
+const UNFILL = `function (was) { if (this instanceof HTMLSelectElement) { const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'); let to;
+    // The very choice that was there: found by its own words and value, not by where it stood (a page can add a choice
+    // in front). When it can't be told which one that is, nothing is called cleared.
+    if (was === null) to = -1; else if (Array.isArray(was)) { const same = [...this.options].filter(o => o.label === was[1] && o.value === was[2]); if (same.length !== 1) return false; to = same[0].index; }
+    else to = Math.max([...this.options].findIndex(o => o.defaultSelected), 0);
+    index.set.call(this, to); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true }));
+    const now = this.options[index.get.call(this)] || null; return to === -1 ? index.get.call(this) === -1 : !!now && now.index === to && (!Array.isArray(was) || (now.label === was[1] && now.value === was[2])); }
   Object.getOwnPropertyDescriptor(this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(this, '');
   for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return this.value === ''; }`;
 // How many could not be emptied. A box stays remembered (and shown as filled, and not typed over) until the page said it
@@ -703,9 +716,12 @@ const UNFILL = `function (was) { if (this instanceof HTMLSelectElement) { const 
 export async function emptyNumbers(tab, ref) {
   await tab.sameLoad?.(); let failed = 0;
   for (const id of ref === undefined ? [...tab.numbered] : [ref]) {
-    const field = { id, frameId: await tab.mainFrameId().catch(() => null) }; let done;
-    try { done = await inPage(tab, field, 'function () { return this.isConnected; }') !== true || await inPage(tab, field, UNFILL, tab.before.get(id) ?? null) === true; }
-    catch (e) { done = /No node|Could not find node|Cannot find context|does not belong/i.test(String(e?.message)); }   // the browser's own words for a part that is no longer there
+    const field = { id, frameId: await tab.mainFrameId().catch(() => null) }; let done = false;
+    // Done only on a plain answer: the page says the box is gone (false), or that it is empty again (true). No answer, or
+    // an answer with nothing in it, is neither. Of the browser's own errors only the one for a part that is no longer
+    // there counts as gone.
+    try { const there = await inPage(tab, field, 'function () { return this.isConnected; }'); done = there === false || (there === true && await inPage(tab, field, UNFILL, tab.before.get(id)) === true); }
+    catch (e) { done = /No node with given id|Could not find node with given id/i.test(String(e?.message)); }
     if (done) { tab.numbered.delete(id); tab.before.delete(id); } else failed++;
   }
   return failed;

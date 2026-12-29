@@ -115,6 +115,11 @@ const PAGES = other => ({
     <div aria-label="Your card"><p id="pn">•••• •••• •••• ••••</p><p id="ph">YOUR NAME</p><p id="pe">VALID THRU MM/YY</p><p id="pc">CVV •••</p><p>Notebook, 499</p></div>
     <script>const q = n => document.querySelector('[name=' + n + ']'); addEventListener('input', () => { pn.textContent = (q('ccnum').value.replace(/\D/g, '').match(/.{1,4}/g) || []).join(' ');
       ph.textContent = q('ccname').value.toUpperCase(); pe.textContent = 'VALID THRU ' + q('ccexp').value; pc.textContent = 'CVV ' + q('cvc').value; });</script>`),
+  // A card picture that draws the number in pieces of its own: each group of four in a part by itself, and below that
+  // each digit in a part by itself (as pictures that turn digit by digit do).
+  '/cardpieces': page('Card in pieces', `<form method="post" action="/cardpieces"><label>Card number <input name="ccnum" maxlength="19"></label><button type="submit">Pay</button></form>
+    <div aria-label="Your card"><div id="groups"></div><div id="digits"></div><p>Notebook, 499</p></div>
+    <script>addEventListener('input', e => { const d = e.target.value.replace(/\\D/g, ''); groups.innerHTML = (d.match(/.{1,4}/g) || []).map(g => '<p>' + g + '</p>').join(''); digits.innerHTML = [...d].map(c => '<span style="display:inline-block;margin:2px">' + c + '</span>').join(''); });</script>`),
   // A form that sends itself the moment its last box is full, with no button pressed.
   '/autopay': page('Quick pay', `<form method="post" action="/autopay"><label>Card number <input name="ccnum"></label><label>Security code <input name="cvc" maxlength="4" oninput="if (this.value.length === 4) this.form.submit()"></label></form>`),
   // A checkout where things other than a button send the form: a dropdown that sends it on a choice, a box that asks for
@@ -130,7 +135,10 @@ const PAGES = other => ({
   // one numbered from 0 whose choices show those very numbers (is "7" July or August? not to be guessed); one that
   // shows other words than its markup holds (a label on each choice); a choice inside a group that is switched off; a
   // list the page puts back at once; a list that takes several choices; a French list numbered neither from 0 nor from 1
-  // (every month's number is there, under another month's name). And three for clear=yes: a list whose choice the page's script had set, one with no choice at all,
+  // (every month's number is there, under another month's name); a French list with a numbered first line that is no
+  // month and December switched off; a list whose page rewrites the picked choice in place; one switched off by the
+  // fieldset around it; one that gets a new choice in front once the vault has picked. And two boxes the page marks for
+  // an expiry's year and for its month. And three for clear=yes: a list whose choice the page's script had set, one with no choice at all,
   // and one that does not let go of the vault's pick.
   '/drops': page('Dropdowns', `<form method="post" action="/drops">
     <label>Mois <select name="fr"><option value="">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select></label>
@@ -141,10 +149,15 @@ const PAGES = other => ({
     <label>Taken back <select name="back" onchange="this.selectedIndex = 0"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="b${i + 1}">${m}</option>`).join('')}</select></label>
     <label>Several <select name="multi" multiple size="3">${MONTHS.map((m, i) => `<option value="x${i + 1}">${m}</option>`).join('')}</select></label>
     <label>Mois décalés <select name="part"><option value="">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${(i + 11) % 12 + 1}">${m}</option>`).join('')}</select></label>
+    <label>Mois numérotés <select name="num13"><option value="0">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${i + 1}"${i === 11 ? ' disabled' : ''}>${m}</option>`).join('')}</select></label>
+    <label>Rewritten <select name="rew" onchange="const o = this.options[this.selectedIndex]; if (o && o.value) { o.textContent = 'Changed by the page'; o.value = 'zz'; }"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="r${i + 1}">${m}</option>`).join('')}</select></label>
+    <fieldset disabled><label>Fenced off <select name="fs"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="f${i + 1}">${m}</option>`).join('')}</select></label></fieldset>
+    <label>Grows <select name="grow" id="grow" onchange="if (this.value === 'Pune' && !this.dataset.grown) { this.dataset.grown = 1; this.insertBefore(new Option('Choose'), this.options[0]); }"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
+    <label>Year box <input name="yr" autocomplete="section-x billing cc-exp-year"></label><label>Month box <input name="mo" autocomplete="cc-exp-month"></label>
     <label>Ship to <select name="ship" id="ship"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Pick up at <select name="none" id="none"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Sticky <select name="hold" onchange="if (this.dataset.on) this.value = 'Pune'; if (this.value === 'Pune') this.dataset.on = 1"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
-    <button type="submit">Send</button></form><script>ship.value = 'Goa'; none.selectedIndex = -1;</script>`),
+    <button type="submit">Send</button></form><script>ship.value = 'Goa'; grow.value = 'Goa'; none.selectedIndex = -1;</script>`),
   // A page that asks to let an app into the account (its address says so, as such pages do) and has a card box as well.
   '/oauth/authorize': page('Authorize Northwind', `<p>Northwind wants access to your account.</p><form method="post" action="/oauth/authorize"><label>Card number <input name="ccnum"></label><button type="submit">Continue</button></form>`),
   // A page that prints back what is typed, as a "check your details" page does.

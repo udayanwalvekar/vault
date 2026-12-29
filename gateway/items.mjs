@@ -73,5 +73,7 @@ export function toType(type, saved, as, hidden = false) {
   const part = { YYYY: y, YY: y.slice(2), MM: m, M: String(+m), DD: d, D: String(+d) }, s = p.replace(new RegExp(PART, 'g'), t => part[t]);
   const one = new RegExp(`^(?:${PART})$`).test(p) ? p[0] : '';
   const picks = one === 'M' ? [m, String(+m), MONTHS[+m - 1], MONTHS[+m - 1].slice(0, 3)] : one === 'D' ? [d, String(+d)] : one === 'Y' ? [y, y.slice(2)] : [s];
-  return { s, how: { kind: 'date', iso: saved, picks, loose: !!one, ...(one === 'M' ? { month: +m } : {}) } };
+  // part: the one part that was asked for alone (D, M or Y), or nothing for a whole date or month. A box that the page
+  // marks for a year is no place for a month: the field's words are narrowed by it (gateway/server.mjs).
+  return { s, how: { kind: 'date', iso: saved, picks, loose: !!one, ...(one === 'M' ? { month: +m } : {}), ...(one ? { part: one } : {}) } };
 }

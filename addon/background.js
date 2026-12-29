@@ -53,11 +53,11 @@ const REQUESTS = {
     const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
     if (at.length !== 1) return at.length ? 'many' : 'none';
-    how ||= { kind: 'number', picks: [] }; value = look ? '' : String(value);
+    value = look ? '' : String(value);   // (no "how": a gateway of before there were items; the page then goes by a document number's rules)
     // The shop's own page is first asked, with nothing of the owner's in the question, whether the box with the cursor is
     // one of its own. Only then is the value handed to it. When the box sits in a payment company's frame, the shop's
     // page never gets the value at all (it used to: review, 29 Dec). blank: how the value is to be put in, without the value.
-    const blank = { ...how, picks: [], ...(how.iso ? { iso: how.iso.replace(/\d/g, '0') } : {}), ...(how.month ? { month: 1 } : {}) };
+    const blank = how && { ...how, picks: [], ...(how.iso ? { iso: how.iso.replace(/\d/g, '0') } : {}), ...(how.month ? { month: 1 } : {}) };
     const said = await (clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, '', until, true, blank));
     if (!clear && !look && said === 'ok') return inPage(at[0].id, 'fill', origin, value, until, false, how);
     if (!Array.isArray(frames) || said !== (clear ? 'notmine' : 'frame')) return said;
@@ -78,9 +78,16 @@ const REQUESTS = {
       }
     } finally { hearing.delete(word); }
     if (!from) return said;
-    const run = chrome.scripting.executeScript({ target: from.documentId ? { tabId, documentIds: [from.documentId] } : { tabId, frameIds: [from.frameId] }, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
-    const r = await Promise.race([run, sleep(1500).then(() => null)]).catch(() => null);
-    return r?.[0]?.result && r[0].result !== 'no' ? r[0].result : said;
+    // To that one document, by its own id (a frame that has gone elsewhere since is another document, and gets nothing).
+    // And for a value, the document is first asked once more with no value, and answers for itself: a frame that says
+    // it holds the word is not taken at its word. (Second security read, 29 Dec: an unlisted frame that took the cursor
+    // between the vault's look and its typing was handed the number as an argument, though it typed nothing.)
+    const inDoc = async args => { const r = await Promise.race([chrome.scripting.executeScript({ target: from.documentId ? { tabId, documentIds: [from.documentId] } : { tabId, frameIds: [from.frameId] }, func: (f, a) => vault[f](...a), args }), sleep(1500).then(() => null)]).catch(() => null); return r?.[0]?.result; };
+    const answer = r => r && r !== 'no' ? r : said;
+    if (clear) return answer(await inDoc(['unframed', [word]]));
+    const first = await inDoc(['framed', [word, origin, '', until, true, blank, frames]]);
+    if (look || first !== 'ok') return answer(first);
+    return answer(await inDoc(['framed', [word, origin, value, until, false, how, frames]]));
   },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {

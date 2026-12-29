@@ -177,6 +177,18 @@ export class Store {
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
   }
+  // A new item with its fields, whole or not at all (vault import): the sealed fields first, under a new id, and the
+  // entry in the list last. When a field can't be written, what was written is taken out again and nothing is listed.
+  // Returns the entry; throws with { left: how many sealed records could not be taken out again } when it failed.
+  async addWhole({ name, kind, fields }) {   // fields: [[name, value, card]]
+    const id = randomBytes(8).toString('hex'), done = [];
+    try { for (const [k, v] of fields) { await exec(['put', this.dir, DOCNAME(id), FIELD(k)], v); done.push(k); } }
+    catch (e) { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), FIELD(k)]); } catch { left++; } } throw Object.assign(new Error('not saved'), { left }); }
+    const entry = { id, name, whose: '', until: '', number: false, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), fields: Object.fromEntries(fields.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) };
+    try { this.saveDocs([...this.docs(), entry]); }
+    catch (e) { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), FIELD(k)]); } catch { left++; } } throw Object.assign(new Error('not listed'), { left }); }
+    return entry;
+  }
   async openDoc(d) {
     const files = [];
     for (const [i, f] of d.files.entries()) files.push({ ...f, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
@@ -240,7 +252,7 @@ export class Store {
   ownCategories(strict = false) {
     const f = join(this.dir, 'categories.json'), bad = () => { if (strict) throw new Error('the list of your categories (categories.json) is damaged, so nothing was changed'); return []; };
     let list; try { list = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { return bad(); }
-    const ok = c => c && typeof c === 'object' && typeof c.name === 'string' && c.name && Array.isArray(c.fields) && c.fields.every(x => x && typeof x === 'object' && typeof x.name === 'string' && x.name);
+    const ok = c => c && typeof c === 'object' && typeof c.name === 'string' && c.name && Array.isArray(c.fields) && c.fields.every(x => x && typeof x === 'object' && typeof x.name === 'string' && x.name && (x.type === undefined || ['text', 'number', 'date', 'month'].includes(x.type)));
     return Array.isArray(list) && list.every(ok) ? list : bad();
   }
   categories() {
@@ -251,9 +263,10 @@ export class Store {
   category(name) { return this.categories().find(c => alike(c.name, name)) || null; }
   // Can its items pay? The owner said so (pays), or an agent made the category and the owner has not said that it can't:
   // an agent that files a card under a category of its own would otherwise switch off the stop before paying for it.
+  startsPaying(name) { return STARTER.some(s => alike(s.name, name) && s.pays === true); }
   canPay(c) { return c?.pays === true || (c?.by === 'agent' && c?.pays !== false); }
   // An item's category. One whose category is gone from the list (a damaged file) has no fields until it is back.
-  kindOf(d) { return this.category(d.kind || 'Document') || { name: d.kind, fields: [] }; }
+  kindOf(d) { return this.category(d.kind || 'Document') || { name: d.kind, fields: [], missing: true }; }   // missing: its category is not in the list (the owner's file is damaged, or the category was taken out by hand)
   // A new category, or new fields on one that is there. A field that is there stays as it is.
   addCategory({ name, fields, pays, byAgent = false }) {   // pays: true or false when the owner said so, else nothing
     const own = this.ownCategories(true), had = this.category(name), fresh = fields.filter(f => !had?.fields.some(x => alike(x.name, f.name)));

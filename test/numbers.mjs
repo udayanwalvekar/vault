@@ -10,7 +10,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startForms, COUNTER } from './forms.mjs';
-import { fillNumber } from '../gateway/fill.mjs';
+import { fillNumber, emptyNumbers } from '../gateway/fill.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
@@ -333,12 +333,19 @@ try {
   check('a new payment frame is added only after the owner presses Allow in Vault\'s own window, which is given the shop and the frame\'s address; Don\'t allow, no answer, nobody at the screen or no terminal add nothing; one that is there, and taking one back, show no window', frNo.code === 3 && /Don't allow was pressed in Vault's window\. Nothing was added/.test(frNo.out) && JSON.stringify(frNoShown) === JSON.stringify(['-', 'show', A.origin, FRAME]) && !frAfterNo
     && frLate.code === 4 && frAway.code === 4 && /not at this Mac's screen/.test(frAway.out) && frBlind.code === 1 && /run vault frames add in your own Terminal/.test(frBlind.out) && !frStill && frYes.code === 0 && new RegExp(`Added ${FRAME} for ${A.origin}\\.`).test(frYes.out) && JSON.stringify(frYesShown) === JSON.stringify(['-', 'show', A.origin, FRAME])
     && frNow?.only_on === A.origin && frAgain.code === 0 && /already counts on/.test(frAgain.out) && frAgainShown === null && frOut.code === 0 && /Removed/.test(frOut.out) && frOutShown === null && !(await call('frames')).frames.some(f => f.frame === FRAME), `${frNo.code} ${frLate.code} ${frAway.code} ${frBlind.code} ${frYes.code} ${frAgain.code} ${frOut.code}: ${JSON.stringify(frYesShown)}`);
+  // Saying that a category an agent made cannot pay takes a guard off, so it too waits for the owner's Allow in a window
+  // of Vault's own that names the category (a program with a terminal of its own can type the line).
+  await call('categories', { action: 'add', name: 'Voucher', fields: 'code' }); const canPay = async () => (await call('categories')).categories.find(c => c.name === 'Voucher')?.can_pay;
+  const cpNo = await asOwner(['categories', 'add', 'cannot', 'Voucher'], [], true, "Don't allow"), cpShown = windowGot(), cpAfterNo = await canPay(), cpLate = await asOwner(['categories', 'add', 'cannot', 'Voucher'], [], true, 'timed out'), cpAway = await asOwner(['categories', 'add', 'cannot', 'Voucher'], [], true, 'Allow', 'root'), cpStill = await canPay(); windowGot();
+  const cpYes = await asOwner(['categories', 'add', 'cannot', 'Voucher']), cpYesShown = windowGot(), cpNow = await canPay(), cpPays = await asOwner(['categories', 'add', 'pays', 'Voucher']), cpPaysShown = windowGot();
+  check('a category is said not to pay only after the owner presses Allow in Vault\'s own window, which names it; Don\'t allow, no answer or nobody at the screen change nothing; saying that one CAN pay needs no window', cpNo.code === 3 && /Don't allow was pressed in Vault's window\. Nothing was changed/.test(cpNo.out) && JSON.stringify(cpShown) === JSON.stringify(['-', 'show', 'Voucher']) && cpAfterNo === true && cpLate.code === 4 && cpAway.code === 4 && cpStill === true
+    && cpYes.code === 0 && /Its items cannot pay/.test(cpYes.out) && JSON.stringify(cpYesShown) === JSON.stringify(['-', 'show', 'Voucher']) && cpNow === undefined && cpPays.code === 0 && cpPaysShown === null && await canPay() === true, `${cpNo.code} ${cpLate.code} ${cpAway.code} ${cpYes.code} ${cpPays.code}: ${JSON.stringify(cpYesShown)}`);
   // The check behind the window changes nothing and is not written to the log, and neither is the list of documents without a number.
   const usedBefore = JSON.stringify((await call('docs')).documents.map(d => d.use_on)), checkOff = admin(['docs', 'allow-check', A.origin, '-', 'off']), checkedLog = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
   check('asking what an allow would do changes nothing, also with "off", and neither read-only owner call is in the log', JSON.stringify((await call('docs')).documents.map(d => d.use_on)) === usedBefore && !/^ERR/.test(checkOff) && !/admin docs (allow-check|unnumbered)/.test(checkedLog) && /"cmd":"admin docs allow"/.test(checkedLog), checkOff.slice(0, 60));
   // The stopped-before-the-window ending reaches an agent as what it is: the stand-in for sudo ends the way vault-root does.
   if (['/etc/pam.d/sudo_local', '/etc/pam.d/sudo'].some(f => existsSync(f) && /^\s*auth\s.*pam_tid/m.test(readFileSync(f, 'utf8')))) {
-    const ends = code => { const fake = join(FILES, 'sudo-' + code); writeFileSync(fake, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 }); const x = spawnSync('node', [join(ROOT, 'cli/vault.mjs'), 'docs', 'allow', A.origin, 'No such paper', '--owner-asked'], { env: { PATH: process.env.PATH, HOME: FILES, VAULT_APP: APP, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_SUDO_TEST: fake }, detached: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return x.stderr; };
+    const ends = code => { const fake = join(FILES, 'sudo-' + code); writeFileSync(fake, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 }); const once = () => spawnSync('node', [join(ROOT, 'cli/vault.mjs'), 'docs', 'allow', A.origin, 'No such paper', '--owner-asked'], { env: { PATH: process.env.PATH, HOME: FILES, VAULT_APP: APP, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_SUDO_TEST: fake }, detached: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); once(); return once().stderr; };   // the first run only answers tell_first; the second goes on
     check('an allow the vault itself refused is not reported as a fingerprint that did not come; one that got no fingerprint is', !/fingerprint/.test(ends(2)) && /fingerprint, or their Allow in Vault's window, did not come/.test(ends(1)) && /the owner said no/.test(ends(3)) && /did not come/.test(ends(4)));
   } else console.log('SKIP  how an allow\'s endings reach an agent: no Touch ID for sudo on this Mac');
   // The command itself in a terminal of its own, as the owner runs it (the shell says when it is over).
@@ -350,6 +357,14 @@ try {
   // The owner typed the allow themselves and pressed Don't allow: one plain line (the root script's), and not the words
   // written for an agent. An agent that started it (--owner-asked) still gets those, in a terminal or not.
   const no3 = join(FILES, 'sudo-no'); writeFileSync(no3, '#!/bin/sh\necho "vault: Don\'t allow was pressed in Vault\'s window. Nothing was allowed." >&2\nexit 3\n', { mode: 0o755 });
+  // An agent's own start of it (--owner-asked) only answers the first time: what to say to the owner, and nothing on
+  // their screen (here: the stand-in for sudo is not reached). The same line once more goes on; the one after starts over.
+  const reached = join(FILES, 'sudo-reached'), mark3 = join(FILES, 'sudo-mark'); writeFileSync(mark3, `#!/bin/sh\necho x >> '${reached}'\nexit 3\n`, { mode: 0o755 });
+  const askLine = ['docs', 'allow', A.origin, 'Voter ID', '--owner-asked'], told1 = await inTerm(askLine, { VAULT_APP: APP, VAULT_SUDO_TEST: mark3 }), reached1 = existsSync(reached), went2 = await inTerm(askLine, { VAULT_APP: APP, VAULT_SUDO_TEST: mark3 }), reached2 = existsSync(reached), told3 = await inTerm(askLine, { VAULT_APP: APP, VAULT_SUDO_TEST: mark3 });
+  const firstSaid = (() => { try { return JSON.parse(told1.out.trim()); } catch { return {}; } })(), byOwnerOnce = await inTerm(['docs', 'allow', A.origin, 'Voter ID'], { VAULT_APP: APP, VAULT_SUDO_TEST: mark3 });
+  check('an allow an agent starts only answers the first time, with the line to say to the owner, and puts nothing on their screen; the same line again goes on to the fingerprint; the owner\'s own allow is never held', told1.code === 0 && firstSaid.result === 'tell_first' && firstSaid.say_first === `Your Mac is about to ask for your fingerprint, and then Vault will show a window that names "Voter ID" and ${A.origin}: press Allow there to let it be used on that site.` && /run this same line once more/.test(firstSaid.why) && !reached1
+    && went2.code === 3 && reached2 && /"result":"tell_first"/.test(told3.out) && byOwnerOnce.code === 3, `${told1.code} ${firstSaid.result} reached: ${reached1} | ${went2.code} reached: ${reached2} | ${told3.out.trim().slice(0, 30)} | ${byOwnerOnce.code}`);
+  // (told3 above was the telling answer for this same line; the agent's run below is the one that goes on)
   const ownNo = await inTerm(['docs', 'allow', A.origin, 'Voter ID'], { VAULT_APP: APP, VAULT_SUDO_TEST: no3 }), agentNo = await inTerm(['docs', 'allow', A.origin, 'Voter ID', '--owner-asked'], { VAULT_APP: APP, VAULT_SUDO_TEST: no3 });
   check('the owner who typed the allow and pressed Don\'t allow is told once, in plain words; the line written for an agent comes only when an agent started it', ownNo.code === 3 && ownNo.out.trim() === "vault: Don't allow was pressed in Vault's window. Nothing was allowed." && agentNo.code === 3 && /the owner said no to this\. Don't start it again/.test(agentNo.out), JSON.stringify([ownNo, agentNo.out.slice(0, 120)]));
 
@@ -405,8 +420,14 @@ try {
   check('the site stands above the names in the window, so nothing a name holds can move it or pass for it', top === 'Vault was asked to let your agents use some of your saved items on this website:\n\n    https://invest.acme.example\n\n' && pushed.indexOf('https://invest.acme.example') < pushed.indexOf('PAN card') && pushed.indexOf('evil.example') > pushed.indexOf('The items:'), JSON.stringify(top));
 
   // A page too busy to take the number is asked once, not eight times thirty seconds (longer than a command may take).
-  let asks = 0; const busyTab = { numbered: new Set(), mainFrameId: async () => 'f', send: async m => m === 'Runtime.callFunctionOn' ? (asks++, { result: { value: 'late' } }) : m === 'DOM.resolveNode' ? { object: { objectId: 'o' } } : { executionContextId: 1 } };
+  let asks = 0; const busyTab = { numbered: new Set(), before: new Map(), mainFrameId: async () => 'f', send: async m => m === 'Runtime.callFunctionOn' ? (asks++, { result: { value: 'late' } }) : m === 'DOM.resolveNode' ? { object: { objectId: 'o' } } : { executionContextId: 1 } };
   const busy = await fillNumber(busyTab, 7, '123', A.origin);
+  // Emptying a box, when the browser gives no plain answer: an answer with nothing in it, or an error that does not say
+  // the part is gone, is not "emptied". The box stays remembered, to be tried again. Only "no such part" forgets it.
+  const standIn = answer => ({ numbered: new Set([7]), before: new Map(), mainFrameId: async () => 'f', send: async m => { if (m === 'Runtime.callFunctionOn') return answer(); return m === 'DOM.resolveNode' ? { object: { objectId: 'o' } } : { executionContextId: 1 }; } });
+  const noValue = standIn(() => ({ exceptionDetails: { text: 'x' }, result: {} })), noContext = standIn(() => { throw new Error('Cannot find context with specified id'); }), goneNode = standIn(() => { throw new Error('No node with given id found'); }), emptiedBox = standIn(() => ({ result: { value: true } }));
+  const leftOver = [await emptyNumbers(noValue, 7), await emptyNumbers(noContext, 7), await emptyNumbers(goneNode, 7), await emptyNumbers(emptiedBox, 7)];
+  check('a box is called emptied only on a plain answer: an answer with nothing in it and an unsure error keep it remembered; a part that is gone, and a box that says it is empty, are forgotten', leftOver.join() === '1,1,0,0' && noValue.numbered.has(7) && noContext.numbered.has(7) && !goneNode.numbered.has(7) && !emptiedBox.numbered.has(7), leftOver.join());
   check('a page too busy to take the number is asked once', asks === 1 && busy.result === 'not_taken' && /too busy/.test(busy.why) && !busyTab.numbered.size, `${asks} asks: ${busy.result}`);
 
   // 17. The hour's allowance for a document's number: 30, as it always was (other saved fields have 100, test/items.mjs).

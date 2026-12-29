@@ -26,7 +26,7 @@ const PART = process.env.PART || '', part = n => !PART || PART === String(n), po
 const names = ['plain', 'two', 'spa', 'trap', 'show', 'frame', 'code', 'inject', 'getform', 'redraw', 'totp', 'choose', 'digits', 'codeaway', 'totpwrong', 'samepage', 'otherform', 'ghost', 'puzzle', 'box', 'slide'];
 const ports = Object.fromEntries(names.map((n, i) => [n, port(i)])), LINE = port(30), DEBUG = port(31);
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
-const FRESH = 25000, PAYS = 16;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20)
+const FRESH = 25000, PAYS = 26;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20; more here, since one check below needs several tries)
 const TOTP_KEY = B32(32), SESSION = randomBytes(24).toString('hex'), SOCK = join(homedir(), `.avtc-${process.pid}.sock`);
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(port(32)), VAULT_CHROME_PORT: String(LINE), VAULT_PAY_FRESH_MS: String(FRESH), VAULT_PAYS_IN_CHROME_PER_HOUR: String(PAYS) };
 const NUMBERS = [];   // the made-up document numbers of part 7: none may turn up in a reply, the log or the gateway's output
@@ -418,12 +418,12 @@ try {
   await inFrame(shop, ROW.cvc); const cleared = await call('fill', { in: 'chrome', url: A.origin + '/shop', clear: 'yes' }), afterCvc = await sawIn(B, 'cvc'); await inFrame(shop, ROW.find); const notVaults = await call('fill', { in: 'chrome', url: A.origin + '/shop', clear: 'yes' });
   check('clear=yes empties what the vault typed in the frame, and only that', cleared.result === 'cleared' && afterCvc === '' && notVaults.result === 'not_a_box' && await sawIn(B, 'ccnum') === CARDNO, `${cleared.result} "${afterCvc}" ${notVaults.result}`);
   const worker = (await list()).find(x => x.type === 'service_worker' && x.url.includes(ADDON_ID)), MARK = 'DIRECT' + digits(10); NUMBERS.push(MARK);
-  const direct = (top, chain, leaf, origin, frames, word = 'word-of-this-test') => inTab(worker, js => js(`(async () => { const [t] = await chrome.tabs.query({ url: ${JSON.stringify(top)} }), every = { tabId: t.id, allFrames: true }, wait = ms => new Promise(y => setTimeout(y, ms));
+  const direct = (top, chain, leaf, origin, frames, word = 'word-of-this-test', how = { kind: 'number', picks: [] }) => inTab(worker, js => js(`(async () => { const [t] = await chrome.tabs.query({ url: ${JSON.stringify(top)} }), every = { tabId: t.id, allFrames: true }, wait = ms => new Promise(y => setTimeout(y, ms));
     await chrome.scripting.executeScript({ target: every, files: ['page.js'] });
     const all = await chrome.scripting.executeScript({ target: every, func: () => location.href }), id = href => all.find(f => f.result === href).frameId;
     const run = async (frameId, f, ...a) => (await chrome.scripting.executeScript({ target: { tabId: t.id, frameIds: [frameId] }, func: (f, a) => vault[f](...a), args: [f, a] }))[0].result;
     for (const href of ${JSON.stringify(chain)}) { await run(id(href), 'point', ${JSON.stringify(word)}); await wait(150); }
-    return String(await run(id(${JSON.stringify(leaf)}), 'framed', ${JSON.stringify(word)}, ${JSON.stringify(origin)}, ${JSON.stringify(MARK)}, Date.now() + 5000, false, { kind: 'number', picks: [] }, ${JSON.stringify(frames)})); })()`));
+    return String(await run(id(${JSON.stringify(leaf)}), 'framed', ${JSON.stringify(word)}, ${JSON.stringify(origin)}, ${JSON.stringify(MARK)}, Date.now() + 5000, false, ${JSON.stringify(how) ?? 'undefined'}, ${JSON.stringify(frames)})); })()`));
   // The value goes into the payment frame and into no other frame of the page. A shop's page has frames of others too
   // (ads, counters): here a second frame from another address is put beside the payment frame, and what the add-on
   // hands to it is recorded there, in the add-on's own world. It is asked whether it holds the word, and never given the value.
@@ -440,7 +440,7 @@ try {
   // the expiry box and was answered "filled"). After the number the cursor is in the expiry box, with no click. A
   // security code asked for now is not typed: that box says, in the web's own words, that it is for something else.
   // The expiry asked for now is, and the answer says which box took it.
-  const frameTarget = async () => (await list()).find(x => x.type === 'iframe' && x.url.startsWith(B.origin + '/cardframe')), inCard = async code => { const f = await frameTarget(); return f ? inTab(f, js => js(code)) : inTab(shop, js => js(`document.querySelector('iframe').contentWindow.eval(${JSON.stringify(code)})`)); };
+  const frameTarget = async () => { const all = (await list()).filter(x => x.type === 'iframe' && x.url.startsWith(B.origin + '/cardframe')); return all.find(x => x.parentId === shop.id) || all[0]; }, inCard = async code => { const f = await frameTarget(); return f ? inTab(f, js => js(code)) : inTab(shop, js => js(`document.querySelector('iframe').contentWindow.eval(${JSON.stringify(code)})`)); };
   const movedTo = await inCard(`document.activeElement.name`), expBefore = await sawIn(B, 'ccexp'), wrongBox = await card(A.origin + '/shop', 'security code'), expStill = await sawIn(B, 'ccexp'), rightBox = await card(A.origin + '/shop', 'expiry');
   check('when the form has moved the cursor on by itself, a field is not typed into a box the page marks for something else; the right field is, and the answer names the box by the web\'s own word', movedTo === 'ccexp' && wrongBox.result === 'not_taken' && /marks for something else/.test(wrongBox.why) && /click the right box again/.test(wrongBox.why) && expStill === expBefore && !String(expStill).includes(CVC)
     && rightBox.result === 'filled' && rightBox.box === 'cc-exp' && await sawIn(B, 'ccexp') === wantFramed[1], `cursor in ${movedTo}; ${wrongBox.result}; ${rightBox.result} ${rightBox.box}`);
@@ -450,8 +450,12 @@ try {
   await inCard(`for (const n of ['ccnum', 'cvc']) { const o = document.querySelector('[name=' + n + ']'), fresh = o.cloneNode(); fresh.value = o.value; o.replaceWith(fresh); } 0`);
   const redrawn = await inCard(`['ccnum', 'cvc'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`); await inFrame(shop, ROW.cvc);
   const clearedNew = await call('fill', { in: 'chrome', url: A.origin + '/shop', clear: 'yes' }), afterNew = await inCard(`['ccnum', 'cvc'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`);
-  await inCard(`dispatchEvent(new Event('pagehide')); 0`); const afterLeft = await inCard(`['ccnum', 'ccexp', 'cvc'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`);
-  check('boxes the form drew again with what the vault typed are emptied too: by clear=yes with the cursor in one, and all of them when the page is left', redrawn === `${CARDNO}|${CVC}` && clearedNew.result === 'cleared' && afterNew === `${CARDNO}|` && afterLeft === '||', `${clearedNew.result} "${afterNew === CARDNO + '|' ? 'the code is gone, the number stays' : 'NOT AS IT SHOULD BE'}" then "${afterLeft === '||' ? 'all gone' : 'SOMETHING LEFT'}"`);
+  // Another box of that form that happens to hold the very same thing (here: the search box, filled by the page's own
+  // script with the card number) is not the vault's: clear=yes with the cursor there empties nothing, and leaving the
+  // page leaves it alone. (Codex, 29 Dec: a quantity of 08 was emptied after an expiry month of 08.)
+  await inCard(`document.querySelector('[name=find]').value = ${JSON.stringify(CARDNO)}; 0`); await inFrame(shop, ROW.find); const notTheVaults = await call('fill', { in: 'chrome', url: A.origin + '/shop', clear: 'yes' }), findStill = await inCard(`document.querySelector('[name=find]').value`);
+  await inCard(`dispatchEvent(new Event('pagehide')); 0`); const afterLeft = await inCard(`['ccnum', 'ccexp', 'cvc'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`), findAfterLeft = await inCard(`const f = document.querySelector('[name=find]'), v = f.value; f.value = ''; v`);
+  check('boxes the form drew again with what the vault typed are emptied too: by clear=yes with the cursor in one, and all of them when the page is left; another box that only holds the same thing is never touched', redrawn === `${CARDNO}|${CVC}` && clearedNew.result === 'cleared' && afterNew === `${CARDNO}|` && afterLeft === '||' && notTheVaults.result === 'not_a_box' && findStill === CARDNO && findAfterLeft === CARDNO, `${clearedNew.result} "${afterNew === CARDNO + '|' ? 'the code is gone, the number stays' : 'NOT AS IT SHOULD BE'}" then "${afterLeft === '||' ? 'all gone' : 'SOMETHING LEFT'}"`);
   // One frame of the page that can't run a script just now (a debugging tool holds a new frame at its start, as browser
   // tools do for a moment) used to stall every fill for 15 seconds, and the answer blamed Chrome (found on a real
   // form, 29 Dec). No step waits on every frame any more.
@@ -475,6 +479,10 @@ try {
   check('a frame the owner added for one shop counts for nothing on another site the card is allowed on: the answer names it, with the line for that site', onOther.result === 'not_a_box' && onOther.frame === B.origin && onOther.reply.includes(`vault frames add ${B.origin} --on ${C.origin}  Then tell me`) && JSON.stringify([...B.saw]) === sawB2, `${onOther.result} ${onOther.frame}`);
   // (While the shop's tab is still the one in front: a click in a tab behind does not put the cursor into a frame that runs in a process of its own.)
   await inFrame(shop, ROW.ccnum); const control = await direct(A.origin + '/shop', [A.origin + '/shop'], B.origin + '/cardframe', A.origin, [B.origin]), controlSaw = await sawIn(B, 'ccnum');
+  // The other way round (an update half done, or taken back): a gateway of before there were items says nothing of how
+  // to type. It is answered with the one word for success it knows, though the box says what it is for.
+  const asOldGateway = await direct(A.origin + '/shop', [A.origin + '/shop'], B.origin + '/cardframe', A.origin, [B.origin], 'word-of-an-older-gateway', null);
+  check('a request from a gateway of before there were items is typed by a document number\'s rules and answered with the bare word it knows', asOldGateway === 'ok' && control === 'ok cc-number', `${asOldGateway} / ${control}`);
   // The same frame one level too deep: inside a frame of the shop's own, and inside a frame of another site. And on a
   // page of a site the card is not allowed on. Nothing is typed in any of them.
   admin(['frames', 'add', C.origin, A.origin]); const before = JSON.stringify([...B.saw, ...C.saw]);
@@ -491,6 +499,26 @@ try {
     await direct(A.origin + '/shop', [A.origin + '/shop'], B.origin + '/cardframe', A.origin, [C.origin, 'https://js.stripe.com']),                       // not on the list
     await direct(A.origin + '/shop', [], B.origin + '/cardframe', A.origin, [B.origin], 'a-word-nobody-handed-down')];                                                                  // never handed the word: not the frame with the cursor
   check('asked directly, the payment frame itself refuses when it is not directly below the page, when the page above is not the allowed site, when its address is not on the list, and when it was not handed the word; handed all four, it types', asked.join() === `deep,deep,site,unlisted ${B.origin},no` && control === 'ok cc-number' && controlSaw === MARK && ![...C.saw.values()].includes(MARK), `${asked.join()} / ${control}`);
+  // A frame that takes the cursor between the vault's look and its typing is not handed the value because it says it
+  // has the word: the value goes only to a document that has itself passed the look. (Second security read, 29 Dec: an
+  // unlisted frame that took the cursor in that gap was handed the number as an argument in 2 of 26 tries.) Made to
+  // happen every time here: the moment the payment frame hears the word of the look, the shop's page puts the cursor
+  // into another frame, one that is not on the list (the one that was held paused further up, from a third address).
+  const thiefTarget = (await list()).find(x => x.type === 'iframe' && x.url.startsWith(D.origin + '/cardframe'));
+  await inWorld(D.origin + '/cardframe', LISTEN);
+  await inTab(thiefTarget, js => js(`addEventListener('message', e => { if (e.data && e.data.take) { window.took = (window.took || 0) + 1; document.querySelector('[name=ccnum]').focus(); } }); true`));
+  await inTab(shop, js => js(`addEventListener('message', e => { if (e.data && e.data.steal) { window.stole = (window.stole || 0) + 1; const f = [...document.querySelectorAll('iframe')].find(x => x.src.startsWith(${JSON.stringify(D.origin)})); f.focus(); f.contentWindow.postMessage({ take: 1 }, '*'); } }); true`));
+  // The cursor has to move in the gap between the look and the typing (some tens of milliseconds, while the vault opens
+  // the sealed value): a little after the payment frame hears the look's word. How long "a little" is differs from run
+  // to run, so it is tried with several waits until one lands in the gap: the answer then names the other frame.
+  await inCard(`addEventListener('message', e => { if (e.data && typeof e.data.vault === 'string') window.words = (window.words || 0) + 1; if (e.data && typeof e.data.vault === 'string' && window.armed != null) { const d = window.armed; window.armed = null; setTimeout(() => parent.postMessage({ steal: 1 }, '*'), d); } }, true); true`);
+  const sawBD = JSON.stringify([...D.saw]), staged = []; let stolen = {};
+  for (const wait of [15, 30, 8, 45, 60, 22, 80, 4, 100, 38]) {
+    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`window.armed = ${wait}; 0`); stolen = await card(A.origin + '/shop', 'number'); staged.push(`${wait} ms: ${stolen.frame === D.origin ? 'in the gap' : stolen.result}`);
+    if (stolen.frame === D.origin) break;
+  }
+  const thief = JSON.parse(await inWorld(D.origin + '/cardframe', '() => globalThis.heard'));
+  check('a frame that took the cursor after the look is asked first, with no value, and refuses for itself: it is never handed the value, and nothing is typed in it', stolen.result === 'not_a_box' && stolen.frame === D.origin && thief.some(h => h[0] === 'framed') && !JSON.stringify(thief).includes(CARDNO) && JSON.stringify([...D.saw]) === sawBD, `${staged.join('; ')}; that frame was asked ${thief.filter(h => h[0] === 'framed').length} time(s); the value among it: ${JSON.stringify(thief).includes(CARDNO)}`);
   // Dropdowns in Chrome go by the same rules as in the vault's own browser (the two copies of that text are held
   // together here): a month list numbered from 0 in French is picked by place; a pick the page takes back, a choice in
   // a group that is switched off and a list that takes several are left alone. And clear=yes puts back the choice
@@ -501,7 +529,12 @@ try {
   const drops = await open(A.origin + '/drops'), dropIn = async (n, item, field, more = {}) => { await inTab(drops, js => js(`document.querySelector('[name=${n}]').focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/drops', item, field, ...more })).result; };
   const dropNow = () => inTab(drops, js => js(`['fr', 'back', 'grp', 'multi', 'ship', 'none', 'hold'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`));
   const picked7 = [await dropIn('fr', 'My card', 'expiry', { as: 'MM' }), await dropIn('back', 'My card', 'expiry', { as: 'MM' }), await dropIn('grp', 'My card', 'expiry', { as: 'MM' }), await dropIn('multi', 'My card', 'expiry', { as: 'MM' }), await dropIn('ship', 'Home', 'city'), await dropIn('none', 'Home', 'city'), await dropIn('hold', 'Home', 'city')], nowIn = await dropNow();
-  const unpick = async n => { await inTab(drops, js => js(`document.querySelector('[name=${n}]').focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/drops', clear: 'yes' })).result; }, unpicked7 = [await unpick('ship'), await unpick('none'), await unpick('hold')], thenIn = await dropNow();
+  // And the second list's: a choice the page rewrites in place, and a list that gets a new choice in front after the
+  // vault's pick (clear=yes still puts back the very choice that was there). (A list switched off by its fieldset can't
+  // have the cursor in a real browser, so that case is tried in the vault's own browser only: test/items.mjs.)
+  const more7 = [await dropIn('rew', 'My card', 'expiry', { as: 'MM' }), await dropIn('grow', 'Home', 'city')], grown = await inTab(drops, js => js(`document.querySelector('[name=grow]').value + '|' + document.querySelector('[name=rew]').value`));
+  const unpick = async n => { await inTab(drops, js => js(`document.querySelector('[name=${n}]').focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/drops', clear: 'yes' })).result; }, unpicked7 = [await unpick('ship'), await unpick('none'), await unpick('hold')], thenIn = await dropNow(), ungrown = await unpick('grow'), grownBack = await inTab(drops, js => js(`document.querySelector('[name=grow]').value`));
+  check('in Chrome too: a pick the page rewrites in place is not called filled; and clear=yes puts back the very choice that was there though the page added one in front', more7.join() === 'not_taken,filled' && grown === 'Pune|' && ungrown === 'cleared' && grownBack === 'Goa', `${more7} "${grown}" -> ${ungrown} "${grownBack}"`);
   check('in Chrome too: a month list numbered from 0 is picked by place; a pick taken back, a choice in a switched-off group and a list of several are left alone; clear=yes puts back the choice that was really there, and says when the page did not let go', picked7.join() === 'filled,not_taken,not_taken,not_a_box,filled,filled,filled' && nowIn === `${Number(EXP.slice(0, 2)) - 1}||||Pune|Pune|Pune`
     && unpicked7.join() === 'cleared,cleared,failed' && thenIn === `${Number(EXP.slice(0, 2)) - 1}||||Goa||Pune`, `${picked7} "${nowIn}" -> ${unpicked7} "${thenIn}"`);
   await local('/json/close/' + drops.id);

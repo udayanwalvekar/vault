@@ -38,7 +38,7 @@ For agents (the skill explains each step):
   vault fill tab=N ref=R doc="PAN card"         the vault types that document's number into a text box, on such a site
   vault fill in=chrome url=<the page> doc="PAN card"   the same in the owner's Chrome, into the box that has the cursor
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
-  printf '%s' '<number>' | vault docs number "Passport" --stdin   save the number the owner gave you, where none is saved
+  printf '%s' '<number>' | vault docs number "Passport" --stdin   save the number the owner gave you: only where none is saved AND the document is allowed on no site yet
   vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it: their Mac asks
                                                 for their fingerprint (tell them first what it is for)
   vault items                                   everything the owner saved that is not a login: documents, cards,
@@ -54,9 +54,10 @@ For agents (the skill explains each step):
   vault click tab=N ref=R sure=owner-asked-to-pay|not-paying   after spends_money: a press on a site where the vault
                                                 typed a card in the last half hour (also: press, choose, attach, login)
   vault items add "Home address" --category Address   where there is no terminal: a new item, with nothing in its
-                                                fields yet (no Touch ID); never one under a name that is there
-  printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you, where none is
-                                                saved and the item is allowed on no site yet
+                                                fields yet (no Touch ID); never one under a name that is there. In an
+                                                installed Terminal the same line is the owner's: Touch ID, then its prompts
+  printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you: only where
+                                                none is saved AND the item is allowed on no site yet (both; else the owner's)
   vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"   a new category, or new
                                                 fields on one (a field: name, then :number, :date or :month, and :hidden).
                                                 Where there is no terminal it needs no Touch ID, and is marked as added
@@ -152,8 +153,8 @@ function mayAsk(args, asked = false, word = args[0]) {   // word: the command as
   if (asked || inTerminal()) return true;
   console.error(`vault: "vault ${word}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
     + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it signs in, or says why not (no_login, which_account, other_way, owner_only).' : '')
-    + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
-    + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
+    + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet and is allowed on no site yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
+    + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet, of an item that is allowed on no site yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
     + (args[0] === 'frames' ? '\nAn agent never adds a frame. Give the owner the reply line of the answer that named the frame, as it is, and let them decide whether that address is their shop\'s payment company.' : '')
     + (args[0] === 'categories' ? '\nAn agent adds a category, or fields to one, with no Touch ID: vault categories add "<name>" "<field>" ... (without --pays; it is then marked as added by an agent, and counts as one that can pay until the owner says it cannot). Saying that one can pay or cannot, and removing one, are the owner\'s.' : '')
     + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
@@ -401,6 +402,12 @@ async function docsCommand([action, ...args], word = 'docs') {
     const byHand = `The owner can run it in their own Terminal: vault ${word} allow ${/^[\w.:\/-]+$/.test(site) ? site : q(site)} ${names.map(q).join(' ')}${flags.for === undefined ? '' : ' --for ' + q(flags.for)}`;
     const blind = flags.asked && !inTerminal();
     if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
+    // The first run of this line by an agent only answers: what to say to the owner before anything is on their screen.
+    // The same line run again within ten minutes goes on to the fingerprint and Vault's window (gateway: docs "asking").
+    if (flags.asked && names.join() !== 'off') {
+      const t = await ask({ cmd: 'docs', action: 'asking', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, site, names: names.join('\n'), whose: flags.for });   // one name a line: a request holds plain words only
+      if (t && t.told === false) { console.log(JSON.stringify({ result: 'tell_first', say_first: t.say_first, why: 'Nothing was asked of the owner yet, and nothing is on their screen. Write the say_first line to them now, as it is, as a message of your own. Then run this same line once more, within ten minutes: that run brings up their fingerprint prompt and Vault\'s window' })); return 0; }
+    }
     const code = owner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
     // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
     // 3: the owner pressed Don't allow. 2: the vault itself refused, and said why (a name it does not have). Anything
@@ -522,7 +529,7 @@ function docsText(out) {
   const lines = list.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name)).map(d => {
     const paper = d.category === 'Document', more = (d.fields_saved || []).filter(f => !(paper && f === 'number')), byAgent = (d.fields_saved_by_agent || []).filter(f => !(paper && f === 'number'));
     return `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${paper ? `${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${more.length ? ', also saved: ' + names(more) : ''}${(d.fields_missing || []).filter(f => f !== 'number').length ? '; not yet: ' + names(d.fields_missing.filter(f => f !== 'number')) : ''}`
-      : `(${clean(d.category)})${d.files ? `  ${d.files} file${d.files === 1 ? '' : 's'}` : ''}  ${more.length ? 'saved: ' + names(more) : 'nothing saved yet'}${d.fields_missing?.length ? '; not yet: ' + names(d.fields_missing) : ''}`}`
+      : `(${clean(d.category)})${d.files ? `  ${d.files} file${d.files === 1 ? '' : 's'}` : ''}  ${more.length ? 'saved: ' + names(more) : 'nothing saved yet'}${d.fields_missing?.length ? '; not yet: ' + names(d.fields_missing) : ''}${d.category_missing ? '; its category is not in the list any more, so its fields can\'t be shown (vault categories)' : ''}`}`
       + `${byAgent.length ? `; saved by an agent (check: vault ${word} open): ${names(byAgent)}` : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? `\n    ${paper ? 'agents may upload it, or have its number typed, on' : 'Vault may type it into forms on'}: ` + d.use_on.map(clean).join(', ') : ''}`;
   });
   return lines.join('\n') + `\n\nOpen one with: vault ${word} open "<name>" (asks for your Touch ID or password).\n`;

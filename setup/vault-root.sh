@@ -419,6 +419,28 @@ EOW
   categories)   # categories add <pays|cannot|-> <name> <field>... | remove <name>: a category of your own; saying one can pay or cannot, and removing one, are yours
     { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... [--pays | --cannot-pay]   (or: remove \"<name>\")"
     [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault categories $1 in your own Terminal"
+    if [ "$1" = add ] && [ "$2" = cannot ]; then
+      # Saying that a category cannot pay takes a guard off (the stop before paying, the short time in your Chrome), and a
+      # program with a terminal of its own can type this line. So after the fingerprint Vault itself shows you the
+      # category by name and waits for your Allow.
+      shown=$(printf '%s' "$3" | LC_ALL=C tr -d '\000-\037\177')
+      [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was changed." >&2; exit 4; }
+      answer=$(launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$shown" 2>/dev/null <<'EOC' || echo failed
+on run argv
+	set msg to "Vault was asked to stop treating what is saved in this category as something that can pay:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "After that, Vault no longer stops an agent before a button is pressed once something from it was typed, and types it in your Chrome for as long as it is allowed. An item that holds a card number stays one that can pay all the same. Press Allow only if you asked for this."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOC
+)
+      case "$answer" in
+        Allow) ;;
+        "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was changed." >&2; exit 3 ;;
+        *) echo "vault: Vault's window got no Allow. Nothing was changed." >&2; exit 4 ;;
+      esac
+    fi
     admin categories "$@"
     ;;
   import)
