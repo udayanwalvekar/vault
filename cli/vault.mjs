@@ -44,7 +44,7 @@ For agents (the skill explains each step):
   vault items                                   everything the owner saved that is not a login: documents, cards,
                                                 addresses..., each with its category and the names of its fields
   vault categories                              the categories, and what kind each field is
-  vault fill tab=N ref=R item="HDFC card" field="expiry" [as=MM/YY]   the vault types that one field into a box (or
+  vault fill tab=N ref=R item="Main card" field="expiry" [as=MM/YY]   the vault types that one field into a box (or
                                                 picks it in a dropdown), on a site the owner allowed for that item
   vault fill in=chrome url=<the page> item="Home address" field="city"   the same in the owner's Chrome; also when the
                                                 box sits in a payment company's frame on that page (url= the shop's page)
@@ -87,10 +87,10 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
                                Vault type their numbers into its forms
   vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
-  vault items add "HDFC card" --category Card   save a card, an address or anything else in a category: it asks for
+  vault items add "Main card" --category Card   save a card, an address or anything else in a category: it asks for
                                each field in turn (Enter skips one); vault items lists what you have
-  vault items set "HDFC card" [field]   type one field again, or every field that has nothing saved yet
-  vault items open | allow | remove   as for documents: vault items allow https://shop.example "HDFC card"
+  vault items set "Main card" [field]   type one field again, or every field that has nothing saved yet
+  vault items open | allow | remove   as for documents: vault items allow https://shop.example "Main card"
   vault categories add "Loyalty card" "number:number:hidden" "tier" [--pays]   a category of your own (your agents
                                can add one for you too); --pays: its items can pay, so Vault looks twice before a
                                button is pressed while one is in a form
@@ -345,12 +345,12 @@ function codesCommand(rest) {
 async function docsCommand([action, ...args], word = 'docs') {
   const owner = (a, o = {}) => asOwner(a, { ...o, word });   // what it refuses, it refuses under the word that was typed
   const usage = word === 'items' ? 'usage: vault items                        everything you saved that is not a login, by name\n'
-    + '       vault items add "HDFC card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...]\n'
-    + '       vault items set "HDFC card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
-    + '       printf \'%s\' \'<value>\' | vault items set "HDFC card" "name on card" --stdin   (an agent, where none is saved)\n'
-    + '       vault items open "HDFC card" [--for <company>]\n'
-    + '       vault items allow https://site.example "HDFC card" ["Home address" ...] [--for <company>]   (or: off)\n'
-    + '       vault items remove "HDFC card" [--for <company>]\n'
+    + '       vault items add "Main card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...]\n'
+    + '       vault items set "Main card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
+    + '       printf \'%s\' \'<value>\' | vault items set "Main card" "name on card" --stdin   (an agent, where none is saved)\n'
+    + '       vault items open "Main card" [--for <company>]\n'
+    + '       vault items allow https://site.example "Main card" ["Home address" ...] [--for <company>]   (or: off)\n'
+    + '       vault items remove "Main card" [--for <company>]\n'
     + '       vault categories                   the categories and their fields; vault categories add makes a new one'
     : 'usage: vault docs                         your documents, by name\n'
     + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
@@ -417,7 +417,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   // saved yet. Yours: it asks for Touch ID, then for the value (a hidden field twice, at a prompt that shows nothing).
   if (action === 'set') {
     if (!pos.length || pos.length > 2 || flags.until !== undefined) return bad('set takes the item\'s name and one of its fields, or only the name for every field with nothing saved yet');
-    if (!pos[0].trim() || pos[0].length > 60 || pos[0] === '-' || (pos[1] !== undefined && (!pos[1].trim() || pos[1].length > 30))) return bad('give the item\'s name, like "HDFC card", and a field of up to 30 characters');
+    if (!pos[0].trim() || pos[0].length > 60 || pos[0] === '-' || (pos[1] !== undefined && (!pos[1].trim() || pos[1].length > 30))) return bad('give the item\'s name, like "Main card", and a field of up to 30 characters');
     if (!flags.stdin) return owner(['docs', 'set', whose, ...pos]);
     // From an agent the owner gave the value to: on standard input, straight to the vault, and only where none is saved.
     if (pos.length !== 2) return bad('--stdin needs the item\'s name and the field');

@@ -94,7 +94,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   } else list = addresses();
   if (!list.length) { say(`Chrome has no ${what} saved on this Mac.\n`); process.exit(0); }
   const one = what === 'cards' ? 'card' : 'address', category = what === 'cards' ? 'Card' : 'Address';
-  say(`Chrome has ${list.length} ${list.length === 1 ? one : what}. Give each a name you will know it by (like "${what === 'cards' ? 'HDFC card' : 'Home address'}"), or press Enter to leave it out.\n`);
+  say(`Chrome has ${list.length} ${list.length === 1 ? one : what}. Give each a name you will know it by (like "${what === 'cards' ? 'Main card' : 'Home address'}"), or press Enter to leave it out.\n`);
   let n = 0;
   for (const item of list) {
     if (item.unreadable) { say(`${item.shown}: Chrome's copy of its number could not be read, so it is left out.\n`); continue; }

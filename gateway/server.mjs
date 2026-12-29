@@ -511,7 +511,7 @@ const COMMANDS = {
     });
     attaching = run; return run;
   },
-  // vault fill tab=N ref=R item="HDFC card" field="expiry" [as=MM/YY] [for=<company>]: the vault types one saved field of
+  // vault fill tab=N ref=R item="Main card" field="expiry" [as=MM/YY] [for=<company>]: the vault types one saved field of
   // one of the owner's items into a box of the page, on a site the owner allowed for that item. doc= means item=, and
   // with no field= it is the number (vault fill doc="PAN card", as before there were fields). in=chrome url=<the page's
   // address>: the same in the owner's everyday Chrome, into the box that has the cursor on that page. clear=yes empties

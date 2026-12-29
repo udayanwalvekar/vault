@@ -298,7 +298,7 @@ EOS
     }
     case "${1:-}" in
       new)   # docs new <name> <whose|me> <until|-> <category> [file]...: vault items add --category, at the owner's Terminal
-        [ $# -ge 5 ] || fail "usage: vault items add \"HDFC card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD]"
+        [ $# -ge 5 ] || fail "usage: vault items add \"Main card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD]"
         you_here add
         name=$2 whose=$3 until=$4 kind=$5; shift 5
         if [ $# -gt 0 ]; then { printf '\n'; yours read "$@"; } | admin docs add "$name" "$whose" "$until" "$kind"
@@ -306,7 +306,7 @@ EOS
         fill_fields "$name" "$whose"
         ;;
       set)   # docs set <whose|-> <name> [field]: one field of an item, or every field of it that has nothing saved yet
-        { [ $# -eq 3 ] || [ $# -eq 4 ]; } || fail "usage: vault items set \"HDFC card\" [field] [--for <company>]"
+        { [ $# -eq 3 ] || [ $# -eq 4 ]; } || fail "usage: vault items set \"Main card\" [field] [--for <company>]"
         you_here set
         fill_fields "$3" "$2" "${4:-}"
         ;;
