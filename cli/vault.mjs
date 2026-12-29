@@ -59,6 +59,12 @@ For agents (the skill explains each step):
                                                 installed Terminal the same line is the owner's: Touch ID, then its prompts
   printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you: only where
                                                 none is saved AND the item is allowed on no site yet (both; else the owner's)
+  printf 'account number\\t<n>\\nIFSC\\t<code>\\n' | vault items add "Acme account" --category "Bank account" --for Acme
+      --owner-asked [--on https://bank.example] [--from "<where you took them>"]   somebody else's details, or
+                                                anything the owner did not tell you themselves: a whole new item, one
+                                                field a line (name, tab, value). Run it twice: tell_first, then their
+                                                fingerprint and Vault's window, which shows them every value. Nothing
+                                                is saved unless they press Save there
   vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"   a new category, or new
                                                 fields on one (a field: name, then :number, :date or :month, and :hidden).
                                                 Where there is no terminal it needs no Touch ID, and is marked as added
@@ -362,6 +368,7 @@ async function docsCommand([action, ...args], word = 'docs') {
     + '       vault items add "Main card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...] [--replace]\n'
     + '       vault items set "Main card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
     + '       printf \'%s\' \'<value>\' | vault items set "Main card" "name on card" --stdin   (an agent, where none is saved and the item is allowed nowhere yet)\n'
+    + '       printf \'<field>\\t<value>\\n...\' | vault items add "Acme account" --category "Bank account" --for Acme --owner-asked [--on https://site] [--from "<where>"]   (an agent: a whole new item for the owner to look at and save in Vault\'s window; run twice)\n'
     + '       vault items open "Main card" [--for <company>]\n'
     + '       vault items allow https://site.example "Main card" ["Home address" ...] [--for <company>]   (or: off)\n'
     + '       vault items remove "Main card" [--for <company>]\n'
@@ -503,7 +510,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   const forWhom = whose !== 'me' ? ' --for "' + clean(whose) + '"' : '';
   if (category === undefined) console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"${forWhom}`);
   else console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''} (${clean(r.category)})${r.files ? `, with ${r.files} file${r.files === 1 ? '' : 's'}` : ''}. Nothing is saved in its fields yet (${(r.fields || []).map(f => clean(f)).join(', ')}).\n`
-    + `The owner types them in their own Terminal: vault items set "${clean(name)}"${forWhom}\nA value the owner gave you in this chat goes in with: printf '%s' '<the value>' | vault items set "${clean(name)}" "<field>"${forWhom} --stdin`);
+    + `The owner types them in their own Terminal: vault items set "${clean(name)}"${forWhom}\nA value the owner gave you in this chat goes in with: printf '%s' '<the value>' | vault items set "${clean(name)}" "<field>"${forWhom} --stdin\nDetails that came from somebody else (a message, a mail, a file) are never saved that way: remove nothing, and propose them under a new name for the owner to look at, with vault items add "<name>" --category "${clean(r.category)}" --owner-asked (vault help has the line).`);
   return 0;
 }
 
