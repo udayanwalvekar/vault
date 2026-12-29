@@ -518,9 +518,18 @@ try {
   const sawBD = JSON.stringify([...D.saw]), staged = [], leftVault = () => readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"typing')).length; let stolen = {}, inGap = false;
   // Too early (the look named the other frame): wait longer. Too late (the card went into its own box): wait less.
   // A move still waiting from the try before is taken back first: it would land in this one.
+  // And each try starts only once the cursor is seen to be back in the card's own box: the page is put back where it
+  // was (it scrolls when the other frame takes the cursor, and the click goes by its place on the page), the box is
+  // given the cursor by the page's own script and clicked (a click alone did not take the cursor back from the other
+  // frame), and both the page and the frame are asked where the cursor is, until they say so. A click whose effect had
+  // not settled yet gave "wrong_page" on the first try and, after one "too early", "too early" on every later one
+  // (seen in the full suite, 30 Dec).
+  const inBox = async () => { for (let i = 0; i < 20; i++) { await inTab(shop, js => js(`scrollTo(0, 0); (f => f && f.focus())([...document.querySelectorAll('iframe')].find(x => x.src.startsWith(${JSON.stringify(B.origin)}))); 0`)); await inCard(`document.querySelector('[name=ccnum]').focus(); 0`).catch(() => {}); await inFrame(shop, ROW.ccnum);
+    const top = await inTab(shop, js => js(`String(document.activeElement && document.activeElement.src || '')`)), box = await inCard(`document.hasFocus() ? String(document.activeElement && document.activeElement.name) : ''`).catch(() => '');
+    if (String(top).startsWith(B.origin) && box === 'ccnum') return true; await sleep(100); } return false; };
   for (let lo = 0, hi = 400, wait = 60, tries = 0; tries < 30 && !inGap; tries++) {
-    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`clearTimeout(window.pending); window.armed = ${wait}; 0`); const before = leftVault(); stolen = await card(A.origin + '/shop', 'number');
-    const early = stolen.frame === D.origin && leftVault() === before; inGap = stolen.frame === D.origin && !early; staged.push(`${wait} ms: ${inGap ? 'in the gap' : early ? 'too early' : stolen.result}`);
+    await local('/json/activate/' + shop.id); const ready = await inBox(); await inCard(`clearTimeout(window.pending); window.armed = ${wait}; 0`); const before = leftVault(); stolen = await card(A.origin + '/shop', 'number');
+    const early = stolen.frame === D.origin && leftVault() === before; inGap = stolen.frame === D.origin && !early; staged.push(`${wait} ms: ${inGap ? 'in the gap' : early ? 'too early' : stolen.result}${ready ? '' : ' (the cursor was not in the card\'s box)'}`);
     // (on a busy Mac the look alone can take longer than any wait tried so far: then the range grows upward)
     if (early) { lo = wait; if (hi - lo < 6) hi = Math.min(hi * 2, 4000); } else { hi = wait; if (hi - lo < 6) lo = 0; } wait = Math.max(1, Math.round((lo + hi) / 2 + (tries % 3 - 1) * 3));
   }
