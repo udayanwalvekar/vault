@@ -161,7 +161,7 @@ export class Store {
       catch { throw new Error(`the number saved for "${name}" could not be read, so nothing was replaced. Add --number and type it again`); }
     }
     // Its other fields stay with it the same way (a card's expiry, an address's lines), each still marked as the owner's or an agent's.
-    const fields = {};
+    const fields = Object.create(null);
     for (const k of Object.keys(old?.fields || {})) {
       try { fields[k] = (await exec(['get', this.dir, DOCNAME(old.id), FIELD(k)])).toString('utf8'); }
       catch { throw new Error(`what is saved under "${name}" could not be read, so nothing was replaced`); }
@@ -181,7 +181,7 @@ export class Store {
     const files = [];
     for (const [i, f] of d.files.entries()) files.push({ ...f, data: await exec(['get', this.dir, DOCNAME(d.id), 'file ' + i], '', DOC_BUFFER) });
     const number = d.number ? (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8') : '';
-    const fields = {}; for (const k of Object.keys(d.fields || {})) fields[k] = (await exec(['get', this.dir, DOCNAME(d.id), FIELD(k)])).toString('utf8');
+    const fields = Object.create(null); for (const k of Object.keys(d.fields || {})) fields[k] = (await exec(['get', this.dir, DOCNAME(d.id), FIELD(k)])).toString('utf8');
     return { files, number, fields };
   }
   // Only the files, for the gateway to hand to its own browser (vault attach). page: 1-based, or all of them.
@@ -204,7 +204,9 @@ export class Store {
     return (await exec(['get', this.dir, DOCNAME(d.id), FIELD(name)])).toString('utf8');
   }
   // Is anything saved for that field? In docs.json a field is a name (in small letters) and who saved it, never a value.
-  hasField(d, name) { return alike(name, 'number') ? !!d.number : !!d.fields?.[name.toLowerCase()]; }
+  // Only what the item itself holds counts: a field called "constructor" is not saved because every object has one.
+  hasField(d, name) { return alike(name, 'number') ? !!d.number : !!d.fields && Object.hasOwn(d.fields, name.toLowerCase()); }
+  fieldBy(d, name) { return d.fields && Object.hasOwn(d.fields, name.toLowerCase()) ? d.fields[name.toLowerCase()]?.by : undefined; }
   // Saved or changed by the owner; or put in by an agent where there was none, which is remembered like a number's.
   async setField(d, name, value, byAgent = false) {
     if (alike(name, 'number')) return this.setDocNumber(d, value, byAgent);
@@ -217,38 +219,59 @@ export class Store {
   // (categories.json) and the owner's own (categories.json in the vault folder: names and kinds of field, never a value).
   // The owner's file adds categories, and adds fields to one Vault starts with; it never takes a field away.
   // A damaged file reads as none of the owner's for a look, but stops a save, so saving can never drop what was there.
-  ownCategories(strict = false) { const f = join(this.dir, 'categories.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { if (strict) throw new Error('the list of your categories (categories.json) is damaged, so nothing was changed'); return []; } }
+  // Its shape is checked too (a list of names, each with a list of named fields): a file that parses but is something
+  // else must not stop an ordinary document from being listed, opened or typed.
+  ownCategories(strict = false) {
+    const f = join(this.dir, 'categories.json'), bad = () => { if (strict) throw new Error('the list of your categories (categories.json) is damaged, so nothing was changed'); return []; };
+    let list; try { list = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { return bad(); }
+    const ok = c => c && typeof c === 'object' && typeof c.name === 'string' && c.name && Array.isArray(c.fields) && c.fields.every(x => x && typeof x === 'object' && typeof x.name === 'string' && x.name);
+    return Array.isArray(list) && list.every(ok) ? list : bad();
+  }
   categories() {
     const own = this.ownCategories(), mine = n => own.find(c => alike(c.name, n));
-    return [...STARTER.map(s => ({ ...s, fields: [...s.fields, ...(mine(s.name)?.fields || []).filter(f => !s.fields.some(x => alike(x.name, f.name)))], ...(mine(s.name)?.pays ? { pays: true } : {}), starter: true })),
+    return [...STARTER.map(s => ({ ...s, fields: [...s.fields, ...(mine(s.name)?.fields || []).filter(f => !s.fields.some(x => alike(x.name, f.name)))], ...(mine(s.name)?.pays === true ? { pays: true } : {}), starter: true })),
       ...own.filter(c => !STARTER.some(s => alike(s.name, c.name)))];
   }
   category(name) { return this.categories().find(c => alike(c.name, name)) || null; }
+  // Can its items pay? The owner said so (pays), or an agent made the category and the owner has not said that it can't:
+  // an agent that files a card under a category of its own would otherwise switch off the stop before paying for it.
+  canPay(c) { return c?.pays === true || (c?.by === 'agent' && c?.pays !== false); }
   // An item's category. One whose category is gone from the list (a damaged file) has no fields until it is back.
   kindOf(d) { return this.category(d.kind || 'Document') || { name: d.kind, fields: [] }; }
   // A new category, or new fields on one that is there. A field that is there stays as it is.
-  addCategory({ name, fields, pays = false, byAgent = false }) {
+  addCategory({ name, fields, pays, byAgent = false }) {   // pays: true or false when the owner said so, else nothing
     const own = this.ownCategories(true), had = this.category(name), fresh = fields.filter(f => !had?.fields.some(x => alike(x.name, f.name)));
     let e = own.find(c => alike(c.name, name));
     if (!e) { e = { name: had?.name || name, fields: [], added: new Date().toISOString(), ...(byAgent && !had ? { by: 'agent' } : {}) }; own.push(e); }
-    e.fields.push(...fresh.map(f => ({ ...f, ...(byAgent && had ? { by: 'agent' } : {}) }))); if (pays) e.pays = true;
+    e.fields.push(...fresh.map(f => ({ ...f, ...(byAgent && had ? { by: 'agent' } : {}) }))); if (pays !== undefined) e.pays = pays;
     saveList(join(this.dir, 'categories.json'), own);
     return { created: !had, added: fresh.map(f => f.name), category: this.category(name) };
   }
   // Payment companies' form frames (vault frames): the addresses where a shop's card boxes really sit, one level below
   // the shop's page. The ones Vault starts with (payment-frames.json) and the owner's own (frames.json in the vault
   // folder), which only the owner adds to. shared: checkout addresses that every shop of a payment company uses.
-  ownFrames(strict = false) { const f = join(this.dir, 'frames.json'); try { return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { if (strict) throw new Error('the list of your payment frames (frames.json) is damaged, so nothing was changed'); return []; } }
-  frames() { return [...new Set([...PAYMENT.frames, ...this.ownFrames()])]; }
+  ownFrames(strict = false) {
+    const f = join(this.dir, 'frames.json'), bad = () => { if (strict) throw new Error('the list of your payment frames (frames.json) is damaged, so nothing was changed'); return []; };
+    let list; try { list = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []; } catch { return bad(); }
+    return Array.isArray(list) && list.every(x => x && typeof x === 'object' && typeof x.frame === 'string' && typeof x.on === 'string') ? list : bad();
+  }
+  // The frames that count on one shop's pages: the ones Vault starts with (on every shop an item is allowed on), and the
+  // ones the owner added for that shop alone ({ frame, on }: an address the owner vouched for once, for one shop).
+  frames(shop) { return [...new Set([...PAYMENT.frames, ...this.ownFrames().filter(x => x.on === shop).map(x => x.frame)])]; }
+  starterFrames() { return [...PAYMENT.frames]; }
   startsWith(origin) { return PAYMENT.frames.includes(origin); }
   sharedCheckout(origin) { return PAYMENT.shared.includes(origin); }
   sharedCheckouts() { return [...PAYMENT.shared]; }
-  addFrame(origin) { const own = this.ownFrames(true); if (!own.includes(origin)) saveList(join(this.dir, 'frames.json'), [...own, origin]); }
-  dropFrame(origin) { const own = this.ownFrames(true), left = own.filter(o => o !== origin); if (left.length !== own.length) saveList(join(this.dir, 'frames.json'), left); return own.length - left.length; }
+  addFrame(frame, on) { const own = this.ownFrames(true); if (!own.some(x => x.frame === frame && x.on === on)) saveList(join(this.dir, 'frames.json'), [...own, { frame, on, added: new Date().toISOString() }]); }
+  dropFrame(frame, on) { const own = this.ownFrames(true), left = own.filter(x => !(x.frame === frame && (!on || x.on === on))); if (left.length !== own.length) saveList(join(this.dir, 'frames.json'), left); return own.length - left.length; }
   removeCategory(name) { const own = this.ownCategories(true), left = own.filter(c => !alike(c.name, name)); saveList(join(this.dir, 'categories.json'), left); return own.length - left.length; }
   // The sites a document may be uploaded on, or have its number typed on. Owner only.
-  allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) d.sites = [...new Set([...(d.sites || []), origin])]; this.saveDocs(list); }
-  stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; n++; } if (n) this.saveDocs(list); return n; }
+  // yes: when the owner last said Allow for this item on each site. An item that can pay is typed in the owner's own
+  // Chrome only for a short while after it (gateway/server.mjs PAY_FRESH_MS); everything else goes by sites alone.
+  allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) { d.sites = [...new Set([...(d.sites || []), origin])]; d.yes = { ...d.yes, [origin]: Date.now() }; } this.saveDocs(list); }
+  stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; if (d.yes) { delete d.yes[origin]; if (!Object.keys(d.yes).length) delete d.yes; } n++; } if (n) this.saveDocs(list); return n; }
+  // How long ago that was, in ms: endless when no time was kept (allowed before times were kept) or the clock went back.
+  yesAge(d, origin) { const at = d.yes && Object.hasOwn(d.yes, origin) ? d.yes[origin] : null, age = Date.now() - at; return typeof at === 'number' && age >= 0 ? age : Infinity; }
   async removeDoc(d) { this.saveDocs(this.docs().filter(x => x.id !== d.id)); await this.dropDocRecords(d); }
   async dropDocRecords(d) {
     for (const i of d.files.keys()) { try { await exec(['del', this.dir, DOCNAME(d.id), 'file ' + i]); } catch {} }

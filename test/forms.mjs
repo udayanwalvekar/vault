@@ -72,6 +72,7 @@ const PAGES = other => ({
     <label>Security code <input name="cvc" type="password" autocomplete="cc-csc" maxlength="4"></label>
     <label><input type="checkbox" name="keep"> Save this card</label><button type="button" onclick="d.hidden = !d.hidden">Show order details</button><p id="d" hidden>1 x Notebook</p>
     <button type="button" onclick="for (const n of ['ccname', 'ccnum', 'ccexp', 'cvc']) { const b = this.form.elements[n]; b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); }">Use another card</button>
+    <button type="button" onclick="location = '/review'">Continue to review</button>
     <button type="submit">Pay 499</button></form>`),
   // An older checkout: the expiry as two dropdowns, built the four ways they come (a number with the month's name,
   // the month's name alone, a bare number; a year of four digits and one of two).
@@ -95,8 +96,9 @@ const PAGES = other => ({
     <button type="submit">Deliver here</button></form>`),
   // A payment company's form, as a shop shows it in a frame: card number, an expiry that puts in its own " / ", a
   // security code, an address line that suggests as you type, and a search box. Each at a fixed place, so a test can
-  // click it from the page above.
-  '/cardframe': page('Card form', `<form method="post" action="/cardframe">${[['ccnum', 'Card number', ''], ['ccexp', 'Expiry', `maxlength="7" oninput="const d = this.value.replace(/\\D/g, '').slice(0, 4); this.value = d.length > 2 ? d.slice(0, 2) + ' / ' + d.slice(2) : d"`], ['cvc', 'Security code', 'type="password" maxlength="4"'], ['addr', 'Address line 1', 'role="combobox" aria-autocomplete="list"'], ['find', 'Search', 'type="search"']]
+  // click it from the page above. As on the real ones, each card box says what it is for in the web's own words, and
+  // the cursor moves on to the expiry by itself once the number is full.
+  '/cardframe': page('Card form', `<form method="post" action="/cardframe">${[['ccnum', 'Card number', `autocomplete="cc-number" oninput="if (this.value.replace(/\\D/g, '').length === 16) this.form.elements.ccexp.focus()"`], ['ccexp', 'Expiry', `autocomplete="cc-exp" maxlength="7" oninput="const d = this.value.replace(/\\D/g, '').slice(0, 4); this.value = d.length > 2 ? d.slice(0, 2) + ' / ' + d.slice(2) : d"`], ['cvc', 'Security code', 'type="password" autocomplete="cc-csc" maxlength="4"'], ['addr', 'Address line 1', 'role="combobox" aria-autocomplete="list" autocomplete="disabled"'], ['find', 'Search', 'type="search"']]
     .map(([n, label, more], i) => `<input name="${n}" aria-label="${label}" ${more} style="position:absolute;left:10px;top:${10 + 40 * i}px;width:200px;height:24px">`).join('')}</form>`),
   // A shop's checkout: the name on the card is a box of the shop's own page, the card boxes sit in the payment company's
   // frame (another address), directly below the page. Then the same frame one level too deep: inside a frame of the
@@ -104,6 +106,43 @@ const PAGES = other => ({
   '/shop': page('Shop checkout', `<label>Name on card <input name="ccname"></label><iframe src="${other()}/cardframe" style="position:absolute;left:0;top:200px;width:400px;height:220px;border:0"></iframe>`),
   '/shopdeep': page('Shop, framed', `<iframe src="/shop" style="position:absolute;left:0;top:0;width:500px;height:500px;border:0"></iframe>`),
   '/shopwrap': page('Shop, with another site in between', `<iframe src="${other()}/shop" style="position:absolute;left:0;top:0;width:500px;height:500px;border:0"></iframe>`),
+  // The step after the card, as most checkouts have it: no box at all, one button that places the order.
+  '/review': page('Check your order', `<p>1 x Notebook, 499</p><form method="post" action="/review"><button type="submit">Place order</button></form><button type="button" onclick="n.hidden = !n.hidden">Show the delivery note</button><p id="n" hidden>Leave it at the door</p>`),
+  // A checkout that draws a picture of the card and repeats on it what is typed, in its own way: the number in groups
+  // of four, the name in capitals, the expiry and the security code after a few words.
+  '/cardpicture': page('Card', `<form method="post" action="/cardpicture"><label>Name on card <input name="ccname"></label><label>Card number <input name="ccnum" maxlength="19"></label>
+    <label>Expiry <input name="ccexp" maxlength="7"></label><label>Security code <input name="cvc" maxlength="4"></label><button type="submit">Pay</button></form>
+    <div aria-label="Your card"><p id="pn">•••• •••• •••• ••••</p><p id="ph">YOUR NAME</p><p id="pe">VALID THRU MM/YY</p><p id="pc">CVV •••</p><p>Notebook, 499</p></div>
+    <script>const q = n => document.querySelector('[name=' + n + ']'); addEventListener('input', () => { pn.textContent = (q('ccnum').value.replace(/\D/g, '').match(/.{1,4}/g) || []).join(' ');
+      ph.textContent = q('ccname').value.toUpperCase(); pe.textContent = 'VALID THRU ' + q('ccexp').value; pc.textContent = 'CVV ' + q('cvc').value; });</script>`),
+  // A form that sends itself the moment its last box is full, with no button pressed.
+  '/autopay': page('Quick pay', `<form method="post" action="/autopay"><label>Card number <input name="ccnum"></label><label>Security code <input name="cvc" maxlength="4" oninput="if (this.value.length === 4) this.form.submit()"></label></form>`),
+  // A checkout where things other than a button send the form: a dropdown that sends it on a choice, a box that asks for
+  // the password again, and a Pay button beside them.
+  '/choosepay': page('Pay in parts', `<form method="post" action="/choosepay"><label>Card number <input name="ccnum"></label>
+    <label>Instalments <select name="emi" onchange="this.form.submit()"><option value="">Pay in</option><option value="1">1 payment</option><option value="3">3 payments</option></select></label>
+    <label>Confirm with your password <input name="pw" type="password"></label><button type="submit">Pay in parts</button></form>`),
+  // Dropdowns that are easy to get wrong. A month list numbered from 0 with French names; the same with English names;
+  // one numbered from 0 whose choices show those very numbers (is "7" July or August? not to be guessed); one that
+  // shows other words than its markup holds (a label on each choice); a choice inside a group that is switched off; a
+  // list the page puts back at once; a list that takes several choices; a French list numbered neither from 0 nor from 1
+  // (every month's number is there, under another month's name). And three for clear=yes: a list whose choice the page's script had set, one with no choice at all,
+  // and one that does not let go of the vault's pick.
+  '/drops': page('Dropdowns', `<form method="post" action="/drops">
+    <label>Mois <select name="fr"><option value="">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select></label>
+    <label>From nought <select name="en0"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select></label>
+    <label>Bare noughts <select name="zero"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="${i}">${i}</option>`).join('')}</select></label>
+    <label>Labelled <select name="lab"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="L${i + 1}" label="${m}">${MONTHS[(i + 1) % 12]}</option>`).join('')}</select></label>
+    <label>Grouped <select name="grp"><option value="">Month</option><optgroup label="This year" disabled>${MONTHS.map((m, i) => `<option value="g${i + 1}">${m}</option>`).join('')}</optgroup></select></label>
+    <label>Taken back <select name="back" onchange="this.selectedIndex = 0"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="b${i + 1}">${m}</option>`).join('')}</select></label>
+    <label>Several <select name="multi" multiple size="3">${MONTHS.map((m, i) => `<option value="x${i + 1}">${m}</option>`).join('')}</select></label>
+    <label>Mois décalés <select name="part"><option value="">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${(i + 11) % 12 + 1}">${m}</option>`).join('')}</select></label>
+    <label>Ship to <select name="ship" id="ship"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
+    <label>Pick up at <select name="none" id="none"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
+    <label>Sticky <select name="hold" onchange="if (this.dataset.on) this.value = 'Pune'; if (this.value === 'Pune') this.dataset.on = 1"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
+    <button type="submit">Send</button></form><script>ship.value = 'Goa'; none.selectedIndex = -1;</script>`),
+  // A page that asks to let an app into the account (its address says so, as such pages do) and has a card box as well.
+  '/oauth/authorize': page('Authorize Northwind', `<p>Northwind wants access to your account.</p><form method="post" action="/oauth/authorize"><label>Card number <input name="ccnum"></label><button type="submit">Continue</button></form>`),
   // A page that prints back what is typed, as a "check your details" page does.
   '/echo': page('Echo', `<label>ID number <input name="id" oninput="o.textContent = 'You typed: ' + this.value"></label><p id="o"></p>`),
 });
@@ -120,7 +159,7 @@ export function startForms(other = () => '', port = 0) {
       if (req.method === 'POST') { posts.push({ path, fields: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page('Received', '<p>Thank you.</p>')); }
       // The payment company's form asks for a process of its own (as a frame from another site gets by itself; these fake
       // sites differ only by their port, which Chrome would otherwise put in one process).
-      res.writeHead(200, { 'content-type': 'text/html', ...(path === '/cardframe' ? { 'origin-agent-cluster': '?1' } : {}) }); res.end(pages()[path] || page('Hello', '<p>Nothing here.</p>'));
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(path === '/cardframe' ? { 'origin-agent-cluster': '?1' } : {}) }); res.end(pages()[path] || page('Hello', '<p>Nothing here.</p>'));
     });
   });
   return new Promise(done => server.listen(port, '127.0.0.1', () => done({ origin: `http://127.0.0.1:${server.address().port}`, saw, asked, posts, close: () => server.close() })));

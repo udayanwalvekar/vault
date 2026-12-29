@@ -15,6 +15,9 @@ const keep = () => chrome.storage.session.set({ mine: [...mine], working, left }
 const back = (async () => { const was = await chrome.storage.session.get(['mine', 'working', 'left']); left = was.left ?? null; for (const t of was.mine || []) mine.add(t); if (was.working != null) await REQUESTS.done({ tab: was.working, close: true }); })().catch(() => {});
 // The owner went to look at one: it is theirs from then on, and the add-on never closes it.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => { await back; if (mine.delete(tabId)) await keep(); });
+// A frame that the page handed a word to says so here (page.js): word -> who waits for it.
+const hearing = new Map();
+chrome.runtime.onMessage.addListener((m, from) => { if (from.id === chrome.runtime.id && from.tab && typeof m?.holds === 'string') hearing.get(m.holds)?.(from); });
 const inPage = async (tabId, fn, ...args) => {
   await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['page.js'] });
   const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: (f, a) => vault[f](...a), args: [fn, args] });
@@ -51,24 +54,33 @@ const REQUESTS = {
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
     if (at.length !== 1) return at.length ? 'many' : 'none';
     how ||= { kind: 'number', picks: [] }; value = look ? '' : String(value);
-    const said = await (clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, value, until, !!look, how));
+    // The shop's own page is first asked, with nothing of the owner's in the question, whether the box with the cursor is
+    // one of its own. Only then is the value handed to it. When the box sits in a payment company's frame, the shop's
+    // page never gets the value at all (it used to: review, 29 Dec). blank: how the value is to be put in, without the value.
+    const blank = { ...how, picks: [], ...(how.iso ? { iso: how.iso.replace(/\d/g, '0') } : {}), ...(how.month ? { month: 1 } : {}) };
+    const said = await (clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, '', until, true, blank));
+    if (!clear && !look && said === 'ok') return inPage(at[0].id, 'fill', origin, value, until, false, how);
     if (!Array.isArray(frames) || said !== (clear ? 'notmine' : 'frame')) return said;
-    const every = { tabId: at[0].id, allFrames: true }, word = crypto.randomUUID();
-    await chrome.scripting.executeScript({ target: every, files: ['page.js'] });
-    if (!(await inPage(at[0].id, 'point', word))) return said;
-    // Two steps, so the value is never handed into a frame it is not for (a shop's page has others: ads, counters).
-    // First every frame is asked, with no value, whether it holds the word. Then the value goes to that one frame
-    // alone, which checks everything again by itself in the step that types: nothing is taken on trust from the first.
-    for (let i = 0; i < 5; i++) {   // the word reaches the frame a moment after it is sent
-      const holding = (await chrome.scripting.executeScript({ target: every, func: w => vault.holds(w), args: [word] })).filter(r => r.result === true);
-      if (holding.length === 1) {
-        const [r] = await chrome.scripting.executeScript({ target: { tabId: at[0].id, frameIds: [holding[0].frameId] }, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
-        return r?.result && r.result !== 'no' ? r.result : said;
+    // The value is never handed into a frame it is not for (a shop's page has others: ads, counters), and no step waits
+    // on every frame of the tab: a frame that can't run a script just then (a browser tool holds each new frame for a
+    // moment) would stall the whole fill, and the vault would call Chrome closed. So the add-on's script is put into the
+    // frames without waiting for them, the page hands the word to the frame that has the cursor, and that frame says by
+    // itself that it has it. About a second is waited for that; then the value goes to that one frame alone, which
+    // checks everything again by itself in the step that types. If no frame answers, the answer is the page's own.
+    const tabId = at[0].id, word = crypto.randomUUID();
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['page.js'] }).catch(() => {});
+    let from = null; const heard = new Promise(y => hearing.set(word, y));
+    try {
+      for (let i = 0; i < 12 && !from; i++) {
+        if (!(await inPage(tabId, 'point', word))) return said;
+        from = await Promise.race([heard, sleep(90).then(() => null)]);
+        if (from && (from.tab?.id !== tabId || !(from.frameId > 0))) return said;
       }
-      if (holding.length > 1) return said;   // two frames claim it: neither gets anything
-      await sleep(60);
-    }
-    return said;
+    } finally { hearing.delete(word); }
+    if (!from) return said;
+    const run = chrome.scripting.executeScript({ target: from.documentId ? { tabId, documentIds: [from.documentId] } : { tabId, frameIds: [from.frameId] }, func: (f, a) => vault[f](...a), args: clear ? ['unframed', [word]] : ['framed', [word, origin, value, until, !!look, how, frames]] });
+    const r = await Promise.race([run, sleep(1500).then(() => null)]).catch(() => null);
+    return r?.[0]?.result && r[0].result !== 'no' ? r[0].result : said;
   },
   // Nothing the vault typed stays behind.
   async done({ tab, close }) {
@@ -92,7 +104,7 @@ async function connect() {
     let q; try { q = await open(line, m.data); } catch { return met === 'taken' ? end() : no(); }   // anything the vault did not seal for this add-on ends the line here
     if (q.op === 'hi') {
       met = 'taken'; chrome.storage.session.set({ no: false });
-      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version } }); chrome.storage.session.set({ up: true });
+      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version, fills: 2 } }); chrome.storage.session.set({ up: true });   // fills 2: this add-on knows items (any field, dropdowns, payment frames); one from before says nothing
       beat = setInterval(() => say({ beat: 1 }), 20000);   // keeps this worker awake
       // The vault was updated, and the files of the add-on with it: start again from them. Once for each version, so a
       // copy loaded from somewhere else doesn't go round and round.

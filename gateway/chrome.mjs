@@ -28,6 +28,9 @@ export class ChromeLine {
   }
   get paired() { try { return !!JSON.parse(readFileSync(this.file, 'utf8')).paired; } catch { return false; } }
   get up() { return !!this.live; }
+  // Does the add-on on the line know items (any field, dropdowns, payment frames, the two-step frame)? It says so when it
+  // answers the first hello ("fills"). One from before says nothing, and is given only a document's number the old way.
+  get items() { return (this.live?.fills || 1) >= 2; }
   start() { if (this.paired) this.listen().catch(() => setTimeout(() => this.start(), 5000).unref()); }   // another program may hold the port for now
 
   // Owner only. The code goes from the owner's terminal into the add-on's page: once, for 10 minutes, five tries.
@@ -74,6 +77,7 @@ export class ChromeLine {
       if (this.live !== c) {   // its first sealed words prove it is the paired add-on; an older line gives way
         this.live?.end(); this.live = c; this.strangers.delete(c);
       }
+      if (m.id === c.hi && m.ok && typeof m.ok === 'object') c.fills = Number(m.ok.fills) || 1;
       const w = this.waiting.get(m.id); if (w) { this.waiting.delete(m.id); m.failed ? w.no(new Error('Chrome could not do that step')) : w.yes(m.ok); }
       return;
     }
@@ -82,7 +86,7 @@ export class ChromeLine {
       if (!this.paired) return c.last('{"unpaired":true}');   // so the add-on asks for a new code
       this.key ??= this.store.unseal(...SECRET); this.key.catch(() => { this.key = null; });   // opened once: any program can say hello, often
       const mine = random(18); c.line = await lineKeys(await this.key, m.hello, mine, 'vault');
-      c.say(JSON.stringify({ hello: mine })); c.tell({ id: ++this.id, op: 'hi', version: ADDON_VERSION }); return;
+      c.say(JSON.stringify({ hello: mine })); c.tell({ id: c.hi = ++this.id, op: 'hi', version: ADDON_VERSION }); return;
     }
     const p = this.pending;
     if (m.pair && !c.step) {
@@ -205,8 +209,8 @@ async function fresh(store, { origin, username }) {   // a code about to run out
 // look: only ask whether there is such a tab and such a box, so the value stays in the vault until there is.
 // frames: the vault's list of payment companies' form frames. A box in one of those, directly below a page of the allowed
 // site, is typed into as well (the add-on checks all of that inside the frame: addon/page.js framed).
-export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames }) {
-  const on = line.live;
+// on: the add-on that was on the line when the look was made, so the look and the typing are of one add-on.
+export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames, on = line.live }) {
   for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
   return 'late';
 }

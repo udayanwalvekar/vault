@@ -47,13 +47,20 @@ For agents (the skill explains each step):
   vault fill tab=N ref=R item="Main card" field="expiry" [as=MM/YY]   the vault types that one field into a box (or
                                                 picks it in a dropdown), on a site the owner allowed for that item
   vault fill in=chrome url=<the page> item="Home address" field="city"   the same in the owner's Chrome; also when the
-                                                box sits in a payment company's frame on that page (url= the shop's page)
+                                                box sits in a payment company's frame on that page (url= the shop's page).
+                                                Click the box right before each fill. A card: only within 15 minutes of
+                                                the owner's own Allow for it on that site
   vault frames                                  the payment companies' form frames the vault types into there
-  vault click tab=N ref=R sure=owner-asked-to-pay|not-paying   after spends_money: a press while a card is in the form
-  vault items add "Home address" --category Address   a new item, with nothing in its fields yet (no Touch ID)
-  printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you, where none is saved
+  vault click tab=N ref=R sure=owner-asked-to-pay|not-paying   after spends_money: a press on a site where the vault
+                                                typed a card in the last half hour (also: press, choose, attach, login)
+  vault items add "Home address" --category Address   where there is no terminal: a new item, with nothing in its
+                                                fields yet (no Touch ID); never one under a name that is there
+  printf '%s' '<value>' | vault items set "Home address" "city" --stdin   one field the owner gave you, where none is
+                                                saved and the item is allowed on no site yet
   vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"   a new category, or new
-                                                fields on one (a field: name, then :number, :date or :month, and :hidden)
+                                                fields on one (a field: name, then :number, :date or :month, and :hidden).
+                                                Where there is no terminal it needs no Touch ID, and is marked as added
+                                                by an agent: it counts as one that can pay until the owner says not
 
 For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault add https://site.example you@example.com [label]   save one login (typed, never shown)
@@ -73,8 +80,9 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault share https://site.example off    stop that
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
   vault import --all           bring in every saved Chrome password, banks, email and social included
-  vault import cards           bring in the cards Chrome saved (with their security codes, where Chrome has them): it
-                               shows you each one by its last four digits and you give it a name, or skip it
+  vault import cards           bring in the cards Chrome saved on this Mac (with their security codes, where Chrome
+                               has them): it shows you each one by its last four digits and you give it a name, or
+                               skip it. At macOS's prompt press Allow, never Always Allow
   vault import addresses       the same for the addresses Chrome saved
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
@@ -88,15 +96,18 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault docs allow https://site.example off      stop that: no document goes to that site any more
   vault docs remove "PAN card" [--for <company>]
   vault items add "Main card" --category Card   save a card, an address or anything else in a category: it asks for
-                               each field in turn (Enter skips one); vault items lists what you have
+                               each field in turn (Enter skips one); vault items lists what you have. A name
+                               that is there is kept as it is; --replace files it again with new scans
   vault items set "Main card" [field]   type one field again, or every field that has nothing saved yet
   vault items open | allow | remove   as for documents: vault items allow https://shop.example "Main card"
-  vault categories add "Loyalty card" "number:number:hidden" "tier" [--pays]   a category of your own (your agents
-                               can add one for you too); --pays: its items can pay, so Vault looks twice before a
-                               button is pressed while one is in a form
+  vault categories add "Loyalty card" "number:number:hidden" "tier" [--pays | --cannot-pay]   a category of your
+                               own (your agents can add one for you too: theirs counts as able to pay until you
+                               say --cannot-pay); --pays: its items can pay, so Vault looks twice before a button is
+                               pressed after one was typed, and types one in your Chrome only after your fresh Allow
   vault categories remove "Loyalty card"   only while nothing is saved in it
-  vault frames add https://host   a payment company's form frame Vault may type into in your Chrome, on the shops you
-                               allowed an item on (vault frames lists the ones it knows); vault frames remove takes it back
+  vault frames add https://pay.example --on https://shop.example   a payment company's form frame Vault may type
+                               into in your Chrome, on that one shop (Vault's window shows both addresses first);
+                               vault frames lists the ones it knows, vault frames remove takes one of yours back
   vault unlock                 open the vault after someone ran "vault lock"
   vault nudges [on|off]        whether Vault reminds your agents to use it at a login page (no password needed)
   vault update                 update now (it also updates itself once a day)
@@ -144,7 +155,7 @@ function mayAsk(args, asked = false, word = args[0]) {   // word: the command as
     + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
     + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
     + (args[0] === 'frames' ? '\nAn agent never adds a frame. Give the owner the reply line of the answer that named the frame, as it is, and let them decide whether that address is their shop\'s payment company.' : '')
-    + (args[0] === 'categories' ? '\nAdding a category, or fields to one, needs no Touch ID: vault categories add "<name>" "<field>" ... (without --pays). Marking one as able to pay, and removing one, are the owner\'s.' : '')
+    + (args[0] === 'categories' ? '\nAn agent adds a category, or fields to one, with no Touch ID: vault categories add "<name>" "<field>" ... (without --pays; it is then marked as added by an agent, and counts as one that can pay until the owner says it cannot). Saying that one can pay or cannot, and removing one, are the owner\'s.' : '')
     + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
   return false;
 }
@@ -175,9 +186,10 @@ if (['docs', 'items'].includes(cmd) && rest.length) process.exit(await docsComma
 if (cmd === 'categories' && rest.length) process.exit(await categoriesCommand(rest));
 // vault frames add | remove <https://host> is the owner's; plain vault frames lists them for anyone.
 if (cmd === 'frames' && rest.length) {
-  let ok = false; try { const u = new URL(rest[1]); ok = u.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch {}
-  if (rest.length !== 2 || !['add', 'remove'].includes(rest[0]) || !ok) { console.error('usage: vault frames                       the payment companies\' form frames Vault knows\n       vault frames add https://host       (yours) one more, like https://js.stripe.com\n       vault frames remove https://host    (yours) take one of your own back'); process.exit(1); }
-  process.exit(asOwner(['frames', ...rest]));
+  const site = u => { try { const x = new URL(u); return x.protocol === 'https:' || process.env.VAULT_ALLOW_HTTP_LOCAL === '1'; } catch { return false; } };
+  const [action, frame, flag, shop] = rest, ok = ['add', 'remove'].includes(action) && site(frame) && (rest.length === 2 ? action === 'remove' : rest.length === 4 && flag === '--on' && site(shop));
+  if (!ok) { console.error('usage: vault frames                                              the payment companies\' form frames Vault knows\n       vault frames add https://pay.example --on https://shop.example   (yours) one more, for that one shop: Vault\'s window shows both\n       vault frames remove https://pay.example [--on https://shop.example]   (yours) take one of your own back'); process.exit(1); }
+  process.exit(asOwner(['frames', action, frame, shop || '-']));
 }
 // vault share <site> <port|off> is the owner's; vault share and vault share tab=N are for agents.
 if (cmd === 'share' && rest.length && !rest[0].startsWith('tab=')) {
@@ -345,9 +357,9 @@ function codesCommand(rest) {
 async function docsCommand([action, ...args], word = 'docs') {
   const owner = (a, o = {}) => asOwner(a, { ...o, word });   // what it refuses, it refuses under the word that was typed
   const usage = word === 'items' ? 'usage: vault items                        everything you saved that is not a login, by name\n'
-    + '       vault items add "Main card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...]\n'
+    + '       vault items add "Main card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...] [--replace]\n'
     + '       vault items set "Main card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
-    + '       printf \'%s\' \'<value>\' | vault items set "Main card" "name on card" --stdin   (an agent, where none is saved)\n'
+    + '       printf \'%s\' \'<value>\' | vault items set "Main card" "name on card" --stdin   (an agent, where none is saved and the item is allowed nowhere yet)\n'
     + '       vault items open "Main card" [--for <company>]\n'
     + '       vault items allow https://site.example "Main card" ["Home address" ...] [--for <company>]   (or: off)\n'
     + '       vault items remove "Main card" [--for <company>]\n'
@@ -438,7 +450,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   const paths = files.map(f => resolve(f));
   for (const p of paths) if (!existsSync(p)) return bad(`no file at ${p}`);
   // With a category, at your own Terminal: the item is made (or replaced), and each of its fields is asked for at once.
-  if (category !== undefined && (flags.number || flags.replace || (APP && inTerminal()))) return owner(['docs', 'new', name, whose, until, category, ...paths]);
+  if (category !== undefined && (flags.number || flags.replace || (APP && inTerminal()))) return owner(['docs', 'new', name, whose, until, category, flags.replace ? 'replace' : 'new', ...paths]);
   if (flags.number || flags.replace) return owner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
   // A new document goes straight to the vault, no Touch ID. So does any other new item, with nothing in its fields yet.
   const { readDocFiles } = await import('./docs-read.mjs');
@@ -464,17 +476,21 @@ async function docsCommand([action, ...args], word = 'docs') {
 // Saying that one can pay (--pays), and removing one, are yours.
 async function categoriesCommand([action, ...args]) {
   const usage = 'usage: vault categories                    the categories and their fields\n'
-    + '       vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier" [--pays]\n'
+    + '       vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier" [--pays | --cannot-pay]\n'
     + '                                           a field is a name, then if needed :number, :date or :month, and :hidden.\n'
-    + '                                           On a category that is there, it adds the new fields. --pays is yours\n'
+    + '                                           On a category that is there, it adds the new fields. --pays and\n'
+    + '                                           --cannot-pay are yours (one an agent added counts as able to pay until you say)\n'
     + '       vault categories remove "Loyalty card"   (yours; only while nothing is saved in it)';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
   if (!['add', 'remove'].includes(action)) return bad(action ? `no "categories ${action}"` : '');
-  const pays = args.includes('--pays'), pos = args.filter(a => a !== '--pays'), odd = pos.find(a => a.startsWith('--')); if (odd) return bad(`no option ${odd}`);
+  const pays = args.includes('--pays'), cannot = args.includes('--cannot-pay'), pos = args.filter(a => a !== '--pays' && a !== '--cannot-pay'), odd = pos.find(a => a.startsWith('--')); if (odd) return bad(`no option ${odd}`);
+  if (pays && cannot) return bad('--pays or --cannot-pay, not both');
   const [name, ...specs] = pos;
   if (!name || !name.trim() || name.length > 30) return bad('give the category a name of up to 30 characters, like "Loyalty card"');
-  if (action === 'remove') return specs.length || pays ? bad('remove takes only the name') : asOwner(['categories', 'remove', name]);
-  if (pays) return asOwner(['categories', 'add', 'pays', name, ...specs]);
+  if (action === 'remove') return specs.length || pays || cannot ? bad('remove takes only the name') : asOwner(['categories', 'remove', name]);
+  // In the owner's own Terminal it is the owner's category (their fingerprint says so). Anywhere else it is added at
+  // the agents' door, with no fingerprint, and marked as added by an agent.
+  if (pays || cannot || (APP && inTerminal())) return asOwner(['categories', 'add', pays ? 'pays' : cannot ? 'cannot' : '-', name, ...specs]);
   const r = await ask({ cmd: 'categories', action: 'add', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, name, fields: specs.join('\n') }) || { error: 'vault gateway not running' + (APP ? '. Try: vault repair' : '') };
   if (r.error) { console.error('vault: ' + clean(r.error)); return 1; }
   console.log(categoryAdded(r));
@@ -505,7 +521,7 @@ function docsText(out) {
   const names = l => l.map(f => clean(f)).join(', ');
   const lines = list.sort((a, b) => (a.whose === 'owner' ? '' : a.whose).localeCompare(b.whose === 'owner' ? '' : b.whose) || a.name.localeCompare(b.name)).map(d => {
     const paper = d.category === 'Document', more = (d.fields_saved || []).filter(f => !(paper && f === 'number')), byAgent = (d.fields_saved_by_agent || []).filter(f => !(paper && f === 'number'));
-    return `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${paper ? `${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${more.length ? ', also saved: ' + names(more) : ''}`
+    return `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${paper ? `${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${more.length ? ', also saved: ' + names(more) : ''}${(d.fields_missing || []).filter(f => f !== 'number').length ? '; not yet: ' + names(d.fields_missing.filter(f => f !== 'number')) : ''}`
       : `(${clean(d.category)})${d.files ? `  ${d.files} file${d.files === 1 ? '' : 's'}` : ''}  ${more.length ? 'saved: ' + names(more) : 'nothing saved yet'}${d.fields_missing?.length ? '; not yet: ' + names(d.fields_missing) : ''}`}`
       + `${byAgent.length ? `; saved by an agent (check: vault ${word} open): ${names(byAgent)}` : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? `\n    ${paper ? 'agents may upload it, or have its number typed, on' : 'Vault may type it into forms on'}: ` + d.use_on.map(clean).join(', ') : ''}`;
   });
@@ -515,7 +531,7 @@ function docsText(out) {
 function categoriesText(out) {
   let r; try { r = JSON.parse(out); } catch { return out; }
   if (r.error) return 'vault: ' + clean(r.error) + '\n';
-  const lines = r.categories.map(c => `${clean(c.name)}${c.can_pay ? '  (can pay)' : ''}${c.added_by ? '  (added by an agent)' : ''}  ${c.items} saved\n    ` + (c.fields.map(f => clean(f.name) + (f.type !== 'text' || f.hidden ? ` (${[f.type !== 'text' && f.type, f.hidden && 'hidden'].filter(Boolean).join(', ')})` : '')).join(', ') || 'no fields yet'));
+  const lines = r.categories.map(c => `${clean(c.name)}${c.can_pay ? c.can_pay_until_owner_says ? '  (counts as able to pay until you say it cannot)' : '  (can pay)' : ''}${c.added_by ? '  (added by an agent)' : ''}  ${c.items} saved\n    ` + (c.fields.map(f => clean(f.name) + (f.type !== 'text' || f.hidden ? ` (${[f.type !== 'text' && f.type, f.hidden && 'hidden'].filter(Boolean).join(', ')})` : '')).join(', ') || 'no fields yet'));
   return lines.join('\n') + '\n\nA category of your own: vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"\nSave something in one: vault items add "<a name for it>" --category "<category>"\n';
 }
 
@@ -523,8 +539,8 @@ function categoriesText(out) {
 function framesText(out) {
   let r; try { r = JSON.parse(out); } catch { return out; }
   if (r.error) return 'vault: ' + clean(r.error) + '\n';
-  return 'Payment companies\' form frames Vault types into, in your Chrome, on a shop you allowed an item on:\n' + r.frames.map(f => '  ' + clean(f.frame) + (f.added_by_owner ? '   (added by you)' : '')).join('\n')
-    + '\n\nCheckouts that every shop of a payment company shares (allowing an item on one allows them all):\n' + r.shared_checkouts.map(f => '  ' + clean(f)).join('\n') + '\n\nOne more: vault frames add https://host\n';
+  return 'Payment companies\' form frames Vault types into, in your Chrome, on a shop you allowed an item on:\n' + r.frames.map(f => '  ' + clean(f.frame) + (f.added_by_owner ? `   (added by you, for ${clean(f.only_on)} only)` : '')).join('\n')
+    + '\n\nCheckouts that every shop of a payment company shares (allowing an item on one allows them all):\n' + r.shared_checkouts.map(f => '  ' + clean(f)).join('\n') + '\n\nOne more, for one shop: vault frames add https://pay.example --on https://shop.example\n';
 }
 
 // vault missing, as a list (agents get the same words). One group is worked out here, as you: Chrome's own list of sites

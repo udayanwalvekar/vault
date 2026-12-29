@@ -4,7 +4,7 @@
 // which the page's own scripts can't see into, and only in the page itself. The one exception is a value typed into a
 // payment company's frame directly below the page (framed, below): there it runs in that frame, and checks that frame.
 globalThis.vault ??= (() => {
-  const refs = {}, typed = new Set(), numbers = new Set(); let blocked = false;   // typed: the boxes the vault put something in for a sign-in; numbers: a saved value (vault fill)
+  const refs = {}, typed = new Set(), numbers = new Set(), before = new Map(); let blocked = false;   // typed: the boxes the vault put something in for a sign-in; numbers: a saved value (vault fill); before: for a dropdown among them, the choice it had before the vault's first pick
   const inside = el => el.shadowRoot || chrome.dom?.openOrClosedShadowRoot?.(el) || null;
   const each = function* (root) { for (const el of root.querySelectorAll('*')) { yield el; const s = el instanceof HTMLElement ? inside(el) : null; if (s) yield* each(s); } };
   const inputs = () => [...each(document)].filter(el => el instanceof HTMLInputElement && el.type !== 'hidden');
@@ -56,6 +56,40 @@ globalThis.vault ??= (() => {
   }
   const set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true })); };
 
+  // What the vault typed on this page (or in this frame), each as a salted hash and never as the value: a payment form
+  // can draw its boxes again with the old values in new boxes (Stripe does, when another way to pay is looked at and the
+  // card chosen again), and those are the vault's to empty as well (clear=yes, and when the page is left). Letters and
+  // digits only count, capitals aside, since a box shows a number in its own groups.
+  const salt = crypto.getRandomValues(new Uint32Array(2)), marks = new Set();
+  const mark = v => { v = String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); if (!v) return null; let a = salt[0], b = salt[1];
+    for (let i = 0; i < v.length; i++) { const c = v.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return 4294967296 * (2097151 & b) + (a >>> 0); };
+  const typedHere = x => (x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement) && typeof x.value === 'string' && marks.has(mark(x.value));
+  // What a box says it is for, in the web's own words (its autocomplete attribute), or nothing. The same text as MARKED
+  // in gateway/fill.mjs, where the why is written (a test holds the two together).
+  const markedAs = (el) => { const std = ["name","honorific-prefix","given-name","additional-name","family-name","honorific-suffix","nickname","username","new-password","current-password","one-time-code","organization-title","organization","street-address","address-line1","address-line2","address-line3","address-level4","address-level3","address-level2","address-level1","country","country-name","postal-code","cc-name","cc-given-name","cc-additional-name","cc-family-name","cc-number","cc-exp","cc-exp-month","cc-exp-year","cc-csc","cc-type","transaction-currency","transaction-amount","language","bday","bday-day","bday-month","bday-year","sex","url","photo","tel","tel-country-code","tel-national","tel-area-code","tel-local","tel-local-prefix","tel-local-suffix","tel-extension","email","impp"]; return (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(t => std.includes(t)).pop() || ''; };
+  // Which one choice of a dropdown is the saved value: that option, or null when none is or it can't be told. What a
+  // choice shows counts first, its value only when nothing shown fits and never against it; a month asked for alone goes
+  // by its place in a list of all twelve. The same text as CHOICE in gateway/fill.mjs, where the why is written (a test
+  // holds the two together).
+  const choiceOf = (sel, how) => {
+  const norm = v => String(v).replace(/\s+/g, ' ').trim().toLowerCase(), words = t => norm(t).split(/[^a-z0-9]+/).filter(Boolean), picks = how.picks.map(norm);
+  const live = [...sel.options].filter(o => !o.disabled && !(o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled));
+  const shows = o => picks.includes(norm(o.label)) || (!!how.loose && words(o.label).length > 0 && words(o.label).every(w => picks.includes(w)));
+  if (how.month) {
+    const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const nums = live.filter(o => /^\d{1,2}$/.test(o.value.trim())), from = nums.length === 12 ? Number(nums[0].value) : -1;
+    if ((from === 0 || from === 1) && nums.every((o, i) => Number(o.value) === i + from)) {
+      const o = nums[how.month - 1], said = words(o.label).flatMap(w => /^\d{1,2}$/.test(w) ? [Number(w)] : [names.findIndex(n => n === w || n.slice(0, 3) === w) + 1].filter(Boolean));
+      return said.every(m => m === how.month) ? o : null;
+    }
+    const by = live.filter(shows); return by.length === 1 ? by[0] : null;
+  }
+  const shown = live.filter(shows), valued = live.filter(o => picks.includes(norm(o.value)));
+  if (shown.length === 1) return valued.every(o => o === shown[0]) ? shown[0] : null;
+  return !shown.length && valued.length === 1 ? valued[0] : null;
+};
   // Puts one value into one box: what the box is, the typing and the look afterwards, in one go. base: the address the
   // box's form may send to (the page's own site; inside a payment frame, the frame's own). One fixed word comes back.
   function put(el, base, value, look, how) {
@@ -63,6 +97,7 @@ globalThis.vault ??= (() => {
     if (!el || el === document.body || el === document.documentElement) return 'cursor';
     const drop = el instanceof HTMLSelectElement, area = el instanceof HTMLTextAreaElement, box = el instanceof HTMLInputElement;
     if (!drop && !area && !box) return 'kind';
+    if (drop && (how.plain || el.multiple)) return 'kind';   // a document's number goes into plain boxes only, as it always did; a list that takes several choices is not picked in
     if (area && how.kind !== 'text') return 'area';
     const role = (el.getAttribute('role') || '').toLowerCase();   // a box that suggests as you type takes only a field of words that is not hidden (how.combo); a real search box takes nothing
     if (!drop && (el.type === 'search' || role === 'searchbox' || (role === 'combobox' && !how.combo) || el.closest('search, [role=search]') || (el.getAttribute('enterkeyhint') || '').toLowerCase() === 'search')) return 'search';
@@ -74,21 +109,27 @@ globalThis.vault ??= (() => {
       if (attr(f, 'method') === 'get' || buttonsOf(f).some(b => b.hasAttribute('formmethod') && b.formMethod === 'get')) return 'address';
       if (sendsTo(el).some(o => o !== base)) return 'elsewhere';
     }
+    const marked = markedAs(el), tail = marked ? ' ' + marked : '';
+    if (marked && how.fits && how.fits.length && !how.fits.includes(marked)) return 'elsebox';   // the cursor is in a box the page marks for something else (a card form moves it on by itself)
     if (look) return 'ok';
+    const taken = () => { numbers.add(el); if (!(el instanceof HTMLSelectElement)) for (const v of [el.value, value]) { const m = mark(v); if (m !== null) marks.add(m); } return 'ok' + tail; };
     const norm = v => String(v).replace(/\s+/g, ' ').trim().toLowerCase(), key = how.kind === 'text' ? norm : how.kind === 'date' ? v => String(v).replace(/\D/g, '') : v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
     const method = f && of(f, 'method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined;   // says nothing about how it is sent: in the body, if the browser sends it
     const asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
     if (drop) {
-      const picks = how.picks.map(norm), words = o => norm(o.text).split(/[^a-z0-9]+/).filter(Boolean);
-      const fits = [...el.options].filter(o => !o.disabled && (picks.includes(norm(o.text)) || picks.includes(norm(o.value)) || (how.loose && words(o).length > 0 && words(o).every(w => picks.includes(w)))));
-      if (fits.length !== 1) return 'lost';
+      const fit = choiceOf(el, how); if (!fit) return 'lost';
+      const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), was = index.get.call(el), pick = i => { index.set.call(el, i); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true })); };
       if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(el, fits[0].index); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
-      numbers.add(el); return 'ok';
+      pick(fit.index);
+      // Looked at again after the page heard of it: a page that puts its own choice back at once has not taken this one.
+      const now = el.isConnected ? el.options[index.get.call(el)] : null;
+      if (now && (now === fit || (now.value === fit.value && now.label === fit.label))) { if (!before.has(el)) before.set(el, was); return taken(); }
+      if (el.isConnected && index.get.call(el) !== was) pick(was);
+      asItWas(); return 'lost';
     }
     if (dated) {
       const was = el.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
-      set(el, how.iso); if (el.value === how.iso) { numbers.add(el); return 'ok'; }
+      set(el, how.iso); if (el.value === how.iso) return taken();
       set(el, was); asItWas(); return 'lost';
     }
     if (el.type !== 'number' && el.maxLength >= 0 && el.maxLength < value.length) return 'lost';
@@ -96,7 +137,7 @@ globalThis.vault ??= (() => {
     const boxes = [...new Set([el, ...document.querySelectorAll('input, textarea')])], was = new Map(boxes.map(x => [x, x.value]));   // the box itself too: one inside a web component is not among the page's own
     if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
     if (!document.execCommand('insertText', false, value) || key(el.value) !== key(value)) set(el, value);   // a tab that is not in front takes no typing: the value is put in directly
-    if (key(el.value) === key(value)) { numbers.add(el); return 'ok'; }
+    if (key(el.value) === key(value)) return taken();
     for (const x of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(x) ?? ''; if (x.value !== old && (x === el || key(x.value).includes(key(value)))) set(x, old); }
     asItWas();
     return 'lost';
@@ -104,7 +145,9 @@ globalThis.vault ??= (() => {
   // In a frame: the word the page above passed down to the one frame that has its cursor (page.point). Only from the
   // page directly above, and only kept, never answered.
   let pointed = null;
-  if (self !== top) addEventListener('message', e => { if (e.source === parent && e.data && typeof e.data.vault === 'string') pointed = e.data.vault; });
+  // It tells the add-on itself that it has the word (a fixed message with nothing of the owner's in it), so the add-on
+  // need not ask every frame of the tab: one frame that can't answer just then would hold up all of them.
+  if (self !== top) addEventListener('message', e => { if (e.source === parent && e.data && typeof e.data.vault === 'string') { pointed = e.data.vault; try { chrome.runtime.sendMessage({ holds: pointed }).catch(() => {}); } catch {} } });
 
   const page = {
     look() {
@@ -190,19 +233,20 @@ globalThis.vault ??= (() => {
     // own scripts may see the word; it opens nothing by itself.
     point(word) { const el = cursor(); if (!(el instanceof HTMLIFrameElement) || !el.contentWindow) return false; el.contentWindow.postMessage({ vault: word }, '*'); return true; },
     unframed(word) { return self === top || !word || pointed !== word ? 'no' : page.unfill(); },
-    // Is this the frame the page handed the word to? Asked of every frame first, with nothing of the owner's in the
-    // question, so that the value itself is then given to this one frame only (framed checks everything again).
-    holds(word) { return self !== top && !!word && pointed === word; },
     // Empties the box that has the cursor, if the vault put a value into it (the agent had the cursor in the wrong one). A
-    // dropdown goes back to the choice the page came with. all: every box a value went into, when the page is left.
+    // dropdown goes back to the choice it really had before the vault's first pick (none, if it had none), and the page
+    // is looked at afterwards: one that did not let go stays remembered, and the answer says so. all: every box a value
+    // went into, when the page is left, and every other box that holds what the vault typed here.
     unfill(all) {
-      const el = cursor(); if (!all && !numbers.has(el)) return 'notmine';
-      for (const x of all ? numbers : [el]) {
-        if (x.isConnected && x instanceof HTMLSelectElement) { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex').set.call(x, Math.max([...x.options].findIndex(o => o.defaultSelected), 0)); for (const t of ['input', 'change']) x.dispatchEvent(new Event(t, { bubbles: true, composed: true })); }
-        else if (x.isConnected && x.value) set(x, '');
-        numbers.delete(x);
+      const el = cursor(); if (!all && !numbers.has(el) && !typedHere(el)) return 'notmine';   // a box drawn again with what the vault typed is the vault's too
+      const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'); let stuck = false;
+      for (const x of all ? new Set([...numbers, ...[...each(document)].filter(typedHere)]) : [el]) {
+        let done = true;
+        if (x.isConnected && x instanceof HTMLSelectElement) { const to = before.has(x) ? before.get(x) : Math.max([...x.options].findIndex(o => o.defaultSelected), 0); index.set.call(x, to); for (const t of ['input', 'change']) x.dispatchEvent(new Event(t, { bubbles: true, composed: true })); done = index.get.call(x) === to; }
+        else if (x.isConnected && x.value) { set(x, ''); done = x.value === ''; }
+        if (done) { numbers.delete(x); before.delete(x); } else stuck = true;
       }
-      return 'cleared';
+      return stuck ? 'stuck' : 'cleared';
     },
     // Which page of the tab's history this is, and the one before it: for the add-on only, to tell how far the tab went.
     place() { const e = navigation.entries(), i = navigation.currentEntry?.index ?? -1; return [e[i], e[i - 1]].map(x => x ? x.key + ' ' + x.url : null); },

@@ -23,7 +23,8 @@ export class Tab {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
     this.numbered = new Set(); // boxes, text areas and dropdowns the vault put a saved value into (vault fill): the same
-    this.paying = new Set();   // those of them that hold a value that can pay (a card): the pay stop looks at these
+    this.before = new Map();   // for a dropdown among them: the choice it had before the vault's first pick (clear=yes puts that back)
+    this.paid = null;          // { origin, at }: where and when the vault last typed a value that can pay (a card): the pay stop goes by this
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -109,9 +110,15 @@ export class Tab {
     // And what the vault typed is shown nowhere else in the view either. A page's markup can carry a box's contents
     // into the name of another part: a heading or a link with the box inside it, a button named after it. So what each
     // box the vault filled holds now is read here, used only to leave such a name or line out, and forgotten.
-    const typed = [];
-    for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return this instanceof HTMLSelectElement ? (this.selectedOptions[0] || {}).text || "" : typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && v.trim().length >= 6) typed.push(v.trim()); }
-    const repeats = words => typed.some(v => words.includes(v));
+    // A page seldom repeats it letter for letter: a checkout draws a picture of the card with the number in groups of
+    // four and the name in capitals (review, 29 Dec: vault see handed the agent the whole card that way). So only
+    // letters and digits are compared, capitals aside, from four of them up. A shorter one (a three-digit security
+    // code, a month) can't be found inside other words that way without hiding half the page: a line is left out when
+    // it holds that value as a number or a word of its own. Too much left out is the lesser harm. A page that shows the
+    // value changed some other way (its last four digits, a month by its name) is not caught by this.
+    const bare = v => String(v).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), long = [], short = [];
+    for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return this instanceof HTMLSelectElement ? (this.selectedOptions[0] || {}).label || "" : typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && bare(v).length >= 2) (bare(v).length >= 4 ? long : short).push(bare(v)); }   // one letter or digit alone is in every page: not looked for
+    const repeats = words => { const all = bare(words); if (long.some(v => all.includes(v))) return true; if (!short.length) return false; const own = String(words).toLowerCase().split(/[^\p{L}\p{N}]+/u); return short.some(v => own.includes(v)); };
     const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status', 'Date', 'DateTime']);   // spinbutton: a box for numbers. Date, DateTime: a browser's own date or month box, as one part
     const lines = [];
     const seenText = new Set();
@@ -119,7 +126,7 @@ export class Tab {
       if (n.ignored || inside.has(n.nodeId)) continue;
       const role = n.role && n.role.value; if (!keep.has(role)) continue;
       const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name);
-      if (role === 'StaticText') { if (!name || hidden || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
+      if (role === 'StaticText') { const line = hidden ? '(not shown: it repeats what the vault typed)' : name; if (!line || seenText.has(line)) continue; seenText.add(line); lines.push(line); continue; }
       let line = `[${n.backendDOMNodeId}] ${role}${name && !hidden ? ' "' + name + '"' : ''}${hidden ? ' (its name repeats what the vault typed, so it is not shown)' : ''}`;
       const textRole = role === 'textbox' || role === 'searchbox' || role === 'spinbutton';
       if (textRole || boxes.has(n.backendDOMNodeId)) {
@@ -153,7 +160,7 @@ export class Tab {
   // changing its own address is still the same load. Asked before anything reads or adds to those lists.
   async sameLoad() {
     let now; try { ({ frameTree: { frame: { loaderId: now } } } = await this.send('Page.getFrameTree')); } catch { return; }
-    if (now !== this.load) { this.load = now; this.numbered.clear(); this.paying.clear(); }
+    if (now !== this.load) { this.load = now; this.numbered.clear(); this.before.clear(); }
   }
 
   // Every part of the page itself that takes typing, whatever role the page gave it: text areas, and inputs that are

@@ -218,7 +218,8 @@ case "$cmd" in
     # stops accidents: the Touch ID prompt is what decides.
     you_here() { [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault docs $1 in your own Terminal"; }
     # A window on the owner's own screen, as them: the site and the items about to be allowed (a document, a card, an
-    # address), each with its category and whose it is. The site stands above the names, so nothing a name holds can
+    # address), each with its category, whose it is and every field by name (allowing a card allows its security code
+    # too; a field an agent saved, and a category an agent made, say so). The site stands above the names, so nothing a name holds can
     # move it or pass for it. The word after the site is Vault's own (pays: one of them can pay; shared: the site is a
     # checkout every shop of a payment company uses; plain: neither): the window then says so in Vault's own words.
     # Prints what the owner answered: Allow, Don't allow (the button the Return key presses), timed out, unseen, or nothing it knows.
@@ -236,18 +237,18 @@ on run argv
 	set listed to "The item:"
 	set these to "it"
 	set scans to "its scans"
-	set pays to " This one can pay: what Vault types into a checkout there can be charged."
+	set pays to " This one can pay: what Vault types into a checkout there can be charged. In your Chrome it can be typed for the next 15 minutes; in Vault's own browser until you take this back."
 	if (count of argv) > 4 then
 		set what to "some of your saved items"
 		set listed to "The items:"
 		set these to "them"
 		set scans to "their scans"
-		set pays to " One of these can pay: what Vault types into a checkout there can be charged."
+		set pays to " One of these can pay: what Vault types into a checkout there can be charged. In your Chrome it can be typed for the next 15 minutes; in Vault's own browser until you take this back."
 	end if
 	if (item 3 of argv) does not contain "pays" then set pays to ""
 	set shared to ""
 	if (item 3 of argv) contains "shared" then set shared to " Every shop that uses this checkout shares this address: this allows them all."
-	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type what is saved under " & these & " into forms on that website, and upload " & scans & " there." & shared & pays & " Press Allow only if you asked for this."
+	set msg to "Vault was asked to let your agents use " & what & " on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & listed & linefeed & linefeed & names & linefeed & "Allow lets Vault type every field named there into forms on that website, and upload " & scans & " there." & shared & pays & " Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"
@@ -277,32 +278,39 @@ EOS
       value=$(printf '%s' "$value" | LC_ALL=C tr -d '\000-\037\177')
     }
     # Goes through an item's fields and saves what is typed. $1 the item's name, $2 whose, $3 one field's name, or
-    # nothing for every field that has nothing saved yet. A value the vault refuses is said, and asked for again.
+    # nothing for every field that has nothing saved yet. The vault itself finds a named field (its own folding of
+    # capitals). A value the vault refuses is said, and asked for again. A field that was added at the agents' door is
+    # marked as such where it is asked for, and with no field named it is not asked for at all: an agent can add a field
+    # called anything ("ATM PIN") to any category, and this prompt speaks in Vault's voice. Those are named at the end.
     fill_fields() {
-      local list fname ftype fhidden fsaved asked=0 small
-      small=$(printf '%s' "${3:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-      list=$(admin docs fields "$1" "$2") || exit 1
-      while IFS=$'\t' read -r fname ftype fhidden fsaved <&3; do
+      local list fname ftype fhidden fsaved fagent asked=0 theirs='' label
+      list=$(admin docs fields "$1" "$2" ${3:+"$3"}) || exit 1
+      while IFS=$'\t' read -r fname ftype fhidden fsaved fagent <&3; do
         [ -n "$fname" ] || continue
-        if [ -n "$small" ]; then [ "$(printf '%s' "$fname" | LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$small" ] || continue
-        else [ "$fsaved" = 0 ] || continue; fi
+        label=$fname
+        if [ -z "${3:-}" ]; then
+          [ "$fsaved" = 0 ] || continue
+          if [ "$fagent" = 1 ]; then theirs="$theirs${theirs:+, }$fname"; continue; fi
+        elif [ "$fagent" = 1 ]; then label="$fname (added by an agent, not by you)"; fi
         asked=$((asked + 1))
         while :; do
-          until ask_field "$fname" "$ftype" "$fhidden" "$1"; do :; done
+          until ask_field "$label" "$ftype" "$fhidden" "$1"; do :; done
           [ -n "$value" ] || break
           if printf '%s' "$value" | admin docs set "$1" "$2" "$fname"; then value=''; break; fi
           value=''
         done
       done 3<<<"$list"
-      [ "$asked" != 0 ] || { if [ -n "$small" ]; then printf '' | admin docs set "$1" "$2" "$3"; else echo "Every field of $(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177') has something saved. To change one: vault items set \"<its name>\" \"<the field>\""; fi; }
+      [ "$asked" != 0 ] || [ -n "$theirs" ] || echo "Every field of $(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177') has something saved. To change one: vault items set \"<its name>\" \"<the field>\""
+      [ -z "$theirs" ] || echo "Not asked for: $(printf '%s' "$theirs" | LC_ALL=C tr -d '\000-\037\177'). An agent added $([ "${theirs#*, }" = "$theirs" ] && printf 'that field' || printf 'those fields') to the category, not you. If you want one: vault items set \"<its name>\" \"<the field>\""
     }
     case "${1:-}" in
-      new)   # docs new <name> <whose|me> <until|-> <category> [file]...: vault items add --category, at the owner's Terminal
-        [ $# -ge 5 ] || fail "usage: vault items add \"Main card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD]"
+      new)   # docs new <name> <whose|me> <until|-> <category> <new|replace> [file]...: vault items add --category, at the owner's Terminal
+        [ $# -ge 6 ] || fail "usage: vault items add \"Main card\" --category Card [files] [--for <company>] [--until YYYY-MM-DD] [--replace]"
         you_here add
-        name=$2 whose=$3 until=$4 kind=$5; shift 5
-        if [ $# -gt 0 ]; then { printf '\n'; yours read "$@"; } | admin docs add "$name" "$whose" "$until" "$kind"
-        else printf '\n{"files":[]}\n' | admin docs add "$name" "$whose" "$until" "$kind"; fi
+        name=$2 whose=$3 until=$4 kind=$5 mode=$6; shift 6
+        [ "$mode" = replace ] || mode=new   # a name that is there is replaced only when you said --replace; the vault refuses it otherwise, before anything changes
+        if [ $# -gt 0 ]; then { printf '\n'; yours read "$@"; } | admin docs add "$name" "$whose" "$until" "$kind" "$mode"
+        else printf '\n{"files":[]}\n' | admin docs add "$name" "$whose" "$until" "$kind" "$mode"; fi
         fill_fields "$name" "$whose"
         ;;
       set)   # docs set <whose|-> <name> [field]: one field of an item, or every field of it that has nothing saved yet
@@ -379,13 +387,37 @@ EOS
       *) fail "usage: vault docs add | open | number | remove | allow, or vault items add | set | open | remove | allow" ;;
     esac
     ;;
-  frames)   # frames add|remove <https://host>: a payment company's form frame the vault may type into in your Chrome. Yours alone
-    { [ $# -eq 2 ] && { [ "$1" = add ] || [ "$1" = remove ]; }; } || fail "usage: vault frames add https://host   (or: remove https://host)"
+  frames)   # frames add|remove <https://frame> <https://shop|->: a payment company's form frame the vault may type into in your Chrome, on one shop. Yours alone
+    { [ $# -eq 3 ] && { [ "$1" = add ] || [ "$1" = remove ]; }; } || fail "usage: vault frames add https://pay.example --on https://shop.example   (or: remove https://pay.example)"
     [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault frames $1 in your own Terminal"
+    if [ "$1" = add ]; then
+      # An agent may have handed you this line, with an address a page chose. So after the fingerprint Vault itself
+      # shows you the shop and the frame's address, as they will be saved, and waits for your Allow.
+      saved=$(admin frames add-check "$2" "$3") || exit 2
+      if [ "$saved" != known ]; then
+        what=(); while IFS= read -r line; do what+=("$line"); done <<<"$saved"
+        [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was added." >&2; exit 4; }
+        answer=$(launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "${what[@]}" 2>/dev/null <<'EOW' || echo failed
+on run argv
+	set msg to "Vault was asked to type what you allowed on this website:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "also into boxes that belong to this other address, inside that website's pages:" & linefeed & linefeed & "    " & (item 3 of argv) & linefeed & linefeed & "Whoever runs that other address gets what is typed there: a card, if you allowed one. Press Allow only if you know it is the company this website takes payments through."
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOW
+)
+        case "$answer" in
+          Allow) ;;
+          "Don't allow") echo "vault: Don't allow was pressed in Vault's window. Nothing was added." >&2; exit 3 ;;
+          *) echo "vault: Vault's window got no Allow. Nothing was added." >&2; exit 4 ;;
+        esac
+      fi
+    fi
     admin frames "$@"
     ;;
-  categories)   # categories add <pays|plain> <name> <field>... | remove <name>: saying a category can pay, and removing one, are yours
-    { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... --pays   (or: remove \"<name>\")"
+  categories)   # categories add <pays|cannot|-> <name> <field>... | remove <name>: a category of your own; saying one can pay or cannot, and removing one, are yours
+    { [ $# -ge 2 ] && { [ "$1" = remove ] || [ $# -ge 3 ]; }; } || fail "usage: vault categories add \"<name>\" <field>... [--pays | --cannot-pay]   (or: remove \"<name>\")"
     [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault categories $1 in your own Terminal"
     admin categories "$@"
     ;;
@@ -399,8 +431,12 @@ EOS
     if [ "${1:-}" = cards ] || [ "${1:-}" = addresses ]; then
       [ $# -eq 1 ] || fail "usage: vault import cards   (or: vault import addresses)"
       [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault import $1 in your own Terminal"
-      [ "$1" = addresses ] || echo "macOS will ask once to let Vault read the cards Chrome saved: type your Mac password, then Allow."
+      # Allow lets this one import use Chrome's key. Always Allow would let any program that runs this helper read the
+      # cards later with no prompt at all: the one wall there is would be gone.
+      [ "$1" = addresses ] || echo "macOS will ask once to let Vault read the cards Chrome saved: type your Mac password, then press Allow. Never press Always Allow: any program on this Mac could then read those cards without asking you."
       admin docs names | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-details.mjs" "$1" | admin docs import
+      # Chrome keeps its own copies, as open to any program there as they were before.
+      [ "$1" = addresses ] || echo "Chrome still has its own copies of your cards, no safer there than before. To take them out of Chrome: open chrome://settings/payments there and delete them."
       exit 0
     fi
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."
