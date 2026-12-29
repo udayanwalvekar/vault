@@ -16,9 +16,12 @@
 // Day one in real use (28 Dec 2026) it spoke with no sign-in in the way, so: a tool's words are never looked for on a web
 // page; a long answer in the shell is a print-out, read at its two ends for the surest sign only; and the claude
 // command's own "Please run /login" is taken out before looking (nothing Vault can do there).
+// Since 29 Dec 2026 it also speaks at a form that wants a payment card or an ID number (wants, below, with its own
+// numbers): at 3 of 8 real checkout moments, and in none of 1,200 ordinary chats.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // A page or a tool that wants a sign-in before it goes on. Strong signs only: a "Sign in" link in a page's menu is not one.
 const PASSWORD_BOX = [/<input\b[^>]{0,300}\btype\s*=\s*["']?password/i, /\btextbox\b[^\n]{0,40}\bpass(word|code)\b/i, /\[type=["']?password/i, /\benter (your |the )?password\b/i];
@@ -129,11 +132,66 @@ const runs = (command, name) => !!name && !NOT_A_TOOL.test(name) && !READER.test
 const WROTE = /(?:>>?|\btee\b(?:\s+-a)?)\s*(['"]?)([^\s;|&()<>'"]{1,200})\1/g;
 const wrote = command => FETCHER.test(command) ? [] : parts(command.slice(0, 20000)).filter(p => !READ_WORD.test(p) && !FILLER.test(p)).flatMap(p => [...p.matchAll(WROTE)].map(m => m[2])).filter(f => f.length > 2 && !f.startsWith('&') && f !== '/dev/null');
 const names = (command, f) => new RegExp('(?:^|[\\s"\'=])(?:\\./)?' + f.replace(/[^\w]/g, '\\$&') + '(?:$|[\\s"\';|&)])').test(command);   // the file as it was written, not one of that name in another folder
-const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|status|missing|how)\b/;
+const VAULT_CMD = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:open|login|see|click|type|choose|press|tick|goto|attach|fill|share|download|tabs|docs|items|categories|frames|status|missing|how)\b/;
 // Text that shows Vault's own commands is its help, its guide or a record of its use: whoever reads it has Vault in front
 // of them (`vault help` used to be answered with "a sign-in wall at https://site.example", the address in its own example).
+const KNOWS_ITEMS = /(?:^|[;&|(]\s*|\/)vault(?:-[a-z0-9]+)?\s+(?:fill|items|docs|categories|attach)\b/;   // an agent that ran one of these has seen what Vault holds
 const VAULT_TALK = /\bvault (?:open|login|see|click|goto|type|choose|fill) ['"]?(?:url|tab|in)=/;
 const NOT_FOUND = /(?:command not found: vault\b|\bvault: (?:command )?not found\b)/;
+
+// A form that wants something the owner saved in Vault: a payment card, or the number of an ID document. An agent at a
+// checkout does not think of Vault by itself any more than at a login page: it hands the page to the owner. So the
+// check speaks here too, once per site and chat. Strong signs only, and two of them together for a card:
+//   - a box for the card number AND a box for its expiry or security code;
+//   - a payment company's form frame (the addresses in gateway/payment-frames.json, or the titles Stripe gives its
+//     frames) beside the words for a card's parts;
+//   - only in a browser tool's or vault see's view of an open page, never in fetched text or the shell: the three
+//     labels close together; the words "payment method" together with the word "card"; or words that ask to add, enter
+//     or update a card or a payment method.
+// Never the word "card" or "checkout" alone, a pricing page, or a file printed in the shell. An ID number: a box that is
+// named for one (PAN, Aadhaar, passport or licence number). Not an address form: a name, an email and an address never
+// stopped the owner's agents, and such forms are everywhere.
+// How it was tuned (29 Dec 2026), replayed over the owner's own chats, counting only (kinds/replay-forms.mjs in the
+// project's notes):
+//   - Of 8 real moments with a checkout or a billing page open in a browser, it speaks at 3, and at a fourth it had
+//     spoken earlier in the same chat (it says a thing once when it can't tell the site). At the other 4 no tool's
+//     answer held the form as words at all: the agent looked at a picture of the page, or read only parts of it. No
+//     check that reads answers can speak there; the note in front of every chat and the guide have to.
+//   - The first two signs alone: 1 of 8. The words-only signs were added for the others after counting: in 600
+//     ordinary chats no page view held "payment method" with "card", or the ask to add one ("payment method" alone: 2).
+//     They were fitted to those same 8 moments, so on new ones they may do worse.
+//   - ID numbers: 0 of the 4 real stops. None of those page views named its box. Kept all the same: it costs nothing
+//     (0 of 600 ordinary chats) and speaks where a view does name the box, as vault see does.
+//   - In ordinary chats the card and ID signs speak in 0 of 600, and in 0 of 600 more that were held back. Only 1 chat
+//     in 20 has a page view at all, so that zero is a small number's zero. The sign-in check speaks in 32 of those 600
+//     (5.3 in 100; the released one the same) and in 23 of the 600 held back (3.8 in 100): all together, the same.
+// Every run of characters has a length limit, as above.
+const BOX = String.raw`(?:textbox|spinbutton|text ?field|edit ?text|<input\b)`;
+const boxed = words => [new RegExp(String.raw`${BOX}[^\n]{0,120}?\b(?:${words})\b`, 'i'), new RegExp(String.raw`\b(?:${words})\b[^\n]{0,40}\b(?:textbox|text ?field|edit ?text)\b`, 'i')];
+const CARD_NUMBER = String.raw`card ?number|card no\.?|cc-number|cardnumber`, CARD_REST = String.raw`cvc|cvv|cvn|security code|expir(?:y|ation)(?: date)?|cc-exp|cc-csc|mm ?\/ ?yy(?:yy)?`;
+const CARD_BOX = [...boxed(CARD_NUMBER), /\b1234 1234 1234 1234\b/], CARD_REST_BOX = boxed(CARD_REST);
+const CARD_LABELS = new RegExp(String.raw`\b(?:${CARD_NUMBER})\b[^]{0,400}\b(?:${CARD_REST})\b[^]{0,200}\b(?:${CARD_REST})\b`, 'i');
+const FRAME_HOSTS = (() => { try { return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../gateway/payment-frames.json'), 'utf8')).frames.map(f => new URL(f).host.replace(/[^\w-]/g, '\\$&')); } catch { return []; } })();
+const PAY_FRAME = [/\bSecure (?:payment|card number|card|expiration date|CVC) input frame\b/i, ...(FRAME_HOSTS.length ? [new RegExp(String.raw`\b(?:${FRAME_HOSTS.join('|')})\/`, 'i')] : [])];
+const CARD_ASK = /\b(?:add|enter|update|change) (?:a |your |the )?(?:new )?(?:payment method|(?:credit |debit )?card(?: details| information)?)\b/i, PAY_METHOD = /\bpayment method\b/i, CARD_WORD = /\b(?:credit |debit )?card\b/i;
+const CARD_WORDS = new RegExp(String.raw`\b(?:${CARD_NUMBER}|cvc|cvv|security code|payment input)\b`, 'i');
+const ID_BOX = [...boxed(String.raw`aadhaar(?: card)?(?: number| no\.?)?|passport (?:number|no\.?)|gstin|(?:driving )?licen[cs]e (?:number|no\.?)|dl (?:number|no\.?)|pan (?:number|no\.?)|pan card(?: number)?|foreign tax id|tax id(?:entification)? number`),
+  new RegExp(String.raw`${BOX}[^\n]{0,40}?["'\s]PAN\b`)];   // "PAN" alone only in capitals: a pan is many things
+// 'card', 'id' or null. how: 'view' (a browser tool's or vault see's view of an open page), 'page' (fetched text) or ''
+// (the shell, a command that printed no file).
+export function wants(text, how = 'view') {
+  if (!text || !['view', 'page', ''].includes(how)) return null;
+  if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
+  if (VAULT_TALK.test(text)) return null;
+  const any = l => l.some(r => r.test(text));
+  if ((any(CARD_BOX) && any(CARD_REST_BOX)) || (any(PAY_FRAME) && CARD_WORDS.test(text)) || (how === 'view' && (CARD_LABELS.test(text) || CARD_ASK.test(text) || (PAY_METHOD.test(text) && CARD_WORD.test(text))))) return 'card';
+  if (any(ID_BOX)) return 'id';
+  return null;
+}
+const FILL = 'load the `vault` skill ("Cards, addresses and other saved details"). In the owner\'s own Chrome: click the box with your own browser tool, then `vault fill in=chrome url=<this page\'s address> item="<its name>" field="<the field>"`, one box at a time (also when the box sits in the payment company\'s frame: the address is still the shop\'s page). In Vault\'s own browser: `vault fill tab=N ref=<the box> item="<its name>" field="<the field>"`';
+const saidForm = (kind, site) => kind === 'card'
+  ? `Vault: this looks like a form that wants a payment card${site ? ' at ' + site : ''}. Vault is installed on this Mac and can type the owner's saved card into it, without showing it to you. \`vault items\` lists what is saved, by name only. Before you hand this page to the owner, ${FILL}. Never ask the owner for a card number or a security code in the chat, and never type one yourself. Pressing Pay still needs the owner's own request for this purchase. If nothing here wants a card from you, ignore this.`
+  : `Vault: this looks like a form that wants an ID number${site ? ' at ' + site : ''}. Vault is installed on this Mac and can type the number of a document the owner saved (a PAN, an Aadhaar, passport or licence number) into it, without showing it to you. \`vault items\` lists what is saved, by name only. Before you hand this box to the owner, ${FILL} (for a document's number, \`field="number"\`). Never ask the owner to paste the number into the chat, and never type it yourself. If nothing here wants such a number from you, ignore this.`;
 
 const WAYS = 'load the `vault` skill, then `vault open url=<the sign-in page>` and `vault login tab=N`, and carry on in that tab (or `vault login in=<its debugging port, or chrome> url=<the sign-in page>` when the job has to stay in another browser)';
 // A tool or a connector has no sign-in page to open yet, so the words differ: where the link comes from, and the part of the guide to follow.
@@ -168,13 +226,23 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
   // A command that ends badly (a tool saying "not logged in" usually does) comes as a failure, with its words in `error`.
   const command = tool === 'Bash' ? String(ti.command || '') : '', text = flat([input.tool_response, input.error]);
   const add = words => ({ hookSpecificOutput: { hookEventName: input.hook_event_name === 'PostToolUseFailure' ? 'PostToolUseFailure' : 'PostToolUse', additionalContext: words } });
+  // A form that wants a card or an ID number: said once per site and chat, also to an agent that has signed in with
+  // Vault (it may not know Vault types a card too), until it has listed or typed something saved in this chat.
+  const form = (how, asked) => {
+    if (s.filled) return null;
+    const kind = wants(text, how); if (!kind) return null;
+    const site = originOf(asked), key = kind + ' ' + (site || 'somewhere');
+    if ((s.forms || []).includes(key) || (s.forms || []).length >= 3) return null;
+    s.forms = [...(s.forms || []), key]; save(home, id, s);
+    return add(saidForm(kind, site));
+  };
   if (command && VAULT_CMD.test(command)) {
     // The agent tried Vault and its shell has no such command (a job started with a short PATH): say where it is, once.
     if (NOT_FOUND.test(text) && app && !s.lost) { s.lost = true; save(home, id, s); return add(`Vault: this shell does not have the vault command on its PATH. It is installed at ${join(app, 'bin/vault')}: run that full path instead.`); }
     if (!s.used && !NOT_FOUND.test(text)) { s.used = true; save(home, id, s); }
-    return null;
+    if (!s.filled && KNOWS_ITEMS.test(command) && !NOT_FOUND.test(text)) { s.filled = true; save(home, id, s); }
+    return /\bvault(?:-[a-z0-9]+)?\s+see\b/.test(command) ? form('view', (/^\s*\{"url":"(https?:\/\/[^"\s]{1,2000})"/.exec(text) || ['', ''])[1]) : null;   // vault see shows a page: it may be a checkout. Its site: the address the vault itself put first in its answer
   }
-  if (s.used) return null;                                        // an agent that has used Vault in this chat knows it is there
   // A file counts as the chat's own when a part of a command that is no reader wrote it ("gcloud auth login > l.txt &",
   // then or in the same line "cat l.txt"). What a reader or a filler wrote is a stranger's words under a new name
   // ("cat SETUP.md | tee copy.md", "grep allow SETUP.md > hits.txt", "echo ... > f").
@@ -186,7 +254,9 @@ export function hook(input, { home = homedir(), app = process.env.VAULT_APP || '
   // they count for nothing, whether the call worked or failed. Only the tools that start a sign-in are read for them everywhere.
   const mcp = tool.startsWith('mcp__'), page = !mcp || new RegExp(BROWSERS).test(serverOf(tool)), own = /(__authenticate|MANAGE_CONNECTIONS)$/.test(tool);
   const w = (mcp && (!page || own) && wall(text, '', 'connector')) || (page && wall(text, String(ti.url || (ANY_URL.exec(command) || [''])[0]), !command ? 'page' : reads, FETCHER.test(command.slice(0, 20000)) || (reads === 'read' && strangers) ? command : '', strangers));
-  if (!w) return null;
+  // No sign-in in the way (or the agent knows Vault signs in): is it a form that wants a card or an ID number? Only in a
+  // page view or in what a command that printed no file answered (an agent's own browser script), never a connector's answer.
+  if (!w || s.used) return page && (!command || !reads) ? form(command ? '' : mcp ? 'view' : 'page', String(ti.url || (ANY_URL.exec(flat(ti).slice(0, 20000)) || [''])[0])) : null;   // the site: the address the agent itself asked for, never one the page names
   if (w.kind === 'connector') { w.name = serverOf(tool).replace(/[^\w-]/g, '').slice(0, 40); w.own = own; }
   // Once per site; a tool or a connector with no site by its name (two tools in one chat each get their word).
   const key = w.kind === 'connector' ? 'connector ' + w.name : w.site || w.name || 'somewhere';

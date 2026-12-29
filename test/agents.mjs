@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { note, sync, nudges, withBlock, withHooks } from '../cli/agents.mjs';
-import { hook, wall } from '../cli/hook.mjs';
+import { hook, wall, wants } from '../cli/hook.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
@@ -282,6 +282,44 @@ try {
   ].filter(([, said]) => said).map(([n]) => n);
   check('what set it off on day one with no sign-in in the way no longer does', !day1.length, 'still speaks at: ' + (day1.join('; ') || 'none'));
   check('a short answer from a command is still read whole: the same words there are a wall', !!ask('d7', 'Bash', { command: 'acme deploy' }, 'In a terminal, run: acme locks login') && !!ask('d8', 'Bash', { command: 'acme orders' }, 'Please log in to continue.'));
+
+  // 14. A form that wants a payment card, or an ID number. The check speaks there too, once per site and chat: an agent
+  // at a checkout hands the page to the owner unless something says Vault can type the card. Views shaped like the real
+  // ones (a shop whose card boxes sit in Stripe's frame; a checkout with its own boxes; Razorpay's frame by its address).
+  {
+  const F = home('forms'), form = (id, tool_name, tool_input, tool_response) => hook({ session_id: id, tool_name, tool_input, tool_response }, { home: F })?.hookSpecificOutput?.additionalContext || '';
+  const STRIPE_VIEW = 'Page: Upgrade your plan\n- heading "Upgrade to Pro"\n- text: "$20 per month, billed monthly"\n- iframe "Secure payment input frame" [ref=e41]\n- iframe "Secure address input frame" [ref=e42]\n- button "Subscribe" [ref=e50]';
+  const OWN_BOXES = '- heading "Checkout"\n- textbox "Name on card" [ref=e3]\n- textbox "Card number" [ref=e4]\n- textbox "Expiry (MM / YY)" [ref=e5]\n- textbox "Security code" [ref=e6]\n- button "Pay 499" [ref=e9]';
+  const RAZORPAY = '<iframe src="https://api.razorpay.com/v1/checkout/public?session=abc"></iframe> Enter card number to pay', SEE = JSON.stringify({ url: 'https://shop.example/checkout', page: '[4] textbox "Card number"\n[5] textbox "Expiry"\n[6] textbox "Security code" (password box: the vault fills it)\n[9] button "Pay 499"' });
+  const BILLING = '- heading "Billing"\n- text: "Payment method"\n- text: "No card on file"\n- button "Add payment method" [ref=e7]';
+  const PRICING = '- heading "Pricing"\n- text: "Pro: $20 per month. Pay by card or UPI. Secure checkout. Cancel any time."\n- button "Get started" [ref=e2]', MENTIONS = '- heading "Help"\n- text: "We accept all major credit cards. Your card number is never stored on our servers. See the checkout FAQ."';
+  const atStripe = form('pay1', 'mcp__browse__execute', { code: "await page.goto('https://tool.example/upgrade'); return snapshot()" }, STRIPE_VIEW), again = form('pay1', 'mcp__browse__execute', { code: "await page.goto('https://tool.example/upgrade?step=2'); return snapshot()" }, OWN_BOXES);
+  const otherSite = form('pay1', 'mcp__claude-in-chrome__read_page', { url: 'https://shop.example/checkout' }, OWN_BOXES), byAddress = form('pay2', 'mcp__claude-in-chrome__get_page_text', {}, RAZORPAY), atBilling = form('pay3', 'mcp__browse__execute', { code: 'return snapshot()' }, BILLING);
+  check('the check speaks at a checkout whose card boxes sit in Stripe\'s frame, at one with boxes of its own, at Razorpay\'s frame by its address, and at a billing page that asks for a payment method: once per site and chat', /^Vault: this looks like a form that wants a payment card at https:\/\/tool\.example\. /.test(atStripe) && again === '' && /wants a payment card at https:\/\/shop\.example\./.test(otherSite) && /wants a payment card\./.test(byAddress) && /wants a payment card\./.test(atBilling),
+    [atStripe, again, otherSite, byAddress, atBilling].map(x => x ? 'spoke' : 'silent').join());
+  check('what it says there: Vault can type the saved card unseen, vault items lists what is saved, how to ask in the owner\'s Chrome, never to ask for or type a card number, and that paying still needs the owner\'s own request', atStripe.includes('can type the owner\'s saved card into it, without showing it to you') && atStripe.includes('`vault items` lists what is saved, by name only') && atStripe.includes('click the box with your own browser tool, then `vault fill in=chrome url=<this page\'s address>')
+    && atStripe.includes('Never ask the owner for a card number or a security code in the chat, and never type one yourself') && atStripe.includes('Pressing Pay still needs the owner\'s own request for this purchase') && atStripe.endsWith('If nothing here wants a card from you, ignore this.') && atStripe.length < 1100, atStripe.slice(0, 80));
+  const quiet = [form('q1', 'mcp__browse__execute', { code: 'return snapshot()' }, PRICING), form('q2', 'mcp__claude-in-chrome__read_page', { url: 'https://shop.example/help' }, MENTIONS), form('q3', 'Bash', { command: 'cat checkout.html' }, { stdout: '<input autocomplete="cc-number"><input autocomplete="cc-exp"><input autocomplete="cc-csc">' }),
+    form('q4', 'Bash', { command: 'cd shop && grep -rn "card" src/Checkout.tsx' }, { stdout: OWN_BOXES }), form('q5', 'WebFetch', { url: 'https://docs.pay.example/api' }, 'To add a payment method, create a card object. A payment method can be a card or a bank account.'), form('q6', 'mcp__mail__read_message', {}, OWN_BOXES),
+    form('q7', 'mcp__browse__execute', { code: 'return snapshot()' }, '- textbox "Address line 1"\n- textbox "City"\n- textbox "PIN code"\n- textbox "Email"'), form('q8', 'mcp__browse__execute', { code: 'return snapshot()' }, '- heading "Your basket"\n- textbox "Gift card number" [ref=e3]\n- button "Apply" [ref=e4]')];
+  check('it is silent at a pricing page, at a page that only mentions cards, at a file printed in the shell, at fetched pages that only talk about payment methods, at a connector that is no browser, at an address form, and at one box for a card number with nothing else of a card', quiet.every(x => x === ''), quiet.map(x => x ? 'SPOKE' : 'silent').join());
+  // Fetched text and an agent's own browser script in the shell count for boxes and frames, the strong signs; not for words alone.
+  const fetched = form('s1', 'WebFetch', { url: 'https://shop.example/checkout' }, '<form><input name="cardnumber" autocomplete="cc-number"><input autocomplete="cc-exp"></form>'), scripted = form('s2', 'Bash', { command: 'node drive.mjs https://shop.example/checkout' }, { stdout: OWN_BOXES }), wordsInShell = form('s3', 'Bash', { command: 'node drive.mjs' }, { stdout: BILLING });
+  check('boxes and frames count in fetched text and in what an agent\'s own script printed; words alone count only in a browser tool\'s view of an open page', /wants a payment card at https:\/\/shop\.example\./.test(fetched) && /wants a payment card/.test(scripted) && wordsInShell === '', [fetched, scripted, wordsInShell].map(x => x ? 'spoke' : 'silent').join());
+  // vault see shows a page too, and an agent that has signed in with Vault is still told (it may not know Vault types a
+  // card); one that has listed or typed what Vault holds is not.
+  hook({ session_id: 'v1', tool_name: 'Bash', tool_input: { command: 'vault login tab=3' }, tool_response: '{"result":"signed_in"}' }, { home: F });
+  const afterLogin = form('v1', 'Bash', { command: 'vault see tab=3' }, SEE), sameAgain = form('v1', 'Bash', { command: 'vault see tab=3' }, SEE); form('v2', 'Bash', { command: 'vault items' }, '{"items":[]}'); const knows = form('v2', 'Bash', { command: 'vault see tab=3' }, SEE), knowsToo = form('v2', 'mcp__browse__execute', { code: 'return snapshot()' }, STRIPE_VIEW);
+  check('vault see\'s view of a checkout is read too, also for an agent that signed in with Vault; an agent that has listed or typed what Vault holds is told nothing more', /wants a payment card at https:\/\/shop\.example\./.test(afterLogin) && sameAgain === '' && knows === '' && knowsToo === '', [afterLogin, sameAgain, knows, knowsToo].map(x => x ? 'spoke' : 'silent').join());
+  // An ID number: a box named for one. A page that talks about a PAN is not one.
+  const pan = form('i1', 'mcp__browse__execute', { code: "await page.goto('https://invest.site.example/tax')" }, '- textbox "PAN" [ref=e9]\n- button "Verify" [ref=e10]'), aadhaar = form('i2', 'Bash', { command: 'vault see tab=2' }, JSON.stringify({ url: 'https://portal.site.example/kyc', page: '[12] textbox "Aadhaar Number"' })), talk = form('i3', 'mcp__browse__execute', { code: 'return snapshot()' }, '- text: "Keep your PAN and Aadhaar number ready before you start."\n- textbox "Search" [ref=e2]\n- text: "Pan the map to see more"');
+  check('it speaks at a box named for an ID number (a PAN, an Aadhaar number), and not at a page that only talks about one', /^Vault: this looks like a form that wants an ID number at https:\/\/invest\.site\.example\./.test(pan) && pan.includes('Never ask the owner to paste the number into the chat, and never type it yourself') && /wants an ID number at https:\/\/portal\.site\.example\./.test(aadhaar) && talk === '', [pan, aadhaar, talk].map(x => x ? 'spoke' : 'silent').join());
+  // Off with the rest, never an error, and no pattern of it can be made slow.
+  writeFileSync(join(F, '.config/vault/nudges-off'), ''); const off = form('o1', 'mcp__browse__execute', {}, STRIPE_VIEW); rmSync(join(F, '.config/vault/nudges-off'));
+  const odd = [null, 7, 'x', {}, { session_id: 'odd', tool_name: 'mcp__browse__execute', tool_response: { a: [null, 1, { b: OWN_BOXES }] } }].map(x => { try { return hook(x, { home: F }); } catch { return 'THREW'; } });
+  const slowForms = ['textbox '.repeat(40000), 'card number '.repeat(30000), ('textbox ' + 'x'.repeat(119)).repeat(2000) + 'card number', 'payment method '.repeat(20000), '<input '.repeat(40000) + 'cvc'], t0 = Date.now(); for (const t of slowForms) for (const how of ['view', 'page', '']) wants(t, how); const tookForms = Date.now() - t0;
+  check('vault nudges off silences it; odd input never makes it fail; text built to make its patterns slow does not', off === '' && !odd.includes('THREW') && odd.slice(0, 4).every(x => x === null) && tookForms < 2000, `off: ${off ? 'SPOKE' : 'silent'}; ${tookForms} ms`);
+  }
 
   // The words agents act on: the guide (skill/SKILL.md) and the note that is always in front of them. What these checks
   // can see: that every command and answer the words name is one Vault has, that every answer Vault can give is named,
