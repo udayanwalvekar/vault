@@ -13,7 +13,7 @@
 //      time limit of the script's own, so an update that cannot be interrupted always ends.
 // PART=1 runs A, B and C; PART=2 runs D; PART=3 runs E (tools/test.sh runs the three side by side). ONLY=A|B|C|D|E runs one kind.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { clean, closing, ending, fit, frame, HELD, lines, parse, Story, whatsNew, width, wrap } from '../cli/update.mjs';
@@ -381,6 +381,38 @@ async function scripts() {
   const m5 = join(DIR, 'rel5/download/v0.0.5');
   check('release: notes with quotes, backslashes, dashes and line breaks come through whole, and the signature checks',
     JSON.parse(readFileSync(join(m5, 'manifest.json'), 'utf8')).notes === nasty && spawnSync(join(ROOT, 'gateway/vaultkey'), ['release-verify', join(world.SB, 'keys.pub'), join(m5, 'manifest.json'), join(m5, 'manifest.sig')]).status === 0);
+
+  // The hidden account is written on a first install and left alone after it. Each write, on a real Mac, brings up
+  // "would like to administer your computer", which the hourly update has nobody to answer.
+  const acct = readdirSync(join(world.SB, 'dscl/Users'))[0], wrote = async (args, prepare = () => {}) => { world.reset(); prepare(); world.accountWrites(); const x = await root(args); return { ...x, writes: world.accountWrites() }; };
+  check('first install: the hidden account, its group and the owner\'s membership are all written (so the stand-in Mac does see such writes)', world.first.writes.length >= 10 && world.first.writes.includes(`create /Users/${acct} IsHidden`) && world.first.writes.some(w => w.startsWith('member ')), world.first.writes.join('\n'));
+  r = await wrote(['update'], () => world.serve('0.0.2'));
+  check('an update, the account as the install left it: nothing in the account or its groups is written', r.code === 0 && world.version() === '0.0.2' && r.writes.length === 0, r.writes.join('\n') + r.err);
+  r = await wrote(['repair']);
+  check('a repair, the account as the install left it: nothing is written either', r.code === 0 && /\nVault 0\.0\.1 is in place: 214 saved logins\./.test(r.out) && r.writes.length === 0, r.writes.join('\n') + r.err);
+  r = await wrote(['repair'], () => writeFileSync(join(world.SB, 'dscl/Users', acct, 'UserShell'), '/bin/zsh'));
+  check('a repair, one setting of the account changed: that setting is put right, and it alone is written', r.code === 0 && JSON.stringify(r.writes) === JSON.stringify([`create /Users/${acct} UserShell`]) && readFileSync(join(world.SB, 'dscl/Users', acct, 'UserShell'), 'utf8') === '/usr/bin/false', r.writes.join('\n') + r.err);
+
+  // The debugging door. Anything running as the owner can send a Node.js program a signal (SIGUSR1) that opens a
+  // debugger into its memory, where a password or a scan may be. The installed command and the helpers that run as the
+  // owner start Node.js with that signal switched off. Here: the command the install wrote, held open by a gateway that
+  // takes its call and never answers, is sent the signal.
+  const door = /Debugger listening|Starting inspector/, sig = async (cmd, args, env) => {
+    const c = spawn(cmd, args, { env, stdio: ['ignore', 'ignore', 'pipe'] }); let err = ''; c.stderr.on('data', d => err += d);
+    const what = () => spawnSync('/bin/ps', ['-o', 'command=', '-p', String(c.pid)], { encoding: 'utf8' }).stdout;
+    let node = false; for (let i = 0; i < 100 && !node; i++) { await sleep(50); node = !/^\/bin\/bash |sandbox-exec/.test(what()) && /vault\.mjs status|setTimeout/.test(what()); }
+    await sleep(700); const line = what().trim(); try { process.kill(c.pid, 'SIGUSR1'); } catch {} await sleep(1500);
+    const alive = c.exitCode === null && c.signalCode === null, listens = spawnSync('/usr/sbin/lsof', ['-nP', '-a', '-p', String(c.pid), '-iTCP', '-sTCP:LISTEN'], { encoding: 'utf8' }).stdout.trim();
+    c.kill('SIGKILL'); return { node, line, alive, listens, err };
+  };
+  const open = await sig(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], world.env());
+  check('the signal does open a debugger into a Node.js program started the plain way (so the next check can see the door)', open.node && door.test(open.err), JSON.stringify(open));
+  world.reset(); await world.silent(true);
+  const shut = await sig(world.vault, ['status'], world.env());
+  await world.silent(false);
+  check('the installed command, sent that signal while it waits on the gateway: it is running Vault\'s own program with the signal switched off, stays up, and opens no debugger', shut.node && / --disable-sigusr1 .*\/cli\/vault\.mjs status$/.test(shut.line) && shut.alive && shut.listens === '' && !door.test(shut.err), JSON.stringify(shut));
+  const asOwner = readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8').split('\n').filter(l => /sudo -u "\$OWNER"/.test(l) && /"\$APP\/node"/.test(l) && !/^\s*#/.test(l));
+  check(`vault-root.sh: each of the ${asOwner.length} helpers it runs as the owner (your documents' opened copies, the Chrome import) starts Node.js with that signal switched off`, asOwner.length >= 3 && asOwner.every(l => /"\$APP\/node" --disable-sigusr1 /.test(l)), asOwner.filter(l => !/--disable-sigusr1/.test(l)).join('\n'));
 }
 
 // ---- E. a gateway that takes the call and never answers ----

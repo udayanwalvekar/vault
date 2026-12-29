@@ -56,12 +56,12 @@ dscl() {   # dscl . -read|-create|-search|-delete <path> [attribute] [value], ke
   local f="$SB/dscl\${3:-}"
   case "\${2:-}" in
     -read) if [ -n "\${4:-}" ]; then [ -f "$f/$4" ] && printf '%s: %s\\n' "$4" "$(cat "$f/$4")"; else [ -d "$f" ]; fi ;;
-    -create) mkdir -p "$f"; [ -z "\${4:-}" ] || printf '%s' "\${5:-}" > "$f/$4" ;;
-    -delete) rm -rf "$f" ;;
+    -create) mkdir -p "$f"; [ -z "\${4:-}" ] || printf '%s' "\${5:-}" > "$f/$4"; echo "create \${3:-} \${4:-}" >> "$SB/account-writes" ;;
+    -delete) rm -rf "$f"; echo "delete \${3:-}" >> "$SB/account-writes" ;;
   esac
 }
 dsmemberutil() { if [ -f "$SB/dscl/member" ]; then echo "user is a member of the group"; else echo "user is not a member of the group"; fi; }
-dseditgroup() { mkdir -p "$SB/dscl"; : > "$SB/dscl/member"; }
+dseditgroup() { mkdir -p "$SB/dscl"; : > "$SB/dscl/member"; echo "member $*" >> "$SB/account-writes"; }
 codesign() {   # everything carries the signature it should; checking Chrome takes a while on a real Mac
   local last=''; for last in "$@"; do :; done
   case "\${1:-}" in
@@ -146,6 +146,9 @@ function openWorld(dir) {
     // Stage folders an update left behind (there should be none), and the moment a paused swap has reached.
     stages: () => readdirSync(join(SB, 'Library')).filter(n => n.startsWith('.AgentVault-stage.')).map(n => join(SB, 'Library', n)),
     swapping: () => existsSync(join(SB, 'swapping')),
+    // Every change made to the hidden account and its groups since this was last asked (each one, on a real Mac, can
+    // bring up "would like to administer your computer").
+    accountWrites: () => { const f = join(SB, 'account-writes'); try { return readFileSync(f, 'utf8').split('\n').filter(Boolean); } catch { return []; } finally { rmSync(f, { force: true }); } },
     // What the gateway answers right now: { version, logins }, or null if no Vault is in place and running.
     answers: () => { try { const s = JSON.parse(execFileSync(join(APP, 'node'), [join(APP, 'cli/vault.mjs'), 'status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); return { version: s.version, logins: s.logins }; } catch { return null; } },
     // A gateway that takes the call and never answers, where the real one listens, until it is switched off again.
@@ -234,7 +237,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=
   cpSync(join(SB, 'keys.pub'), join(D, 'keys.pub'));
   execFileSync('/usr/bin/tar', ['-xzf', join(D, 'vault-0.0.1.tar.gz'), '-C', D, 'setup/apply.sh']);
   const first = spawnSync('/bin/bash', [join(D, 'setup/apply.sh'), '--release', D, '--keys', join(D, 'keys.pub'), '--instance', 't'], { env, encoding: 'utf8' });
-  world.first = { status: first.status, stdout: first.stdout, stderr: first.stderr };
+  world.first = { status: first.status, stdout: first.stdout, stderr: first.stderr, writes: world.accountWrites() };
   if (first.status !== 0 || world.version() !== '0.0.1' || !APP) throw new Error(`screen-world: the first install failed (${first.status}):\n${first.stdout}${first.stderr}`);
   mkdirSync(join(SB, 'snap'));
   for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) if (existsSync(join(SB, d))) execFileSync('/bin/cp', ['-Rc', join(SB, d), join(SB, 'snap', d)]);
