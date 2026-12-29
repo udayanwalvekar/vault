@@ -57,6 +57,13 @@ const PAGES = other => ({
   // A form that says nothing about how it is sent, and has no script: the browser would send it by address.
   '/plain': page('Plain', `<form action="/plain"><label>ID number <input name="id"></label><label>Tiny <input name="tiny" maxlength="3"></label><label>Odd <input name="odd" oninput="this.value = this.value.slice(0, 2)"></label><button type="submit">Send</button></form>`),
   // The allowed site's page with another site's form inside it, and with its own form inside it.
+  // A bank's "add a payee": the account number goes in twice. Both boxes are of the password kind, refuse pasting and
+  // dropping, and the form compares the two before it sends, as banks' forms do. And the same form inside a frame.
+  '/payee': page('Add a payee', `<form method="post" action="/payee" onsubmit="if (!acct.value || acct.value !== acct2.value) { o.textContent = 'The account numbers do not match.'; return false; }"><label>Payee name <input name="payee"></label>
+    <label>Account number <input name="acct" type="password" autocomplete="off" maxlength="18" onpaste="return false" ondrop="return false"></label>
+    <label>Confirm account number <input name="acct2" type="password" autocomplete="off" maxlength="18" onpaste="return false" ondrop="return false"></label>
+    <label>IFSC <input name="ifsc" maxlength="11"></label><button type="submit">Add payee</button></form><p id="o"></p>`),
+  '/payeeframe': page('Net banking', `<iframe src="/payee" width="600" height="300"></iframe>`),
   '/framed': page('Framed', `<iframe src="${other()}/udyam" width="600" height="200"></iframe><iframe src="/udyam" width="600" height="200"></iframe>`),
   '/opens': page('Opens', '<a href="/udyam" target="_blank">Open the form</a>'),
   // Boxes the page calls something else: a button, a link. They are boxes all the same.

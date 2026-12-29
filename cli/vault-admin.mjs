@@ -91,6 +91,13 @@ c.on('end', () => {
     r.saved.length ? `\nSealed in the vault. Your agents see only these names. Vault types one into a form on a site you allowed it on: vault items allow https://site.example "${clean(r.saved[0].name)}"\nvault items open "<name>" shows you what was saved; vault items set "<name>" "<field>" changes one.`
       // Chrome keeps its own copies, as open to any program there as they were before.
       + (a1 === 'cards' ? '\nChrome still has its own copies of your cards, no safer there than before. To take them out of Chrome: open chrome://settings/payments there and delete them.' : '') : 'Nothing was brought in.'].join('\n'));
+  // propose-check: for vault-root.sh, to show the owner in Vault's window (every value in full: the one place one is
+  // shown, on their own screen). The seconds the window may stay up, then one line each; nothing else reads this.
+  else if (cmd === 'docs' && action === 'propose-check') console.log([r.left, ...r.lines.map(clean)].join('\n'));
+  else if (cmd === 'docs' && action === 'propose-drop') console.log(`Nothing was saved: ${clean(r.name)} is not in Vault.`);
+  else if (cmd === 'docs' && action === 'propose') console.log(`Saved ${clean(r.name)} (${clean(r.category)}${r.whose ? ', ' + clean(r.whose) + "'s" : ''}): ${r.fields.map(clean).join(', ')}. Proposed by an agent, confirmed by you.`
+    + (r.allowed ? `\nVault can now type it into forms on ${clean(r.allowed)} when an agent asks. Stop that with: vault items allow ${clean(r.allowed)} off` : `\nNothing types it anywhere yet: vault items allow https://site.example "${clean(r.name)}" says where.`)
+    + (r.pays ? `\nIt counts as something that can pay (somebody else's account is where money is sent): in Vault's own browser an agent is stopped before any button is pressed on a site after it was typed.` : ''));
   else if (cmd === 'docs' && action === 'fields') console.log(r.fields.map(f => `${f.name}\t${f.type}\t${f.hidden ? 1 : 0}\t${f.saved ? 1 : 0}\t${f.byAgent ? 1 : 0}`).join('\n'));
   else if (cmd === 'categories' && action === 'add') console.log((r.created ? `Added the category ${clean(r.category)}: ${r.fields.map(clean).join(', ')}.` : r.added.length ? `Added to ${clean(r.category)}: ${r.added.map(clean).join(', ')}. Its fields now: ${r.fields.map(clean).join(', ')}.` : `${clean(r.category)}: no new field (its fields: ${r.fields.map(clean).join(', ')}).`)
     + (r.said === false ? `\nIts items cannot pay: no stop before a press, and in your Chrome they are typed for as long as you allow them.`
@@ -139,6 +146,7 @@ c.on('connect', async () => {
     : cmd === 'frames' ? { cmd, action, site: a1, on: a2 }
     : cmd === 'categories' ? (action === 'add' ? { cmd, action, pays: a1, name: a2, specs: process.argv.slice(6) } : { cmd, action, name: a1 })
     : cmd === 'docs' && action === 'fields' ? { cmd, action, name: a1, whose: a2, field: a3 || undefined }
+    : cmd === 'docs' && ['propose', 'propose-check', 'propose-drop'].includes(action) ? { cmd, action, id: a1 }
     : cmd === 'docs' && action === 'import' ? { cmd, action }   // (what follows "import" is only for the closing words here: cards or addresses)
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '', kind: a4, mode: process.argv[8] }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');

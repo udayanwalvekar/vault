@@ -180,13 +180,13 @@ export class Store {
   // A new item with its fields, whole or not at all (vault import): the sealed fields first, under a new id, and the
   // entry in the list last. When a field can't be written, what was written is taken out again and nothing is listed.
   // Returns the entry; throws with { left: how many sealed records could not be taken out again } when it failed.
-  async addWhole({ name, kind, fields }) {   // fields: [[name, value, card]]
+  async addWhole({ name, kind, fields, whose = '', confirmed }) {   // fields: [[name, value, card]]; confirmed: the day the owner said yes to what an agent proposed
     const id = randomBytes(8).toString('hex'), done = [], rec = k => alike(k, 'number') ? 'number' : FIELD(k);   // a field called "number" is kept where a document's number is
     const undo = async () => { let left = 0; for (const k of done) { try { await exec(['del', this.dir, DOCNAME(id), rec(k)]); } catch { left++; } } return left; };
     try { for (const [k, v] of fields) { await exec(['put', this.dir, DOCNAME(id), rec(k)], v); done.push(k); } }
     catch { throw Object.assign(new Error('not saved'), { left: await undo() }); }
     const num = fields.find(([k]) => alike(k, 'number')), rest = fields.filter(([k]) => !alike(k, 'number'));
-    const entry = { id, name, whose: '', until: '', number: !!num, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(rest.length ? { fields: Object.fromEntries(rest.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) } : {}), ...(num ? { numberCard: !!num[2] } : {}) };
+    const entry = { id, name, whose, until: '', number: !!num, files: [], added: new Date().toISOString(), ...(confirmed ? { confirmed } : {}), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(rest.length ? { fields: Object.fromEntries(rest.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) } : {}), ...(num ? { numberCard: !!num[2] } : {}) };
     try { this.saveDocs([...this.docs(), entry]); }
     catch { throw Object.assign(new Error('not listed'), { left: await undo() }); }
     return entry;
@@ -246,7 +246,9 @@ export class Store {
   // by the category alone, a card kept anywhere but in Card had neither.)
   itemPays(d) {
     const kind = this.kindOf(d);
-    return this.canPay(kind) || !!d.numberCard || Object.values(d.fields || {}).some(x => x?.card) || kind.fields.some(f => f.by === 'agent' && this.hasField(d, f.name));
+    // (pays_for_others, in the category's data: an item of it that is somebody else's can pay. Somebody else's bank
+    // account is where money is sent to.)
+    return this.canPay(kind) || (kind.pays_for_others === true && !!d.whose) || !!d.numberCard || Object.values(d.fields || {}).some(x => x?.card) || kind.fields.some(f => f.by === 'agent' && this.hasField(d, f.name));
   }
 
   // Categories (vault categories): what kind of thing an item is, and which fields it has. The ones Vault starts with

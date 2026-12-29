@@ -53,6 +53,7 @@ else if (mode === 'write') {
     else { try { writeFileSync('/dev/tty', lines); } catch { console.log(d.files.length ? 'Its number is saved; run this in your own Terminal to see it.' : 'What is saved shows only in your own Terminal: run this there.'); } }
   }
   if (d.damaged) console.log(`Not shown: ${clean(d.damaged)}.`);
+  if (d.confirmed) console.log(`Proposed by an agent, confirmed by you, ${clean(d.confirmed)}.`);
   if (d.until) console.log(`Valid until ${clean(d.until)}.`);
   if (d.files.length) console.log(`The copies delete themselves in ${MINUTES} minutes. To keep one, use File > Export in Preview.`);
 }

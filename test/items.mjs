@@ -41,11 +41,11 @@ const scrub = t => String(t).replace(/"ts":"[^"]*"/g, '').replace(/127\.0\.0\.1:
 const CAP = 190;   // the hour's allowance for this run (100 on a real vault): these checks type more than 100 values
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
-// Three more sites on which no card is ever typed before their check: the stop before paying goes by the site, for the
+// Four more sites on which no card is ever typed before their check: the stop before paying goes by the site, for the
 // whole vault, so "no stop" can only be shown on a site of its own.
-const S1 = await startForms(), S2 = await startForms(), S3 = await startForms();
+const S1 = await startForms(), S2 = await startForms(), S3 = await startForms(), S4 = await startForms();
 const P1 = await startForms();   // and one for the check of two checkouts at once
-while ([A.origin, B.origin, S1.origin, S2.origin, S3.origin].some(o => o.includes(CVC)) || /^(?:19|20)/.test(CVC)) CVC = digits(4);   // not a port of these two sites, and not a year
+while ([A.origin, B.origin, S1.origin, S2.origin, S3.origin, S4.origin, P1.origin].some(o => o.includes(CVC)) || /^(?:19|20)/.test(CVC)) CVC = digits(4);   // not a port of these sites, and not a year
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_NUMBERS_PER_HOUR: String(CAP), VAULT_CODES_PORT: String(await freePort()), VAULT_CHROME_PORT: String(await freePort()) };
@@ -53,7 +53,7 @@ const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 360 && !gwOut.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
 const FILES = DIR.replace(/\/?$/, '') + '-files';
-const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); P1.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
+const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); S4.close(); P1.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); await done(1); }
 
 function call(cmd, args = {}) {
@@ -484,6 +484,34 @@ try {
   newItem('Loose', 'Address'); const intoAllowed = cli(['items', 'set', 'Home', 'landmark', '--stdin'], 'Opp. the lake'), intoLoose = cli(['items', 'set', 'Loose', 'landmark', '--stdin'], 'Opp. the lake'), emptyStill = await fill(t, 1, 'Home', 'landmark');
   check('an agent saves a value only into an item that is allowed nowhere yet; for one that is allowed, the answer has the owner\'s line and no way for the agent', /^ERR vault: "Home" is allowed on a site already, so only the owner saves into it now, in their own Terminal: vault items set "Home" "landmark"/.test(intoAllowed) && /^Saved the landmark of Loose/.test(intoLoose) && opened('Home').landmark === undefined
     && emptyStill.result === 'no_value' && /only the owner saves into it now/.test(emptyStill.why) && !/--stdin/.test(emptyStill.why) && /vault items set "Home" "landmark"/.test(emptyStill.reply), `${intoAllowed.slice(0, 70)} | ${intoLoose.slice(0, 40)} | ${emptyStill.result}`);
+
+  // 9i2. Somebody else's details, proposed by an agent and saved by the owner's yes (the window itself: test/numbers.mjs).
+  // A bank account that is somebody else's is where money is sent: after it was typed, the presses on that site are held,
+  // like a card's. The owner's own account is none. On a bank's "add a payee" the number goes in twice, into two boxes
+  // of the password kind that refuse pasting, and the form compares them. On a site of its own (S4).
+  const ACCT = '0' + digits(13), IFSC = 'ZZZZ0' + letters(6).toUpperCase(), PAYEE = 'Acme ' + letters(7);
+  const prop = await call('docs', { action: 'propose', name: 'Acme account', whose: 'Acme Supplies', kind: 'Bank account', site: S4.origin, from: 'a message from Ravi at Acme', fields: `account number\t${ACCT}\nIFSC\t${IFSC}\naccount holder\t${PAYEE}` });
+  const notYet = (await listed('Acme account')) === undefined && !readFileSync(join(DIR, 'store/docs.json'), 'utf8').includes('Acme account'), saidYes = admin(['docs', 'propose', prop.proposed]), acme = await listed('Acme account');
+  newItem('My own account', 'Bank account'); set('My own account', 'account number', '0' + digits(10)); admin(['docs', 'allow', S4.origin, '-', 'My own account']);   // (eleven digits: never the length of a card's number)
+  const paysAcme = admin(['docs', 'allow-check', S4.origin, 'Acme Supplies', 'Acme account']).split('\n')[1], paysMine = admin(['docs', 'allow-check', S4.origin, '-', 'My own account']).split('\n')[1];
+  const tPay = (await call('open', { url: S4.origin + '/payee' })).tab; let [vPay, acct1, acct2, nameBox, ifscBox] = await at(tPay, S4.origin + '/payee', box('Account number'), box('Confirm account number'), box('Payee name'), box('IFSC'));
+  const addBtn = v => refOf(v, /\[(\d+)\] button "Add payee"/), mine1 = await fill(tPay, acct1, 'My own account', 'account number'), freeP = await call('click', { tab: tPay, ref: addBtn(vPay) }); await sleep(300);   // (the two differ: the form does not send)
+  [vPay, acct1, acct2, nameBox, ifscBox] = await at(tPay, S4.origin + '/payee', box('Account number'), box('Confirm account number'), box('Payee name'), box('IFSC'));
+  const f1 = await fill(tPay, acct1, 'Acme account', 'account number', { for: 'Acme Supplies' }), f2 = await fill(tPay, acct2, 'Acme account', 'account number', { for: 'Acme Supplies' }), f3 = await fill(tPay, nameBox, 'Acme account', 'account holder', { for: 'Acme Supplies' }), f4 = await fill(tPay, ifscBox, 'Acme account', 'IFSC', { for: 'Acme Supplies' });
+  const inBoth = [await held(S4, '/payee acct'), await held(S4, '/payee acct2')], seenP = await call('see', { tab: tPay }), heldP = await call('click', { tab: tPay, ref: addBtn(seenP) }), sentBefore = S4.posts.filter(x => x.path === '/payee').length;
+  const goneP = await retry(heldP.to_press, 'not-paying'); await sleep(500); const sentP = S4.posts.filter(x => x.path === '/payee').pop();
+  check('somebody else\'s details an agent proposed are in Vault only after the owner\'s yes, as "proposed by an agent, confirmed by you", allowed on the site their window named, and no value comes back', typeof prop.proposed === 'string' && prop.fields.join() === 'account number,IFSC,account holder' && notYet && /^Saved Acme account \(Bank account, Acme Supplies's\): account number, IFSC, account holder\. Proposed by an agent, confirmed by you\./.test(saidYes)
+    && /^\d{4}-\d\d-\d\d$/.test(acme?.proposed_by_an_agent_confirmed_by_owner || '') && acme.use_on?.join() === S4.origin && !acme.fields_saved_by_agent?.length && opened('Acme account', 'Acme Supplies')['account number'] === ACCT && ![prop, saidYes, acme].some(x => JSON.stringify(x).includes(ACCT) || JSON.stringify(x).includes(PAYEE)), `${JSON.stringify(prop).slice(0, 90)} | ${saidYes.slice(0, 60)}`);
+  check('a bank\'s add-a-payee form takes the account number twice, into two boxes of the password kind that refuse pasting, and the form\'s own comparison passes', f1.result === 'filled' && f2.result === 'filled' && f3.result === 'filled' && f4.result === 'filled' && inBoth[0] === ACCT && inBoth[1] === ACCT
+    && sentP?.fields.acct === ACCT && sentP.fields.acct2 === ACCT && sentP.fields.payee === PAYEE && sentP.fields.ifsc === IFSC && !new RegExp(ACCT).test(seenP.page), `${f1.result}, ${f2.result}, ${f3.result}, ${f4.result}; sent ${sentP ? Object.keys(sentP.fields) : 'nothing'}`);
+  check('somebody else\'s bank account counts as something that can pay, the owner\'s own does not (the category\'s data says so); after it is typed a press on that site is held, and adding the payee goes on as not-paying', paysAcme === 'pays' && paysMine === 'plain' && mine1.result === 'filled' && freeP.result === undefined
+    && heldP.result === 'spends_money' && sentBefore === 0 && goneP.result === undefined && /"pays_for_others": true/.test(readFileSync(join(ROOT, 'gateway/categories.json'), 'utf8')), `${paysAcme}, ${paysMine}; own: ${mine1.result}, press ${freeP.result ?? 'pressed'}; theirs: ${heldP.result} -> ${goneP.result ?? 'pressed'}; sent before: ${sentBefore}`);
+  // The same form in a frame, as old bank sites draw it: the plain frame answer, and one line for the owner.
+  await call('close', { tab: tPay }); const tFr = (await call('open', { url: S4.origin + '/payeeframe' })).tab; await sleep(600); const inFrameP = [];   // a new tab: its parts are numbered from 1
+  for (let ref = 1; ref <= 60; ref++) inFrameP.push(await fill(tFr, ref, 'Acme account', 'account number', { for: 'Acme Supplies' }));
+  const frameSaid = inFrameP.find(x => /frame inside the page/.test(x.why || '')); await call('close', { tab: tFr });
+  check('a bank form that sits in a frame gets nothing typed: the plain frame answer, with one line for the owner that says the box is theirs and where the saved details show', !inFrameP.some(x => x.result === 'filled') && frameSaid?.result === 'not_a_box' && /That box is yours to type\. What is saved shows in your own Terminal with: vault items open "Acme account" --for "Acme Supplies"$/.test(frameSaid.reply || '')
+    && frameSaid.reply.startsWith(`Nothing was typed on ${S4.origin}: the form there sits in a frame`) && /never look for another way/.test(frameSaid.why), `${frameSaid?.result}: ${(frameSaid?.reply || '').slice(0, 90)}`);
 
   // 9j. A file of the owner's own that is damaged (their categories, their frames) never breaks the rest: documents are
   // listed, a card is typed, and nothing is added to the damaged file.

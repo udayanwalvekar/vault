@@ -313,6 +313,57 @@ EOS
         else printf '\n{"files":[]}\n' | admin docs add "$name" "$whose" "$until" "$kind" "$mode"; fi
         fill_fields "$name" "$whose"
         ;;
+      propose)   # docs propose <id>: what an agent proposed (vault items add ... --owner-asked), shown to you whole before anything is saved
+        [ $# -eq 2 ] || fail "usage: vault items add \"<name>\" --category <category> --owner-asked   (an agent's; the details come on its standard input)"
+        # Started by an agent, as an allow can be: there is no Terminal then. So after the fingerprint Vault itself shows
+        # you everything that would be saved, every value in full (this is the one place a value is shown, on your own
+        # screen: you have to be able to compare it with what you were sent), and nothing is kept unless you press Save.
+        # The lines go to the window on its standard input, never as arguments: what a program was started with can be
+        # read by every other program on this Mac. Whatever they hold is shown as text and can never run as script.
+        ASKED=1
+        saved=$(admin docs propose-check "$2") || exit 2
+        left=${saved%%$'\n'*}; saved=${saved#*$'\n'}   # the first line: how many seconds the window may stay up (what is left of the proposal's two minutes)
+        drop() { admin docs propose-drop "$2" >/dev/null 2>&1 || true; }
+        case "$left" in ''|*[!0-9]*) drop "$@"; echo "vault: the vault gave no proposal to show. Nothing was saved." >&2; exit 4 ;; esac
+        if [ "$(stat -f %Su /dev/console)" != "$OWNER" ]; then drop "$@"; echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was saved." >&2; exit 4; fi
+        # (read, not $(cat ...): the old bash this Mac comes with counts the quotes of a heredoc inside $( ) and stops on an odd one)
+        IFS= read -r -d '' window <<'EOP' || true
+use framework "Foundation"
+use scripting additions
+on run argv
+	set fed to current application's NSFileHandle's fileHandleWithStandardInput()'s readDataToEndOfFile()
+	set got to paragraphs of ((current application's NSString's alloc()'s initWithData:fed encoding:(current application's NSUTF8StringEncoding)) as text)
+	set fieldLines to ""
+	repeat with i from 7 to (count of got)
+		if (item i of got) is not "" then set fieldLines to fieldLines & "    " & (item i of got) & linefeed
+	end repeat
+	set topLine to "An agent asked Vault to save this. Nothing is saved yet."
+	set endLine to "Save keeps it in Vault, as yours to use. Press it only if every line is right."
+	set saveWord to "Save"
+	if (item 1 of got) is not "-" then
+		set topLine to "An agent asked Vault to save this, and to let your agents use it on this website:" & linefeed & linefeed & "    " & (item 1 of got) & linefeed & linefeed & "Nothing is saved yet. What would be saved:"
+		set endLine to "Save and allow keeps it in Vault, as yours to use, and lets Vault type it into forms on that website. Press it only if every line is right and you asked for this."
+		set saveWord to "Save and allow"
+	end if
+	set fromLine to "The agent did not say where it took these from."
+	if (item 5 of got) is not "-" then set fromLine to "The agent says it took these from (the agent's words, not Vault's): " & (item 5 of got)
+	set checkLine to ""
+	if (item 6 of got) is "check" then set checkLine to linefeed & linefeed & "Check the number against what " & (item 3 of got) & " sent you. A changed number sends your money to someone else."
+	set msg to topLine & linefeed & linefeed & "    Name: " & (item 2 of got) & linefeed & "    Whose: " & (item 3 of got) & linefeed & "    Category: " & (item 4 of got) & linefeed & linefeed & fieldLines & linefeed & fromLine & checkLine & linefeed & linefeed & endLine
+	if (item 1 of argv) is "say" then return msg
+	set answer to display dialog msg with title "Vault" buttons {"Don't save", saveWord} giving up after ((item 2 of argv) as integer) with icon caution
+	if gave up of answer then return "timed out"
+	return button returned of answer
+end run
+EOP
+        answer=$(printf '%s\n' "$saved" | launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript -e "$window" show "$left" 2>/dev/null || echo failed)
+        case "$answer" in
+          Save|"Save and allow") admin docs propose "$2" ;;
+          "Don't save") drop "$@"; echo "vault: Don't save was pressed in Vault's window. Nothing was saved." >&2; exit 3 ;;
+          'timed out') drop "$@"; echo "vault: Vault's window got no answer in time. Nothing was saved." >&2; exit 4 ;;
+          *) drop "$@"; echo "vault: Vault's window could not be shown. Nothing was saved." >&2; exit 4 ;;
+        esac
+        ;;
       set)   # docs set <whose|-> <name> [field]: one field of an item, or every field of it that has nothing saved yet
         { [ $# -eq 3 ] || [ $# -eq 4 ]; } || fail "usage: vault items set \"Main card\" [field] [--for <company>]"
         you_here set

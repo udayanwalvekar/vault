@@ -378,11 +378,11 @@ async function docsCommand([action, ...args], word = 'docs') {
   const pos = []; const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--for' || a === '--until' || (a === '--category' && action === 'add')) { if (args[i + 1] === undefined) return bad(`${a} needs a value`); flags[a.slice(2)] = args[++i]; }
+    if (a === '--for' || a === '--until' || (['--category', '--on', '--from'].includes(a) && action === 'add')) { if (args[i + 1] === undefined) return bad(`${a} needs a value`); flags[a.slice(2)] = args[++i]; }
     else if (a === '--number' && action === 'add') flags.number = true;
     else if (a === '--replace' && action === 'add') flags.replace = true;
     else if (a === '--stdin' && ['number', 'set'].includes(action)) flags.stdin = true;
-    else if (a === '--owner-asked' && action === 'allow') flags.asked = true;
+    else if (a === '--owner-asked' && ['allow', 'add'].includes(action)) flags.asked = true;
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
@@ -456,6 +456,30 @@ async function docsCommand([action, ...args], word = 'docs') {
   const category = flags.category?.trim();
   if (flags.category !== undefined && (!category || category.length > 30 || category === '-')) return bad('--category takes a category\'s name (vault categories lists them)');
   if (!files.length && category === undefined) return bad(word === 'items' ? 'say what it is with --category, like --category Card (vault categories lists them); a document needs its scan: a PDF or a picture' : 'give at least one file: a PDF or a picture');
+  if ((flags.on !== undefined || flags.from !== undefined) && !flags.asked) return bad('--on and --from go with --owner-asked (an item you propose to the owner with its values)');
+  // vault items add "<name>" --category <c> [--for <whose>] --owner-asked [--on <site>] [--from "<where>"], the fields on
+  // standard input as lines of field, a tab, value: an agent proposes a whole new item, values and all (somebody else's
+  // bank account that came in a message). Never as arguments, never from a file here, never in the log. The first run
+  // only answers what to say to the owner; the same line again brings up their fingerprint and Vault's own window,
+  // which shows every value in full. Nothing is saved unless they press Save there.
+  if (flags.asked) {
+    if (category === undefined || files.length || flags.number || flags.replace || flags.until !== undefined) return bad('with --owner-asked: vault items add "<name>" --category <category> [--for <whose>] [--on https://site] [--from "<where you took them from>"], the fields on standard input, one a line: field, a tab, value');
+    if (process.stdin.isTTY) return bad('the fields come on standard input, one a line: the field\'s name, a tab, its value');
+    let given = ''; for await (const chunk of process.stdin) { given += chunk; if (given.length > 40000) return bad('that is too much for one item'); }
+    const caller = process.env.VAULT_CALLER || `pid ${process.ppid}`, forWhom = whose === 'me' ? undefined : whose;
+    const t = await ask({ cmd: 'docs', action: 'asking', caller, kind: 'propose', site: flags.on, names: name, whose: forWhom });
+    if (t && t.told === false) { console.log(JSON.stringify({ result: 'tell_first', say_first: t.say_first, why: 'Nothing was asked of the owner yet, nothing is on their screen and nothing was kept. Write the say_first line to them now, as it is, as a message of your own. Then run this same line once more, with the same fields on standard input, within ten minutes: that run brings up their fingerprint prompt and Vault\'s window, where they see every value and press Save or Don\'t save' })); return 0; }
+    // (only the vault's plain "told", on the second run, goes on: no answer, an error or an older vault's answer ends here)
+    if (!t || t.told !== true) { console.error('vault: ' + (t?.error ? clean(t.error) : `the vault did not answer whether the owner was told first (it is not running, or it is an older one that is still updating), so nothing was asked of them and nothing is on their screen. Try again in a minute${APP ? ', or: vault repair' : ''}`)); return 1; }
+    const p = await ask({ cmd: 'docs', action: 'propose', caller, name, kind: category, whose: forWhom, site: flags.on, from: flags.from, fields: given.replace(/\r/g, '') });
+    if (!p) { console.error('vault gateway not running' + (APP ? '. Try: vault repair' : '')); return 1; }
+    if (p.error) { console.error('vault: ' + clean(p.error)); return 1; }
+    if (!inTerminal() && !touchIdForSudo()) { console.error('vault: this Mac asks for the owner\'s password for this, which only works in a terminal. Nothing was asked and nothing was saved. The owner can save it in their own Terminal: vault items add ' + JSON.stringify(name) + ' --category ' + JSON.stringify(category)); return 1; }
+    const code = owner(['docs', 'propose', p.proposed], { asked: true });
+    if (code === 3) console.error('vault: the owner said no to this. Nothing was saved. Don\'t propose it again unless they tell you to.');
+    else if (code && code !== 2) console.error('vault: nothing was saved: the owner\'s fingerprint, or their Save in Vault\'s window, did not come or could not be asked for. Tell them, and propose it again when they are at their Mac.');
+    return code;
+  }
   const until = flags.until ?? '-';
   if (until !== '-' && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && !isNaN(Date.parse(until)) && new Date(until).toISOString().slice(0, 10) === until)) return bad('give the date as YYYY-MM-DD');
   const paths = files.map(f => resolve(f));
@@ -534,7 +558,7 @@ function docsText(out) {
     const paper = d.category === 'Document', more = (d.fields_saved || []).filter(f => !(paper && f === 'number')), byAgent = (d.fields_saved_by_agent || []).filter(f => !(paper && f === 'number'));
     return `${clean(d.name)}${d.whose === 'owner' ? '' : '  [' + clean(d.whose) + ']'}  ${paper ? `${d.files} file${d.files === 1 ? '' : 's'}${d.number_saved ? d.number_saved_by ? ', number saved by an agent (check it: vault docs open)' : ', number saved' : ''}${more.length ? ', also saved: ' + names(more) : ''}${(d.fields_missing || []).filter(f => f !== 'number').length ? '; not yet: ' + names(d.fields_missing.filter(f => f !== 'number')) : ''}`
       : `(${clean(d.category)})${d.files ? `  ${d.files} file${d.files === 1 ? '' : 's'}` : ''}  ${more.length ? 'saved: ' + names(more) : 'nothing saved yet'}${d.fields_missing?.length ? '; not yet: ' + names(d.fields_missing) : ''}${d.category_missing ? '; its category is not in the list any more, so its fields can\'t be shown (vault categories)' : ''}`}`
-      + `${byAgent.length ? `; saved by an agent (check: vault ${word} open): ${names(byAgent)}` : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? `\n    ${paper ? 'agents may upload it, or have its number typed, on' : 'Vault may type it into forms on'}: ` + d.use_on.map(clean).join(', ') : ''}`;
+      + `${byAgent.length ? `; saved by an agent (check: vault ${word} open): ${names(byAgent)}` : ''}${d.proposed_by_an_agent_confirmed_by_owner ? `; proposed by an agent, confirmed by you, ${clean(d.proposed_by_an_agent_confirmed_by_owner)}` : ''}${d.valid_until ? ', valid until ' + clean(d.valid_until) : ''}${d.use_on ? `\n    ${paper ? 'agents may upload it, or have its number typed, on' : 'Vault may type it into forms on'}: ` + d.use_on.map(clean).join(', ') : ''}`;
   });
   return lines.join('\n') + `\n\nOpen one with: vault ${word} open "<name>" (asks for your Touch ID or password).\n`;
 }

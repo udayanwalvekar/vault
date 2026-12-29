@@ -1,6 +1,7 @@
 // The vault gateway: the only door. Agents send one JSON request per connection over a private socket.
 // Replies say what happened. They never carry a password.
 import net from 'node:net';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, renameSync, createReadStream, createWriteStream, constants as FS } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
@@ -115,6 +116,10 @@ const readsAsCard = (value, paper) => cardLike(value, paper ? 13 : 12);
 // clear=yes in the owner's Chrome with the cursor in a box that is not the vault's: each such answer says a little about
 // what that box holds, so after five in an hour on one site no more are answered.
 const clearMisses = new Map();
+// Somebody's details an agent proposed (vault items add ... --owner-asked), waiting for the owner's yes in Vault's own
+// window. In memory only, two minutes at most, never on disk and never in the log: nothing is saved without their eyes on it.
+const proposals = new Map(), PROPOSE_MS = ALLOW_HTTP_LOCAL && Number(process.env.VAULT_PROPOSE_MS) || 120e3;
+const waiting = id => { for (const [k, p] of proposals) if (Date.now() - p.at > PROPOSE_MS) proposals.delete(k); return proposals.get(String(id ?? '')) || null; };
 // Which agent-started allows (site and items) have had their first, telling answer, and when: see COMMANDS.docs "asking".
 const toldFirst = new Map(), TELL_MS = 10 * 60e3;
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
@@ -536,17 +541,25 @@ const COMMANDS = {
   // vault items set "<name>" "<field>" --stdin (and vault docs number "<name>" --stdin): an agent saves one field of an
   // item that has none there yet, when the owner gave it the value. Like filing a new document: it can put one in,
   // never read or change one that is there.
-  async docs({ action, name, whose, number, field, value, as, site, names }) {
+  async docs({ action, name, whose, number, field, value, as, site, names, kind, from, fields }) {
+    if (action === 'propose') return docsQueue = docsQueue.catch(() => {}).then(() => proposeItem({ name, whose, kind, site, from, fields }));
     // vault items allow ... --owner-asked, before anything is put on the owner's screen (cli/vault.mjs asks this first).
     // The owner's rule is that they are told before anything pops up, and a sentence in the guide did not hold every time
     // (real agents, 29 Dec: the fingerprint ask came with no word first in 3 of 6 runs of one job). So the first run of
     // that line for those items on that site only answers, with the words to say to the owner, and shows nothing. The
     // same line run again within ten minutes goes on to the fingerprint and Vault's window, and the next one starts over.
     if (action === 'asking') {
-      const origin = siteIn(String(site ?? ''), ALLOW_HTTP_LOCAL), list = String(names ?? '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 20);
+      const said = String(site ?? ''), origin = siteIn(said, ALLOW_HTTP_LOCAL), list = String(names ?? '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 20), proposing = kind === 'propose';
       // (a site that is no clean address, or no name: refused here, never answered as "told". Only a plain yes to a
-      // second run may bring up the owner's fingerprint prompt; Codex, 30 Dec.)
-      if (!origin || !list.length) return { error: 'give the site as https://host, then the items: vault items allow https://site.example "<name>" --owner-asked. Nothing was asked of the owner' };
+      // second run may bring up the owner's fingerprint prompt; Codex, 30 Dec. An item that is proposed may have no site.)
+      if (!list.length || (said ? !origin : !proposing)) return { error: proposing ? 'give the item a name, and --on a site as https://host if it is to be allowed somewhere. Nothing was asked of the owner' : 'give the site as https://host, then the items: vault items allow https://site.example "<name>" --owner-asked. Nothing was asked of the owner' };
+      if (proposing) {   // an item an agent proposes: the same first answer, with the words for that window
+        const key = ['propose', origin || '', String(whose ?? ''), list[0].toLowerCase()].join('\n'), at = toldFirst.get(key);
+        for (const [k, t] of toldFirst) if (Date.now() - t > TELL_MS) toldFirst.delete(k);
+        if (at !== undefined && Date.now() - at <= TELL_MS) { toldFirst.delete(key); return { told: true }; }
+        toldFirst.set(key, Date.now());
+        return { told: false, say_first: `Your Mac is about to ask for your fingerprint, and then Vault will show a window with every detail of "${list[0].slice(0, 60)}" in full${origin ? ' and ' + origin : ''}: compare each line with what you were sent, the number above all, and press Save there only if they match.` };
+      }
       const key = [origin, String(whose ?? ''), ...list.map(x => x.toLowerCase()).sort()].join('\n'), at = toldFirst.get(key);
       for (const [k, t] of toldFirst) if (Date.now() - t > TELL_MS) toldFirst.delete(k);
       if (at !== undefined && Date.now() - at <= TELL_MS) { toldFirst.delete(key); return { told: true }; }
@@ -556,7 +569,7 @@ const COMMANDS = {
     if (action === 'number') return docsQueue = docsQueue.catch(() => {}).then(() => docsSet({ name, whose, field: 'number' }, String(number ?? ''), { byAgent: true }));
     if (action === 'set') return docsQueue = docsQueue.catch(() => {}).then(() => docsSet({ name, whose, field: field ?? '' }, String(value ?? ''), { byAgent: true }));
     const list = store.docs().map(d => { const kind = store.kindOf(d), saved = kind.fields.filter(f => store.hasField(d, f.name)).map(f => f.name), byAgent = kind.fields.filter(f => (fieldOf(kind, 'number') === f ? d.numberBy : store.fieldBy(d, f.name)) === 'agent').map(f => f.name);
-      return { name: d.name, category: kind.name, ...(kind.missing ? { category_missing: 'this category is not in the list any more (the owner\'s file of categories is damaged, or it was taken out): its fields are sealed but can\'t be named or typed until it is back' } : {}), whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, ...(fieldOf(kind, 'number') ? { number_saved: d.number, number_saved_by: d.numberBy } : {}),
+      return { name: d.name, category: kind.name, ...(d.confirmed ? { proposed_by_an_agent_confirmed_by_owner: d.confirmed } : {}), ...(kind.missing ? { category_missing: 'this category is not in the list any more (the owner\'s file of categories is damaged, or it was taken out): its fields are sealed but can\'t be named or typed until it is back' } : {}), whose: d.whose || 'owner', valid_until: d.until || undefined, files: d.files.length, ...(fieldOf(kind, 'number') ? { number_saved: d.number, number_saved_by: d.numberBy } : {}),
         fields_saved: saved, fields_missing: kind.fields.filter(f => !saved.includes(f.name)).map(f => f.name), fields_saved_by_agent: byAgent.length ? byAgent : undefined, use_on: d.sites?.length ? d.sites : undefined }; });
     return as === 'items' ? { items: list, note: 'names only: what is saved opens only for the owner (vault items open), never for an agent. On the sites listed under use_on, vault fill types one saved field into a box (item="<name>" field="<one of fields_saved>"), and vault attach puts a scan into an upload box. vault categories lists the categories and what kind each field is' }
       : { documents: list, note: 'names only: the files and numbers open only for the owner (vault docs open), never for an agent. On the sites listed under use_on, vault attach puts a document into an upload box and vault fill types its number into a text box' };
@@ -715,7 +728,11 @@ const COMMANDS = {
         if (far && !chrome.items && !paper) return { result: 'no_browser', ...who, why: 'the Vault add-on in the owner\'s Chrome is still the older one, which types only a document\'s number. It starts again by itself within a minute of the vault\'s update: try again in a minute' };
         const looks = h => far ? inChrome({ url: href, origin, look: true, how: h, frames: framesHere, on }, who, chromeSays) : numberBox(t, Number(ref), origin, h, says);
         // Before the value is taken out: is there such a box? A wrong one costs nothing, and the value stays where it is.
-        const no = await looks(shape.how); if (no) return { ...no, ...who };
+        // A form that sits in a frame, in Vault's own browser (an old bank or government site draws its whole form that
+        // way): the plain answer, with the line for the owner. That box is theirs to type; what is saved shows in their Terminal.
+        const inFrame = r => far || r.why !== says.frame[1] ? r : { ...r, why: r.why + '. If the site has the same form as a page of its own, fill it there. Otherwise that box is the owner\'s to type: give them the reply line as it is, and never look for another way to get the value into that frame',
+          reply: `Nothing was typed on ${origin}: the form there sits in a frame inside the page, and Vault types only into a page's own boxes. That box is yours to type. What is saved shows in your own Terminal with: vault items open ${shq(d.name)}${d.whose ? ' --for ' + shq(d.whose) : ''}` };
+        const no = await looks(shape.how); if (no) return { ...inFrame(no), ...who };
         let { s: value, how } = toType(f.type || 'text', await store.field(d, f.name), as, !!f.hidden);
         if (paper) how.plain = true; if (fits.length) how.fits = fits;
         if (!value) return { result: 'no_number', ...who, why: `what is saved as the number on "${d.name}" has no letter or digit in it`, reply: `Nothing was typed: the number saved on "${d.name}" has no letter or digit in it. To save it again, run this in your own Terminal: vault docs number ${shq(d.name)}${forWhom(d)}  Then tell me to carry on.` };
@@ -737,7 +754,7 @@ const COMMANDS = {
         } else r = await fillNumber(t, Number(ref), value, origin, how, says);
         value = how = null;
         if (r.result === 'not_taken' && !paper) lostUses.get(lostKey).push(now);
-        if (r.result !== 'filled') return { ...r, ...who };
+        if (r.result !== 'filled') return { ...inFrame(r), ...who };
         let moved = {};
         if (pays && t) {
           notePaid(origin);   // from here on a press on this site gets a second look (heldBack)
@@ -1153,6 +1170,68 @@ async function docsSet(head, raw, { byAgent = false } = {}) {
   await store.setField(d, f.name, v.value, byAgent, readsAsCard(v.value, number && kind.name === 'Document'));
   return { saved: true, changed: has, name: d.name, whose: d.whose, field: f.name, number, category: kind.name, sites: d.sites || [] };
 }
+// vault items add "<name>" --category <c> [--for <whose>] --owner-asked [--on <site>] [--from "<where>"], the fields on
+// standard input: an agent proposes a whole new item with its values (somebody else's bank account that came in a
+// message; a thing of the owner's own). Nothing is saved here. What was proposed waits in memory, two minutes at most,
+// for the owner's yes in Vault's own window, which shows every value in full: a number swapped in a fake message is how
+// such payments are stolen, so the owner's eyes are the check. A new name only: an item that exists is never changed
+// or added to this way. Every value is checked by its field's kind first, as the owner's own typing is.
+function proposeItem({ name, whose, kind: said, site, from, fields }) {
+  name = String(name ?? '').trim(); const w = ['', 'me'].includes(String(whose ?? '').trim().toLowerCase()) ? '' : String(whose).trim();
+  if (!docName(name)) return { error: 'give it a plain name of up to 60 characters, like "Acme Supplies account": no wide or double spaces and nothing that can\'t be seen' };
+  if (w && !docFor(w)) return { error: 'give --for a company or person name of up to 40 characters' };
+  const kind = store.category(String(said ?? ''));
+  if (!kind) return { error: `no category called "${String(said ?? '').slice(0, 30)}". vault categories lists them, and vault categories add makes a new one. Nothing was proposed` };
+  if (kind.name === 'Document') return { error: 'a document is its scan: file it with vault docs add "<name>" <files>. Nothing was proposed' };
+  if (!categoryName(kind.name) || !kind.fields.every(f => plainName(f.name))) return { error: `the category ${kind.name} has a name Vault can't show the owner plainly, so nothing was proposed` };
+  if (store.findDocs(name).length) return { error: `"${name}" is in Vault already. An item that is saved is never changed or added to this way, and no second version of it is proposed: if its details changed, tell the owner that, and where the new ones came from. A changed account number is the classic trick. Nothing was proposed`, exists: true };
+  const origin = site === undefined || site === '' ? null : siteIn(String(site), ALLOW_HTTP_LOCAL);
+  if (site !== undefined && site !== '' && !origin) return { error: 'give --on a site as https://host. Nothing was proposed' };
+  const src = String(from ?? '').trim();
+  if (src.length > 120 || (src && !plainName(src))) return { error: 'say where you took them from in one plain line of up to 120 characters, like --from "a WhatsApp message from Ravi at Acme". Nothing was proposed' };
+  // A value or the agent's own line stands in the window on a line of Vault's making. It must not be able to pass for
+  // another one: no gap that pushes words onto a line of their own, and none of the window's labels in it.
+  const labels = ['name', 'whose', 'category', ...kind.fields.map(f => f.name.toLowerCase())], ownLine = v => !/ {2}/.test(v) && !labels.some(l => v.toLowerCase().includes(l + ':'));
+  if (src && !ownLine(src)) return { error: 'say where you took them from in plain words, without a field\'s name and a colon in it. Nothing was proposed' };
+  const lines = String(fields ?? '').split('\n').filter(l => l.trim()), got = [];
+  if (!lines.length || lines.length > 20) return { error: 'give the fields on standard input, one a line: the field\'s name, a tab, its value. Nothing was proposed' };
+  for (const l of lines) {
+    const i = l.indexOf('\t'), f = i > 0 ? fieldOf(kind, l.slice(0, i)) : null;
+    if (!f) return { error: `${i > 0 ? `the category ${kind.name} has no field called "${l.slice(0, i).trim().slice(0, 30)}"` : 'a line has no tab between the field\'s name and its value'}. Its fields: ${kind.fields.map(x => x.name).join(', ') || 'none yet'}. Nothing was proposed` };
+    if (got.some(([n]) => n === f.name)) return { error: `"${f.name}" is there twice. Nothing was proposed` };
+    const v = toSave(f.type || 'text', l.slice(i + 1), UNSEEN);
+    if (v.error) return { error: `the ${f.name} takes ${v.error}. Nothing was proposed` };   // (what such a field takes: never the value itself)
+    if (!ownLine(v.value)) return { error: `the ${f.name} holds two spaces in a row, or a label of the window it will be shown in (a field's name and a colon). Give it as it was sent, on one plain line. Nothing was proposed` };
+    got.push([f.name, v.value, f.type || 'text']);
+  }
+  // The window has to fit the owner's screen with its buttons on it: a dozen fields and 600 characters hold any account, card or address.
+  if (got.length > 12 || got.reduce((n, [, v]) => n + v.length, 0) > 600) return { error: 'that is more than Vault\'s window can show at once: propose at most 12 fields and 600 characters, and the owner can add the rest with vault items set. Nothing was proposed' };
+  if (store.docs().length >= 1000) return { error: 'the vault holds 1,000 items already; the owner can remove some with vault items remove' };
+  waiting(''); if (proposals.size >= 5) return { error: 'five proposals are waiting for the owner already: let them answer those first' };
+  const id = randomBytes(12).toString('hex');
+  proposals.set(id, { at: Date.now(), name, whose: w, kind: kind.name, origin, from: src, fields: got });
+  return { proposed: id, name, category: kind.name, fields: got.map(([n]) => n), waits_seconds: Math.round(PROPOSE_MS / 1000) };
+}
+// The owner's side of it (setup/vault-root.sh, after their fingerprint). check: what Vault's window is given, one line
+// each: the site or "-", the name, whose, the category, where the agent says it took them from or "-", "check" when it
+// is somebody else's and holds a number, then every field with its whole value. save: on their yes. drop: on their no.
+async function proposed(head) {
+  const p = waiting(head.id);
+  if (!p) return { error: 'that proposal is not waiting any more (it waits two minutes for your answer, then nothing of it is kept). Nothing was saved' };
+  if (head.action === 'propose-drop') { proposals.delete(String(head.id)); return { dropped: true, name: p.name }; }
+  // How long the window may stay up: what is left of the two minutes, less a little for the save itself. With too
+  // little left (the fingerprint took its time) nothing is shown: a window that closes under their eyes helps nobody.
+  const leftMs = p.at + PROPOSE_MS - Date.now(), spare = Math.min(10e3, PROPOSE_MS / 12);
+  if (head.action === 'propose-check' && leftMs < 2 * spare) { proposals.delete(String(head.id)); return { error: 'that took too long: what an agent proposes waits two minutes for your fingerprint and your answer, then nothing of it is kept. Nothing was saved. Ask your agent to propose it again' }; }
+  if (head.action === 'propose-check') return { left: Math.max(1, Math.floor((leftMs - spare) / 1000)), lines: [p.origin || '-', p.name, p.whose || 'yours', p.kind, p.from || '-', p.whose && p.fields.some(([, , t]) => t === 'number') ? 'check' : '-', ...p.fields.map(([n, v]) => `${n}: ${v}`)] };
+  proposals.delete(String(head.id));
+  if (store.findDocs(p.name).length) return { error: `"${p.name}" is in Vault already. Nothing was saved`, exists: true };
+  let entry; try { entry = await store.addWhole({ name: p.name, whose: p.whose, kind: p.kind, confirmed: new Date().toISOString().slice(0, 10), fields: p.fields.map(([n, v]) => [n, v, readsAsCard(v, false)]) }); }
+  catch { return { error: 'the vault could not save it just now, so nothing of it is in Vault\'s list. Ask your agent to propose it again' }; }
+  if (p.origin) store.allowDocs([entry.id], p.origin);
+  const now = store.docs().find(d => d.id === entry.id) || entry;
+  return { saved: true, name: p.name, whose: p.whose, category: p.kind, fields: p.fields.map(([n]) => n), allowed: p.origin || undefined, pays: store.itemPays(now) };
+}
 // vault import cards | addresses: what the owner named of the cards and addresses Chrome had saved (cli/import-details.mjs,
 // run as the owner), one JSON line each: { name, kind, fields }. Each becomes a new item of the owner's own, with those
 // fields as the owner's (not an agent's). A name that is there already is never replaced; a value the field does not
@@ -1231,6 +1310,7 @@ function categoriesAdmin(head) {
 }
 async function docsAdmin(head, body) {
   if (head.action === 'add') return docsAdd(head, body);
+  if (['propose', 'propose-check', 'propose-drop'].includes(head.action)) return proposed(head);
   if (head.action === 'number') { let number = ''; try { number = String(JSON.parse(body).number ?? ''); } catch {} return docsSet({ ...head, field: 'number' }, number); }
   if (head.action === 'set') { let value = ''; try { value = String(JSON.parse(body).value ?? ''); } catch {} return docsSet(head, value); }
   if (head.action === 'allow' || head.action === 'allow-check') return docsAllow(head, head.action === 'allow-check');
@@ -1256,7 +1336,7 @@ async function docsAdmin(head, body) {
   }
   if (head.action === 'open') {
     const { files, number, fields } = await store.openDoc(d);
-    return { name: d.name, whose: d.whose, until: d.until, number, category: kind.name, ...(kind.missing ? { damaged: `its category "${String(kind.name).slice(0, 30)}" is not in Vault's list of categories any more (the file of your own categories is damaged, or the category was taken out), so its fields can't be shown. They are still sealed in the vault: vault categories add "${String(kind.name).slice(0, 30)}" <its fields> brings them back` } : {}), fields: kind.fields.filter(f => fieldOf(kind, 'number') !== f && Object.hasOwn(fields, f.name.toLowerCase())).map(f => ({ name: f.name, value: fields[f.name.toLowerCase()], by: d.fields[f.name.toLowerCase()].by })),
+    return { name: d.name, whose: d.whose, until: d.until, number, category: kind.name, ...(d.confirmed ? { confirmed: d.confirmed } : {}), ...(kind.missing ? { damaged: `its category "${String(kind.name).slice(0, 30)}" is not in Vault's list of categories any more (the file of your own categories is damaged, or the category was taken out), so its fields can't be shown. They are still sealed in the vault: vault categories add "${String(kind.name).slice(0, 30)}" <its fields> brings them back` } : {}), fields: kind.fields.filter(f => fieldOf(kind, 'number') !== f && Object.hasOwn(fields, f.name.toLowerCase())).map(f => ({ name: f.name, value: fields[f.name.toLowerCase()], by: d.fields[f.name.toLowerCase()].by })),
       files: files.map(f => ({ type: f.type, b64: f.data.toString('base64') })) };
   }
   return { error: 'vault items: add, set, open, allow or remove' };
@@ -1370,7 +1450,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, categories, frames, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields', 'names'].includes(head.action)) && !(head.cmd === 'frames' && head.action === 'add-check')) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories', 'frames'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : Array.isArray(res.saved) ? res.saved.map(x => x.name).join(', ') : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.cmd === 'frames' ? res.frame : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
+    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields', 'names', 'propose-check'].includes(head.action)) && !(head.cmd === 'frames' && head.action === 'add-check')) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories', 'frames'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : Array.isArray(res.saved) ? res.saved.map(x => x.name).join(', ') : typeof res.name === 'string' ? res.name : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.cmd === 'frames' ? res.frame : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });
