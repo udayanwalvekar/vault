@@ -435,7 +435,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   if (r.error) { console.error('vault: ' + clean(r.error)); return 1; }
   const forWhom = whose !== 'me' ? ' --for "' + clean(whose) + '"' : '';
   if (category === undefined) console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''}: ${r.files} file${r.files === 1 ? '' : 's'}, sealed in the vault. Open it with: vault docs open "${clean(name)}"${forWhom}`);
-  else console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''} as a ${clean(r.category)}${r.files ? `, with ${r.files} file${r.files === 1 ? '' : 's'}` : ''}. Nothing is saved in its fields yet (${(r.fields || []).map(f => clean(f)).join(', ')}).\n`
+  else console.log(`Saved ${clean(name)}${whose !== 'me' ? ' for ' + clean(whose) : ''} (${clean(r.category)})${r.files ? `, with ${r.files} file${r.files === 1 ? '' : 's'}` : ''}. Nothing is saved in its fields yet (${(r.fields || []).map(f => clean(f)).join(', ')}).\n`
     + `The owner types them in their own Terminal: vault items set "${clean(name)}"${forWhom}\nA value the owner gave you in this chat goes in with: printf '%s' '<the value>' | vault items set "${clean(name)}" "<field>"${forWhom} --stdin`);
   return 0;
 }

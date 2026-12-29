@@ -79,7 +79,7 @@ c.on('end', () => {
   else if (cmd === 'unlock') console.log('The vault is open again.');
   else if (cmd === 'codes') console.log(codesText(r));
   else if (cmd === 'docs' && action === 'open') return process.stdout.write(out, () => process.exit(0));   // to docs-files.mjs (a pipe: wait until it is all out)
-  else if (cmd === 'docs' && action === 'add' && r.category !== 'Document') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''} as a ${clean(r.category)}${r.files ? `, with ${n(r.files, 'file')}` : ''}, sealed in the vault.`)
+  else if (cmd === 'docs' && action === 'add' && r.category !== 'Document') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''} (${clean(r.category)})${r.files ? `, with ${n(r.files, 'file')}` : ''}, sealed in the vault.`)
   else if (cmd === 'docs' && action === 'set') console.log(`${r.changed ? 'Changed' : 'Saved'} the ${clean(r.field)} of ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''}.`)
   // One a line, for vault-root.sh to read: a name holds no tab and no line break.
   else if (cmd === 'docs' && action === 'fields') console.log(r.fields.map(f => `${f.name}\t${f.type}\t${f.hidden ? 1 : 0}\t${f.saved ? 1 : 0}`).join('\n'));

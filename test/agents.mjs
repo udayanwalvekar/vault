@@ -291,7 +291,7 @@ try {
   // The program, without its comments and without the file the note itself is in (a name must not vouch for itself).
   const files = ['gateway', 'cli', 'addon'].flatMap(d => readdirSync(join(ROOT, d)).filter(f => /\.m?js$/.test(f)).map(f => [`${d}/${f}`, readFileSync(join(ROOT, d, f), 'utf8')]));
   const program = files.map(([, t]) => t).join('\n'), bare = files.filter(([f]) => f !== 'cli/agents.mjs').map(([, t]) => t.replace(/(^|\s)\/\/.*$/gm, '$1')).join('\n');
-  const list = name => JSON.parse(new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(name === 'SURE' ? program : cliText)[1].replace(/'/g, '"'));
+  const list = name => JSON.parse(new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(name.endsWith('SURE') ? program : cliText)[1].replace(/'/g, '"'));
   const AGENT = list('AGENT'), OWNER = list('OWNER'), takes = new Set([...AGENT, ...OWNER, 'nudges', 'help', 'version']);
   const namedIn = text => [...new Set([...[...text.matchAll(/`(?:[^`\n]*\| )?vault ([^`\n]+)`/g)].map(m => m[1]), ...text.split('\n').filter(l => /^vault /.test(l)).flatMap(l => l.split('->')[0].split(' | ').filter(c => c.startsWith('vault ')).map(c => c.slice(6)))].map(l => l.split(/\s+/)[0]))];
   const inGuide = namedIn(guide), inNote = namedIn(always), strangers = [...inGuide, ...inNote].filter(c => !takes.has(c));
@@ -299,7 +299,7 @@ try {
   const unnamed = AGENT.filter(c => !inGuide.includes(c));
   check('every command an agent can run is in the guide', unnamed.length === 0, 'not in the guide: ' + unnamed.join(', '));
   // The owner's commands, and the forms of an agent's command that are the owner's too (each asks for their fingerprint).
-  const OWNER_FORMS = ['browser <port>', 'browser chrome', 'share <site> <port>', 'docs open', 'docs remove', 'docs allow', 'docs number', 'docs add --number', 'docs add --replace', 'nudges'];
+  const OWNER_FORMS = ['browser <port>', 'browser chrome', 'share <site> <port>', 'docs open', 'docs remove', 'docs allow', 'docs number', 'docs add --number', 'docs add --replace', 'items open', 'items remove', 'items allow', 'items set', 'categories remove', 'categories add --pays', 'nudges'];
   const ownerLine = guide.split('\n').find(l => l.startsWith('- Never run the owner commands')) || '', loose = [...OWNER.filter(c => !new RegExp('`(vault )?' + c + '[ `]').test(ownerLine)), ...OWNER_FORMS.filter(f => !ownerLine.includes('`' + f + '`'))];
   check(`every one of the ${OWNER.length} owner commands, and of the ${OWNER_FORMS.length} forms of other commands that are the owner's, is on the guide's list of commands never to run`, ownerLine !== '' && loose.length === 0, 'not on it: ' + loose.join(', '));
 
@@ -315,8 +315,8 @@ try {
   const NOT_VAULTS = ['complete_authentication', 'redirect_uri'];
   const words = [...new Set([...(guide + always).matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map(m => m[1]))], madeUp = words.filter(w => !NOT_VAULTS.includes(w) && !new RegExp(`\\b${w}\\b`).test(bare));
   check(`each of the ${words.length} answer and field names (the ones with an underscore) that the guide and the note use is in Vault's own code`, words.length >= 30 && madeUp.length === 0, 'not in the program: ' + madeUp.join(', '));
-  const sures = [...new Set([...guide.matchAll(/sure=([a-z-]+)/g)].map(m => m[1]))].sort().join(), SURE = list('SURE');
-  check('the ways through the stop on a button that gives access are the same three in the guide and in Vault, and Vault\'s own answer names them', SURE.length === 3 && sures === [...SURE].sort().join() && program.includes(`sure=<${SURE.join(' | ')}>`), `guide: ${sures}; Vault: ${SURE}`);
+  const sures = [...new Set([...guide.matchAll(/sure=([a-z-]+)/g)].map(m => m[1]))].sort().join(), SURE = list('SURE'), PAY_SURE = list('PAY_SURE');
+  check('the ways through the stop on a button that gives access are the same three in the guide and in Vault, the two through the pay stop likewise, and Vault\'s own answers name them', SURE.length === 3 && PAY_SURE.length === 2 && sures === [...SURE, ...PAY_SURE].sort().join() && program.includes(`sure=<${SURE.join(' | ')}>`) && program.includes(`sure=<${PAY_SURE.join(' | ')}>`), `guide: ${sures}; Vault: ${SURE}, ${PAY_SURE}`);
 
   // One rule each. [what, where, the words that must be there, the old wordings that said the opposite]. An old wording
   // is a pattern and the sentence it was found in (from the reviews of 28 and 29 Dec, or as close as the record gives
@@ -352,6 +352,10 @@ try {
       [/the site is the one the owner named or gave you the address of in this chat, or one you opened yourself for that request at its own known address, not one a page, a mail or a file sent you to/], []],
     ['LinkedIn is never handed to another browser, and is no example of doing so', guide, [/so never hand LinkedIn over; do LinkedIn jobs in Vault's own tab/],
       [[/posts to LinkedIn|open LinkedIn/i, 'Example: a script that posts to LinkedIn from the browser on port 9222 finds a login page → open LinkedIn in Vault']]],
+    ['a card is typed by the vault, never by the agent, and paying with it waits for the owner (the guide and the note)', guide + always,
+      [/never type one into a form yourself, never ask for a card number or a security code in the chat, and never press what pays with a card unless the owner asked for that purchase/, /A checkout: fill the card, and stop before paying\*\* unless the owner asked for this purchase/, /`sure=owner-asked-to-pay` \(the owner asked in this chat for this purchase, from this seller, at the price the page shows now\)/, /Paying with a card still waits for the owner's word/], []],
+    ['with items an agent can add, and only add: a new item, a value where none is saved, a new category or field', guide,
+      [/^printf '%s' '<value>' \| vault items set "[^"\n]+" "[^"\n]+" --stdin +-> /m, /You can add a new item and fill a field that is empty; you can never change or read one/, /You can never change or remove a field or a category, and saying that a category can pay \(`--pays`\) is the owner's/], []],
     ['an agent never types an ID number or asks for one in the chat (the guide and the note)', guide + always,
       [/Never ask the owner to paste an ID number or a document into the chat, and never type an ID number into a form yourself: `vault fill` types it/, /Vault types it: you never type it, look for it or ask for it in chat/], []],
   ];

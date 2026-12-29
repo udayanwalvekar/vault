@@ -1,10 +1,12 @@
-// Fake forms for the number tests (test/numbers.mjs, test/chrome.mjs), built like the real ones that ask for an ID number:
+// Fake forms for the number and item tests (test/numbers.mjs, test/items.mjs, test/chrome.mjs), built like the real ones
+// that ask for an ID number, a card or an address:
 // the income tax page (a PAN box of 10, an Aadhaar box of 12, sent by script), Udyam (a box whose only label is a grey
 // hint), PM-Kisan (an Aadhaar box of the password kind) and the licence portal (a dropdown first, then a box of 30).
 // Plus the wrong places a number must never go.
 // Each page tells its server what its boxes hold, as a site's own scripts could: that is how a test reads a box.
 import http from 'node:http';
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const STATES = ['Andhra Pradesh', 'Assam', 'Bihar', 'Delhi', 'Goa', 'Gujarat', 'Karnataka', 'Kerala', 'Maharashtra', 'Punjab', 'Tamil Nadu', 'West Bengal'];
 export const COUNTER = 'Counter for renewals and duplicate licences, the first floor';   // 60 characters exactly: a longer label begins with it
 const TELL = `<script>for (const t of ['input', 'change']) addEventListener(t, e => { if (e.target.name) navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() })); });</script>`;   // after the page's own handlers: what the box holds now
@@ -62,6 +64,34 @@ const PAGES = other => ({
   '/odd': page('Odd labels', `<form method="post" action="/odd"><label>PAN <input name="pan" role="button" aria-label="PAN number"></label>
     <h2>Aadhaar <a href="#x">number <input name="aadhaar" id="plainbox" aria-label="Plain box"></a></h2><button type="button" aria-labelledby="plainbox">?</button>
     <label>Date of birth <input name="dob" type="date"></label><button type="submit">Send</button></form>`),
+  // A checkout, as card forms are built: the number box groups its digits in fours, the expiry is one box that puts
+  // its own " / " in, the security code is a password box. A Pay button, a button that only shows something, a tick box.
+  '/checkout': page('Checkout', `<form method="post" action="/checkout"><label>Name on card <input name="ccname" autocomplete="cc-name"></label>
+    <label>Card number <input name="ccnum" inputmode="numeric" autocomplete="cc-number" maxlength="19" oninput="this.value = (this.value.replace(/\\D/g, '').match(/.{1,4}/g) || []).join(' ')"></label>
+    <label>Expiry <input name="ccexp" autocomplete="cc-exp" maxlength="7" placeholder="MM / YY" oninput="const d = this.value.replace(/\\D/g, '').slice(0, 4); this.value = d.length > 2 ? d.slice(0, 2) + ' / ' + d.slice(2) : d"></label>
+    <label>Security code <input name="cvc" type="password" autocomplete="cc-csc" maxlength="4"></label>
+    <label><input type="checkbox" name="keep"> Save this card</label><button type="button" onclick="d.hidden = !d.hidden">Show order details</button><p id="d" hidden>1 x Notebook</p>
+    <button type="submit">Pay 499</button></form>`),
+  // An older checkout: the expiry as two dropdowns, built the four ways they come (a number with the month's name,
+  // the month's name alone, a bare number; a year of four digits and one of two).
+  '/checkout2': page('Payment', `<form method="post" action="/checkout2"><label>Card number <input name="ccnum" maxlength="16"></label>
+    <label>Expiry month <select name="m1"><option value="">Month</option>${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${String(i + 1).padStart(2, '0')} - ${MONTHS[i].slice(0, 3)}</option>`).join('')}</select></label>
+    <label>Month by name <select name="m2"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="m${i}">${m}</option>`).join('')}</select></label>
+    <label>Month by number <select name="m3"><option value="">MM</option>${Array.from({ length: 12 }, (_, i) => `<option>${i + 1}</option>`).join('')}</select></label>
+    <label>Expiry year <select name="y1"><option value="">Year</option>${Array.from({ length: 12 }, (_, i) => `<option>${2026 + i}</option>`).join('')}</select></label>
+    <label>Short year <select name="y2"><option value="">YY</option>${Array.from({ length: 12 }, (_, i) => `<option value="${26 + i}">${26 + i}</option>`).join('')}</select></label>
+    <label>Twins <select name="twins"><option value="">Pick</option><option value="a">Karnataka</option><option value="b">Karnataka</option></select></label>
+    <button type="submit">Pay now</button></form>`),
+  // An address and sign-up form: a text area for the street, dropdowns for state and country, a PIN box of six digits,
+  // an email box, and a date of birth three ways (a browser's own date box, a typed box, a browser's month box).
+  '/address': page('Delivery address', `<form method="post" action="/address"><label>Full name <input name="fullname" autocomplete="name" oninput="this.value = this.value.toUpperCase()"></label>
+    <label>Mobile <input name="mobile" type="tel" maxlength="10"></label><label>Email <input name="email" type="email"></label>
+    <label>Flat, house, street <textarea name="street" rows="3"></textarea></label><label>City <input name="city"></label>
+    <label>State <select name="state"><option value="">-- Select --</option>${STATES.map(s => `<option value="${s.slice(0, 2).toUpperCase()}">${s}</option>`).join('')}</select></label>
+    <label>PIN code <input name="pin" maxlength="6" inputmode="numeric" oninput="this.value = this.value.replace(/\\D/g, '')"></label>
+    <label>Country <select name="country"><option>Bhutan</option><option selected>India</option><option>Nepal</option></select></label>
+    <label>Date of birth <input name="dob" type="date"></label><label>Born on <input name="dobtext" maxlength="10" placeholder="DD-MM-YYYY"></label><label>Member since <input name="since" type="month"></label>
+    <button type="submit">Deliver here</button></form>`),
   // A page that prints back what is typed, as a "check your details" page does.
   '/echo': page('Echo', `<label>ID number <input name="id" oninput="o.textContent = 'You typed: ' + this.value"></label><p id="o"></p>`),
 });
