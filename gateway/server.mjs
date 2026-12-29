@@ -1223,7 +1223,7 @@ async function proposed(head) {
   // little left (the fingerprint took its time) nothing is shown: a window that closes under their eyes helps nobody.
   const leftMs = p.at + PROPOSE_MS - Date.now(), spare = Math.min(10e3, PROPOSE_MS / 12);
   if (head.action === 'propose-check' && leftMs < 2 * spare) { proposals.delete(String(head.id)); return { error: 'that took too long: what an agent proposes waits two minutes for your fingerprint and your answer, then nothing of it is kept. Nothing was saved. Ask your agent to propose it again' }; }
-  if (head.action === 'propose-check') return { left: Math.max(1, Math.floor((leftMs - spare) / 1000)), lines: [p.origin || '-', p.name, p.whose || 'yours', p.kind, p.from || '-', p.whose && p.fields.some(([, , t]) => t === 'number') ? 'check' : '-', ...p.fields.map(([n, v]) => `${n}: ${v}`)] };
+  if (head.action === 'propose-check') return { left: Math.max(1, Math.floor((leftMs - spare) / 1000)), lines: [p.origin || '-', p.name, p.whose || 'yours', p.kind + (store.category(p.kind)?.by === 'agent' ? ' (a category an agent added)' : ''), p.from || '-', p.whose && p.fields.some(([, , t]) => t === 'number') ? 'check' : '-', ...p.fields.map(([n, v]) => `${n}: ${v}`)] };
   proposals.delete(String(head.id));
   if (store.findDocs(p.name).length) return { error: `"${p.name}" is in Vault already. Nothing was saved`, exists: true };
   let entry; try { entry = await store.addWhole({ name: p.name, whose: p.whose, kind: p.kind, confirmed: new Date().toISOString().slice(0, 10), fields: p.fields.map(([n, v]) => [n, v, readsAsCard(v, false)]) }); }
