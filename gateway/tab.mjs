@@ -24,7 +24,6 @@ export class Tab {
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
     this.numbered = new Set(); // boxes, text areas and dropdowns the vault put a saved value into (vault fill): the same
     this.before = new Map();   // for a dropdown among them: the choice it had before the vault's first pick (clear=yes puts that back)
-    this.paid = null;          // { origin, at }: where and when the vault last typed a value that can pay (a card): the pay stop goes by this
   }
 
   static async create(browser, id, allowHttpLocal = false) {

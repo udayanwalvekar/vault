@@ -210,7 +210,12 @@ async function fresh(store, { origin, username }) {   // a code about to run out
 // frames: the vault's list of payment companies' form frames. A box in one of those, directly below a page of the allowed
 // site, is typed into as well (the add-on checks all of that inside the frame: addon/page.js framed).
 // on: the add-on that was on the line when the look was made, so the look and the typing are of one add-on.
-export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames, on = line.live }) {
-  for (let i = 0; i < 8; i++) { const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, until: Date.now() + TYPE_MS }, on); if (r !== 'late') return String(r); }
-  return 'late';
+// ends: for a value that can pay, the moment the owner's yes runs out. No try, and no deadline given to the page, goes
+// past it: the page types only before its deadline, so nothing is typed after that moment however late the add-on wakes.
+export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames, on = line.live, ends }) {
+  for (let i = 0; i < 8; i++) {
+    if (ends !== undefined && Date.now() >= ends) return 'expired';
+    const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, until: Math.min(Date.now() + TYPE_MS, ends ?? Infinity) }, on); if (r !== 'late') return String(r);
+  }
+  return ends !== undefined && Date.now() >= ends ? 'expired' : 'late';
 }

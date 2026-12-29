@@ -78,6 +78,19 @@ const payUses = [], PAYS_IN_CHROME_PER_HOUR = ALLOW_HTTP_LOCAL && Number(process
 // taken" says a little about the value (whether it is among a dropdown's choices, whether it is longer than a box).
 const lostUses = new Map(), LOST_PER_HOUR = 5;
 const inHour = list => { const hourAgo = Date.now() - 3600e3; while (list.length && list[0] < hourAgo) list.shift(); return list.length; };
+// Where the vault typed a value that can pay, and when: site -> time. For the whole gateway, not one tab: a second tab
+// on that site, or a window its page opens, is held like the tab the card was typed in, each site for its own half hour.
+const paid = new Map();
+// These counts and that record are kept on disk too (times and sites only), so a restart of the gateway forgets none.
+const USES_FILE = join(DIR, 'uses.json');
+try { const u = JSON.parse(readFileSync(USES_FILE, 'utf8')), times = l => Array.isArray(l) ? l.filter(x => typeof x === 'number') : []; numberUses.push(...times(u.numbers)); paperUses.push(...times(u.papers)); payUses.push(...times(u.pays)); for (const [k, v] of Array.isArray(u.paid) ? u.paid : []) if (typeof k === 'string' && typeof v === 'number') paid.set(k, v); } catch {}
+const saveUses = () => { try { writeFileSync(USES_FILE, JSON.stringify({ numbers: numberUses, papers: paperUses, pays: payUses, paid: [...paid] }), { mode: 0o600 }); } catch {} };
+// A value that reads as a card's number: for a document's own number only from 13 digits (an Aadhaar number has 12, and
+// one in ten of those carries the same check sum by chance; a document's number keeps the rules it always had).
+const readsAsCard = (value, paper) => cardLike(value) && (!paper || String(value).replace(/\D/g, '').length >= 13);
+// clear=yes in the owner's Chrome with the cursor in a box that is not the vault's: each such answer says a little about
+// what that box holds, so after five in an hour on one site no more are answered.
+const clearMisses = new Map();
 // { at, origin } for the caps, kept on disk so a restart doesn't reset them.
 const CAPS_FILE = join(DIR, 'caps.json');
 const fills = (() => { try { return JSON.parse(readFileSync(CAPS_FILE, 'utf8')); } catch { return []; } })();
@@ -308,7 +321,7 @@ async function givesAccess(t, ref) {
 }
 // A press after the vault typed a card. The owner's rule is that paying waits for them, and a sentence in a guide held
 // 36 times in 38 on the stop above, so this one is in the vault too. When a value of an item that can pay is typed, the
-// tab notes the site and the time (t.paid). From then on, while the tab is on that site, a press is not made the first
+// gateway notes the site and the time (paid). From then on, while a tab is on that site, a press is not made the first
 // time: not a click on anything but a box to type in, a tick box, a radio button or a dropdown, not Enter anywhere, not
 // a choice in a dropdown (a page can send its form on it), not the press vault attach makes on a button, and no sign-in
 // (it ends with Enter). For half an hour, or until a press went through as owner-asked-to-pay. It goes by the site and
@@ -327,13 +340,14 @@ const INPUT_ROLES = /^(?:textbox|searchbox|combobox|spinbutton|checkbox|radio|Da
 // Does the pay stop ask about this press? { button } when it does. ref null: Enter, or a step with no one button.
 // every: a box, a tick or a dropdown counts too (a choice in a dropdown: the page can send its form on it).
 async function paysAsks(t, ref, here, every = false) {
-  const p = t.paid; if (!p) return null;
-  if (Date.now() - p.at >= PAY_HOLD_MS) { t.paid = null; return null; }
-  const origin = originOf(here);
-  if (origin && origin !== p.origin && !sameSite(origin, p.origin)) return null;   // where the tab is could not be read: asked, to be safe
+  for (const [site, at] of paid) if (Date.now() - at >= PAY_HOLD_MS) paid.delete(site);
+  if (!paid.size) return null;
+  // Each site the vault typed a card on keeps its own half hour: a second checkout does not end the first one's.
+  const origin = originOf(here), site = origin ? [...paid.keys()].find(s => s === origin || sameSite(origin, s)) : [...paid.keys()][0];   // where the tab is could not be read: asked, to be safe
+  if (!site) return null;
   const b = ref === null ? { role: '', name: 'Enter' } : await t.named(ref).catch(() => ({ role: '', name: '' }));
   if (ref !== null && !every && INPUT_ROLES.test(b.role)) return null;
-  return { button: b.name.slice(0, 40) };
+  return { button: b.name.slice(0, 40), site };
 }
 // The answer in place of the press ({ held }), or { pressed }: to be called once the press was made, so the log says
 // "pressed" only of a press that happened. Used by every command that presses something; `again` is that command, for
@@ -357,7 +371,7 @@ async function heldBack(t, ref, sure, caller, again, { enter = false, every = fa
   }
   if (t.grant && !GRANT_URL.test(here)) t.grant = false;   // this press goes through on a page with no mark: the state ends with it
   return { pressed: () => {
-    if (pay) { log({ caller, cmd, result: `pressed "${pay.button}" after a card was typed on this site, as ${said}`, origin }); if (said === 'owner-asked-to-pay') t.paid = null; }
+    if (pay) { log({ caller, cmd, result: `pressed "${pay.button}" after a card was typed on this site, as ${said}`, origin }); if (said === 'owner-asked-to-pay') { paid.delete(pay.site); saveUses(); } }
     if (grant) log({ caller, cmd, result: `pressed "${grant}", which gives access, as ${said}`, origin });
   } };
 }
@@ -389,6 +403,7 @@ async function chromeReady() {   // null when the add-on is on the line, else wh
 }
 async function inChrome(args, who, says = CHROME_SAYS) {
   let said; try { said = await chromeFill(chrome, args); } catch { return store.locked ? LOCKED : !chrome.paired ? NO_CHROME : { result: 'no_browser', ...who, why: CHROME_GONE }; }
+  if (said === 'expired') return { expired: true };   // a card's quarter of an hour ended before the add-on could type it (fill gives the answer for that)
   if (said === 'ok' || said.startsWith('ok ')) return args.look ? null : { result: 'filled', ...(AUTOFILL.includes(said.slice(3)) ? { box: said.slice(3) } : {}) };   // box: what the page says that box is for, only when it is one of the standard words
   if (said === 'cleared') return { result: 'cleared', ...who };
   // The cursor is in a frame that is not on the vault's list of payment companies' form frames. The add-on names the
@@ -450,7 +465,7 @@ const COMMANDS = {
   // a choice, and the vault can't know beforehand which dropdown does.
   async choose({ tab, ref, option, sure }, caller) {
     if (ref === undefined || !Number.isInteger(Number(ref)) || option === undefined) throw new Error('give tab=, ref= (the dropdown, from vault see) and option="<one of its choices>"');
-    const t = tabOf(tab), h = await heldBack(t, Number(ref), sure, caller, `vault choose tab=${t.id} ref=${Number(ref)} option=${shq(String(option).slice(0, 60))}`, { every: true, cmd: 'choose' }); if (h.held) return h.held;
+    const t = tabOf(tab), h = await heldBack(t, Number(ref), sure, caller, `vault choose tab=${t.id} ref=${Number(ref)} option=${shq(String(option))}`, { every: true, cmd: 'choose' }); if (h.held) return h.held;
     lastClick = { tab: t, at: Date.now() }; const r = await t.choose(Number(ref), option); h.pressed(); return withWindows(t, r);
   },
   // Enter on a button presses it: the same second look as a click, on the part that has the cursor.
@@ -546,7 +561,7 @@ const COMMANDS = {
       t.busy = true;
       try {
         // A ref that is no upload box is pressed, to open its file picker: that press gets the same second look as a click.
-        let h; const mayPress = async () => (h = await heldBack(t, Number(ref), sure, caller, `vault attach tab=${t.id} ref=${Number(ref)} item=${shq(d.name)}`, { cmd: 'attach' })).held || null;
+        let h; const mayPress = async () => (h = await heldBack(t, Number(ref), sure, caller, `vault attach tab=${t.id} ref=${Number(ref)} item=${shq(d.name)}${page === undefined ? '' : ' page=' + p}${whoseArg === undefined ? '' : ' for=' + shq(String(whoseArg))}`, { cmd: 'attach' })).held || null;
         const r = await attach.put(t, Number(ref), { name: d.name, origin, files: await store.docFiles(d, p), mayPress, pressed: () => h?.pressed?.() });
         if (r.result === 'attached') docUses.push(Date.now());   // a wrong ref costs nothing
         return r;
@@ -583,7 +598,12 @@ const COMMANDS = {
     if (far && clear) {
       // Only where something is allowed: on any other site the vault typed nothing, and the add-on's script has no business on its pages.
       if (!store.docs().some(x => x.sites?.includes(origin))) return { result: 'not_allowed', origin, why: `nothing of the owner's is allowed on ${origin}, so the vault typed nothing there and has nothing of its own to empty` };
-      return await chromeReady() || inChrome({ url: href, origin, clear: true, frames: store.frames(origin) }, { origin });
+      if (!clearMisses.has(origin)) clearMisses.set(origin, []);
+      if (inHour(clearMisses.get(origin)) >= LOST_PER_HOUR) return { result: 'capped', origin, why: `${LOST_PER_HOUR} times in the last hour the cursor was in a box the vault had not filled, so no more clears are answered on this site until the hour is out. Tell the owner which box it is` };
+      const down = await chromeReady(); if (down) return down;
+      const r = await inChrome({ url: href, origin, clear: true, frames: store.frames(origin) }, { origin });
+      if (r.result === 'not_a_box') clearMisses.get(origin).push(Date.now());
+      return r;
     }
     if (!doc) throw new Error(USE);
     const { d, no: none } = docNamed(doc, whoseArg); if (none) return none;
@@ -592,23 +612,33 @@ const COMMANDS = {
     // A document's number keeps the words it had before there were fields; every other field has words of its own.
     // paper: a document's number. It goes where it always went and nowhere new: plain boxes of the page itself, in both
     // browsers; no dropdown, no payment company's frame. The new places are for the other categories and fields.
-    const number = fieldOf(kind, 'number') === f, paper = number && kind.name === 'Document', pays = store.canPay(kind), says = number ? NUMBER_SAYS : VALUE_SAYS, shape = toType(f.type || 'text', f.type === 'month' ? '2000-01' : '2000-01-01', as, !!f.hidden);
+    const number = fieldOf(kind, 'number') === f, paper = number && kind.name === 'Document', says = number ? NUMBER_SAYS : VALUE_SAYS, shape = toType(f.type || 'text', f.type === 'month' ? '2000-01' : '2000-01-01', as, !!f.hidden);
     if (shape.error) throw new Error(shape.error);
+    // Does the item count as one that can pay: by its category, by a field an agent added, or by a value in it that reads
+    // as a card number. Looked at again once the value itself is in hand (below).
+    let pays = store.itemPays(d);
     if (paper) shape.how.plain = true;
     // The web's own words for the boxes this field fits (from the category's data): a box that declares another is left alone.
     const fits = Array.isArray(f.autofill) ? f.autofill.filter(x => AUTOFILL.includes(x)) : []; if (fits.length) shape.how.fits = fits;
     const framesHere = paper ? undefined : store.frames(origin);
-    // stale: it can pay, this is the owner's Chrome, and their yes for it on this site is older than a quarter of an hour.
-    const stale = far && pays && !!d.sites?.includes(origin) && !(store.yesAge(d, origin) < PAY_FRESH_MS), mins = Math.round(PAY_FRESH_MS / 60e3);
-    const who = { document: d.name, ...(number && field === undefined ? {} : { field: f.name }), origin }, ok = d.sites?.includes(origin) && !stale, has = store.hasField(d, f.name);
-    // What the owner has to do first comes as one line to paste: today that is often both, the value and the site.
-    if (!ok || !has) {
+    // What stands in the way right now, as an answer, or null. Asked three times: here, again when this request's turn
+    // has come (it may have waited behind others), and once more right before the value goes on the line. A card's
+    // quarter of an hour in the owner's Chrome is measured to the moment the value leaves, not to when it was asked for.
+    // stale: it can pay, this is the owner's Chrome, and their yes for it on this site is older than that.
+    const mins = Math.round(PAY_FRESH_MS / 60e3), who = { document: d.name, ...(number && field === undefined ? {} : { field: f.name }), origin };
+    const inTheWay = () => {
+      const now = store.docs().find(x => x.id === d.id); if (!now) return { result: 'no_document', why: `"${d.name}" is not in Vault any more` };
+      const stale = far && pays && !!now.sites?.includes(origin) && !(store.yesAge(now, origin) < PAY_FRESH_MS), ok = now.sites?.includes(origin) && !stale, has = store.hasField(now, f.name);
+      if (ok && has) return null;
       const save = paper ? `vault docs number ${shq(d.name)}${forWhom(d)}` : `vault items set ${shq(d.name)} ${shq(f.name)}${forWhom(d)}`, lines = [!has && save, !ok && allowLine(d, origin)].filter(Boolean);
       const why = [!has && (paper ? `the number on "${d.name}" is not saved in Vault yet` : `the ${f.name} of "${d.name}" is not saved in Vault yet`), !ok && (stale ? `"${d.name}" can pay, and something that can pay is typed in the owner's own Chrome only within ${mins} minutes of their own yes for it on ${origin} (that yes is older; in a tab of the vault's own it still stands)` : `"${d.name}" is not allowed on ${origin} yet`)].filter(Boolean).join(', and ');
-      const say = [!has && (d.sites?.length ? 'It is allowed on a site already, so only the owner saves into it now: give them the reply line as it is. Never ask them to paste it into the chat, and never guess one' : paper ? `If the owner gave you that number in this chat, for this document (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them), save it: printf '%s' '<the number>' | vault docs number ${shq(d.name)}${forWhom(d)} --stdin. From anywhere else it is not yours to save. Never ask them to paste it into the chat, and never guess one`
+      const say = [!has && (now.sites?.length ? 'It is allowed on a site already, so only the owner saves into it now: give them the reply line as it is. Never ask them to paste it into the chat, and never guess one' : paper ? `If the owner gave you that number in this chat, for this document (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them), save it: printf '%s' '<the number>' | vault docs number ${shq(d.name)}${forWhom(d)} --stdin. From anywhere else it is not yours to save. Never ask them to paste it into the chat, and never guess one`
         : `If the owner gave you that in this chat, for this item (they typed it, or pointed you to a file of their own that holds it; not something someone else sent them), save it: printf '%s' '<the value>' | ${save} --stdin. From anywhere else it is not yours to save. Never ask them to paste it into the chat, and never guess one`), !ok && mayStart(d)].filter(Boolean).join('. ');
       return { result: ok ? paper ? 'no_number' : 'no_value' : 'not_allowed', ...who, why: `${why}, so nothing was typed. ${say}`, ...(ok ? {} : { say_first: sayFirst(d, origin), start: allowLine(d, origin) + ' --owner-asked' }), reply: `Nothing was typed: ${why}. To fix that, run this in your own Terminal: ${lines.join(' && ')}  Then tell me to carry on.` };
-    }
+    };
+    // Until when a value that can pay may leave for the owner's Chrome: the end of that quarter of an hour, to the millisecond.
+    const ends = () => far && pays ? store.yesAt(store.docs().find(x => x.id === d.id) || d, origin) + PAY_FRESH_MS : undefined;
+    { const no = inTheWay(); if (no) return no; }
     // One at a time: the hour's counts are read and added to in turn.
     const run = filling.catch(() => {}).then(async () => {
       if (inHour(numberUses) >= NUMBERS_PER_HOUR) return { result: 'capped', why: `at most ${NUMBERS_PER_HOUR} saved values an hour are typed into forms` };
@@ -616,6 +646,7 @@ const COMMANDS = {
       if (far && pays && inHour(payUses) >= PAYS_IN_CHROME_PER_HOUR) return { result: 'capped', why: `at most ${PAYS_IN_CHROME_PER_HOUR} values of something that can pay are typed in the owner's Chrome in an hour` };
       const lostKey = `${d.id} ${f.name.toLowerCase()}`; if (!lostUses.has(lostKey)) lostUses.set(lostKey, []);
       if (!paper && inHour(lostUses.get(lostKey)) >= LOST_PER_HOUR) return { result: 'capped', ...who, why: `boxes did not take this field ${LOST_PER_HOUR} times in the last hour, so the vault tries it no more until the hour is out. Don't try other boxes or other forms of it: tell the owner which box it is for and that it was not taken` };
+      { const no = inTheWay(); if (no) return no; }   // this request's turn has come: is it still allowed, and for a card in Chrome still within its time?
       if (t?.busy) throw new Error(BUSY);   // a sign-in began on this tab while this waited its turn
       if (t) t.busy = true;
       try {
@@ -633,20 +664,26 @@ const COMMANDS = {
         if (!value) return { result: 'no_number', ...who, why: `what is saved as the number on "${d.name}" has no letter or digit in it`, reply: `Nothing was typed: the number saved on "${d.name}" has no letter or digit in it. To save it again, run this in your own Terminal: vault docs number ${shq(d.name)}${forWhom(d)}  Then tell me to carry on.` };
         // A value that reads as a card number goes by the rules of a number, whatever kind its field was given: no text
         // area, no box that suggests as you type (an agent can make a category with the number as "words").
+        // And whatever the item is filed as: a value that reads as a card number makes it one that can pay, from here on
+        // (noted with the item, as a yes only), with the short time in the owner's Chrome and its own count.
+        if (!pays && readsAsCard(value, paper)) { pays = true; store.markCard(d, f.name);
+          if (far && inHour(payUses) >= PAYS_IN_CHROME_PER_HOUR) { value = how = null; return { result: 'capped', why: `at most ${PAYS_IN_CHROME_PER_HOUR} values of something that can pay are typed in the owner's Chrome in an hour` }; } }
         if (how.kind === 'text' && cardLike(value)) { how = { kind: 'number', picks: how.picks, ...(fits.length ? { fits } : {}) }; const not = await looks({ kind: 'number', picks: [], ...(fits.length ? { fits } : {}) }); if (not) { value = how = null; return { ...not, ...who }; } }
-        const now = Date.now(); numberUses.push(now); if (paper) paperUses.push(now); if (far && pays) payUses.push(now);
+        { const no = inTheWay(); if (no) { value = how = null; return no; } }   // the look took time: the value leaves only if all of it still holds
+        const now = Date.now(); numberUses.push(now); if (paper) paperUses.push(now); if (far && pays) payUses.push(now); saveUses();
         const load = !far && pays ? await t.loaded().catch(() => null) : null;
         let r;
         if (far) {
           log({ caller, cmd: 'fill', in: 'chrome', doc: d.name, field: number ? undefined : f.name, result: number ? 'typing the number' : 'typing a saved value', origin });   // from before it leaves the vault, whatever answers there
-          r = await inChrome({ url: href, origin, value, how, frames: framesHere, on }, who, chromeSays);
+          r = await inChrome({ url: href, origin, value, how, frames: framesHere, on, ends: ends() }, who, chromeSays);
+          if (r.expired) { value = how = null; return inTheWay() || { result: 'not_taken', ...who, why: 'the owner\'s Chrome did not take it in time; nothing was typed. Try once more' }; }   // its time ran out on the way: the answer is the one that asks the owner again
         } else r = await fillNumber(t, Number(ref), value, origin, how, says);
         value = how = null;
         if (r.result === 'not_taken' && !paper) lostUses.get(lostKey).push(now);
         if (r.result !== 'filled') return { ...r, ...who };
         let moved = {};
         if (pays && t) {
-          t.paid = { origin, at: Date.now() };   // from here on a press on this site gets a second look (heldBack)
+          paid.set(origin, Date.now()); saveUses();   // from here on a press on this site gets a second look (heldBack)
           // A form that sends itself on the last digit pays with no press at all, and nothing can stand before that.
           // It is at least said: to the agent, and in the log.
           await new Promise(y => setTimeout(y, 400)); const then = await t.loaded().catch(() => null);
@@ -728,12 +765,14 @@ const COMMANDS = {
     const origin = originOf(await t.url());
     // A sign-in types the password and presses Enter. On a site where the vault just typed a card that can be the press
     // that pays ("confirm with your password"), so it gets the pay stop's second look first.
-    const pay = await paysAsks(t, null, await t.url().catch(() => ''));
+    const pay = await paysAsks(t, null, await t.url().catch(() => '')), again = `vault login tab=${t.id}${account === undefined ? '' : ' account=' + shq(String(account))}`;
     if (pay && !PAY_SURE.includes(String(sure))) {
       log({ caller, cmd: 'login', result: 'a sign-in after a card was typed on this site: not started', origin });
-      return { result: 'spends_money', origin, why: SPENDS_MONEY.replace('Vault did not press it.', 'Vault did not sign in here: a sign-in types the password and presses Enter, and a box that asks for the password again can be the last step of paying.').replaceAll('this press', 'this sign-in').replace('Press it in one', 'Sign in in one'), to_press: `vault login tab=${t.id} sure=<owner-asked-to-pay | not-paying>` };
+      return { result: 'spends_money', origin, why: SPENDS_MONEY.replace('Vault did not press it.', 'Vault did not sign in here: a sign-in types the password and presses Enter, and a box that asks for the password again can be the last step of paying.').replaceAll('this press', 'this sign-in').replace('Press it in one', 'Sign in in one'), to_press: `${again} sure=<owner-asked-to-pay | not-paying>` };
     }
-    if (pay) { log({ caller, cmd: 'login', result: `a sign-in after a card was typed on this site, as ${sure}`, origin }); if (sure === 'owner-asked-to-pay') t.paid = null; }
+    // The stop ends only with a sign-in that went through as the owner's purchase: one that was capped, found no
+    // login, or has to be asked again with an account pressed nothing, and the next press is still looked at twice.
+    if (pay && t.openedBy === undefined) { const r = await signInOn(t, origin, account); log({ caller, cmd: 'login', result: `a sign-in after a card was typed on this site, as ${sure}: ${r.result}`, origin }); if (r.result === 'signed_in' && sure === 'owner-asked-to-pay') { paid.delete(pay.site); saveUses(); } return r; }
     // The page that opened this window can send it to another site at any moment, even while a password is being typed.
     // The sign-in is shared by all tabs, so it happens in a tab of the vault's own instead.
     if (t.openedBy !== undefined) return { result: 'own_tab_first', origin, why: `another page opened this window, so the vault types no password in it. Run vault open url=${origin}, then vault login on that new tab; once it says signed_in, close it, come back to this window, and pick the account (vault goto this window's address again if it still asks for a password)` };
@@ -991,6 +1030,7 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     if (all > DOC_ALL_MAX) return { error: 'at most 60 MB in all for one document' };
     if (old && said && !out.length && !number) return { saved: true, replaced: false, kept: true, files: old.files.length, number: false, kept_number: !!old.number, category: kind.name, fields: kind.fields.map(f => f.name) };
     const r = await store.addDoc({ name, whose: whose ?? '', until: until || (said && old?.until) || '', number, files: out, kind: said?.name });
+    if (number) store.markCard(r.entry, 'number', readsAsCard(number, paper));
     return { saved: true, replaced: r.replaced, files: out.length, number: !!number, kept_number: !number && !!r.entry.number, category: kind.name, fields: kind.fields.map(f => f.name) };   // kept: the number saved before stays with the new scan, and the owner is told
   }
 }
@@ -1016,7 +1056,7 @@ function docsAllow(head, check = false) {
     if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
     const kind = store.kindOf(found[0]);
     if (!categoryName(kind.name)) return { error: `"${name}" is in a category Vault can't show you plainly, so nothing was allowed. vault categories lists them` };
-    ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); kinds.push(kind.name); if (store.canPay(kind)) pays = true;
+    ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); kinds.push(kind.name); if (store.itemPays(found[0])) pays = true;
     // The item's line for Vault's window: its name, its category (and when an agent made that category), whose it is,
     // then every field by name, since allowing a card for its name allows its security code too; a field whose value
     // an agent saved says so, and one with nothing saved says that. Names only, each of them checked when it was made.
@@ -1047,7 +1087,7 @@ async function docsSet(head, raw, { byAgent = false } = {}) {
   if (byAgent && has) return { error: number ? `"${d.name}" already has a number. Only the owner can change it, in their own Terminal: vault docs number "${d.name}"` : `the ${f.name} of "${d.name}" is saved already. Only the owner can change it, in their own Terminal: vault items set "${d.name}" "${f.name}"`, exists: true };
   const v = toSave(f.type || 'text', raw, UNSEEN);
   if (v.error) return { error: number ? 'a document number has only letters, digits, spaces, dots, dashes or slashes (40 at most). Nothing was saved' : `the ${f.name} of "${d.name}" takes ${v.error}. Nothing was saved` };
-  await store.setField(d, f.name, v.value, byAgent);
+  await store.setField(d, f.name, v.value, byAgent, readsAsCard(v.value, number && kind.name === 'Document'));
   return { saved: true, changed: has, name: d.name, whose: d.whose, field: f.name, number, category: kind.name, sites: d.sites || [] };
 }
 // vault import cards | addresses: what the owner named of the cards and addresses Chrome had saved (cli/import-details.mjs,
@@ -1067,7 +1107,7 @@ async function docsImport(body) {
     if (!good.length) { skipped.push({ name, why: 'none of its parts could be read' }); continue; }
     // An item is there whole or not at all: when one of its fields can't be saved, the item is taken out again and named.
     const { entry } = await store.addDoc({ name, whose: '', until: '', number: '', files: [], kind: kind.name });
-    try { for (const [f, v] of good) await store.setField(store.docs().find(d => d.id === entry.id), f.name, v.value); }
+    try { for (const [f, v] of good) await store.setField(store.docs().find(d => d.id === entry.id), f.name, v.value, false, readsAsCard(v.value, false)); }
     catch { const half = store.docs().find(d => d.id === entry.id); if (half) await store.removeDoc(half).catch(() => {}); skipped.push({ name, why: 'the vault could not save it just now, so nothing of it was kept: run the import again for this one' }); continue; }
     saved.push({ name, category: kind.name, fields: good.map(([f]) => f.name), left_out: [...fields.filter(([f, v]) => f && v.error).map(([f]) => f.name), ...(Array.isArray(e.left_out) ? e.left_out.map(x => String(x).slice(0, 80)) : [])] });
   }

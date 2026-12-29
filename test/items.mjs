@@ -12,7 +12,7 @@ import net from 'node:net';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startForms } from './forms.mjs';
+import { startForms, COUNTER } from './forms.mjs';
 import { toSave, toType, fieldSpec } from '../gateway/items.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,7 +40,10 @@ const scrub = t => String(t).replace(/"ts":"[^"]*"/g, '').replace(/127\.0\.0\.1:
 const CAP = 190;   // the hour's allowance for this run (100 on a real vault): these checks type more than 100 values
 // Two sites: one the owner allows, and another one.
 let B = { origin: '' }; const A = await startForms(() => B.origin); B = await startForms();
-while ([A.origin, B.origin].some(o => o.includes(CVC)) || /^(?:19|20)/.test(CVC)) CVC = digits(4);   // not a port of these two sites, and not a year
+// Three more sites on which no card is ever typed before their check: the stop before paying goes by the site, for the
+// whole vault, so "no stop" can only be shown on a site of its own.
+const S1 = await startForms(), S2 = await startForms(), S3 = await startForms();
+while ([A.origin, B.origin, S1.origin, S2.origin, S3.origin].some(o => o.includes(CVC)) || /^(?:19|20)/.test(CVC)) CVC = digits(4);   // not a port of these two sites, and not a year
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CALLER: 'test', VAULT_NUMBERS_PER_HOUR: String(CAP), VAULT_CODES_PORT: String(await freePort()), VAULT_CHROME_PORT: String(await freePort()) };
@@ -48,7 +51,7 @@ const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 360 && !gwOut.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
 const FILES = DIR.replace(/\/?$/, '') + '-files';
-const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
+const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); await done(1); }
 
 function call(cmd, args = {}) {
@@ -67,6 +70,8 @@ const held = async (site, key) => { await sleep(300); return site.saw.get(key); 
 const fill = (t, ref, item, field, more = {}) => call('fill', { tab: t, ref, item, field, ...more });
 const newItem = (name, kind, whose = 'me', mode = 'new') => admin(['docs', 'add', name, whose, '-', kind, mode], '\n{"files":[]}\n'), set = (name, field, value, whose = 'me') => admin(['docs', 'set', name, whose, field], value);
 const opened = (name, whose = 'me') => { try { const o = JSON.parse(admin(['docs', 'open', name, whose])); return { number: o.number, ...Object.fromEntries(o.fields.map(f => [f.name, f.value])) }; } catch { return {}; } };
+// An answer's own retry line, run as it is written, with the word for sure= put in: what an agent does with it.
+const retry = (line, sure) => { const [, cmd, rest] = /^vault (\w+) (.*) sure=<[^>]+>$/.exec(line) || [], args = {}; for (const m of (rest || '').matchAll(/(\w+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g)) args[m[1]] = m[2] ?? m[3] ?? m[4]; return call(cmd, { ...args, sure }); };
 const listed = async name => (await call('docs', { as: 'items' })).items.find(d => d.name === name);
 const old8Box = view => !/cc-number|cc-exp|cc-csc|cc-name/.test(view.page);   // the page's own markup is not part of what vault see shows
 // A document with its scan (one made-up file, or two), as the owner's channel takes it.
@@ -257,21 +262,21 @@ try {
   const forms = []; for (const [as, want] of [['DD/MM/YYYY', `${DOB.d}/${DOB.m}/${DOB.y}`], ['YYYY-MM-DD', DOB_ISO], ['D.M.YY', `${+DOB.d}.${+DOB.m}.${DOB.y.slice(2)}`], ['DDMMYYYY', DOB.d + DOB.m + DOB.y], [undefined, `${DOB.d}/${DOB.m}/${DOB.y}`]]) { const x = await fill(t, born, 'Me', 'date of birth', as ? { as } : {}); forms.push(x.result === 'filled' && await held(A, '/address dobtext') === want); }
   const badAs = [await fill(t, born, 'Me', 'date of birth', { as: 'saved' }), await fill(t, born, 'Me', 'date of birth', { as: 'DD of MM' }), await fill(t, born, 'Main card', 'expiry', { as: 'DD/MM/YY' }), await fill(t, born, 'Home', 'city', { as: 'DD' }), await fill(t, born, 'Main card', 'number', { as: 'MM' })];
   check('as= gives a date the form the box wants; a pattern the vault does not know is refused with what it takes', forms.every(Boolean) && badAs.every(x => typeof x.error === 'string') && /as= takes a pattern of DD, D, MM, M, YYYY and YY/.test(badAs[1].error) && /as= takes a pattern of MM, M, YYYY and YY/.test(badAs[2].error) && /as= takes only saved here/.test(badAs[3].error), `${forms} ${badAs.map(x => (x.error || x.result).slice(0, 24)).join(' | ')}`);
-  // An address is not a card: no button is held for it. (In a tab of its own: on this one a card was typed a moment ago.)
-  const ta = (await call('open', { url: A.origin + '/address' })).tab; let [va, bornA] = await at(ta, A.origin + '/address', box('Born on'));
+  // An address is not a card: no button is held for it. (On a site of its own: on this one a card was typed a moment ago.)
+  admin(['docs', 'allow', S1.origin, '-', 'Me', 'Coffee club']); const ta = (await call('open', { url: S1.origin + '/address' })).tab; let [va, bornA] = await at(ta, S1.origin + '/address', box('Born on'));
   await fill(ta, bornA, 'Me', 'date of birth'); const deliver = await call('click', { tab: ta, ref: refOf(va, /\[(\d+)\] button "Deliver here"/) }); await sleep(500);
-  check('an item that cannot pay puts no stop on the page\'s buttons', deliver.result === undefined && A.posts.some(p => p.path === '/address' && p.fields.dobtext === `${DOB.d}/${DOB.m}/${DOB.y}`), JSON.stringify(deliver).slice(0, 80));
+  check('an item that cannot pay puts no stop on the page\'s buttons', deliver.result === undefined && S1.posts.some(p => p.path === '/address' && p.fields.dobtext === `${DOB.d}/${DOB.m}/${DOB.y}`), JSON.stringify(deliver).slice(0, 80));
 
   // 8. A category of the owner's own works like the ones Vault starts with: nothing in the program knows it by name.
-  [va, city, full, born] = await at(ta, A.origin + '/address', box('City'), box('Full name'), box('Born on'));
-  const own = [await fill(ta, city, 'Coffee club', 'number'), await fill(ta, full, 'Coffee club', 'tier'), await fill(ta, born, 'Coffee club', 'member since', { as: 'MM/YY' })], sawOwn = [await held(A, '/address city'), await held(A, '/address fullname'), await held(A, '/address dobtext')];
+  [va, city, full, born] = await at(ta, S1.origin + '/address', box('City'), box('Full name'), box('Born on'));
+  const own = [await fill(ta, city, 'Coffee club', 'number'), await fill(ta, full, 'Coffee club', 'tier'), await fill(ta, born, 'Coffee club', 'member since', { as: 'MM/YY' })], sawOwn = [await held(S1, '/address city'), await held(S1, '/address fullname'), await held(S1, '/address dobtext')];
   const freePress = await call('click', { tab: ta, ref: refOf(va, /\[(\d+)\] button "Deliver here"/) }); await call('close', { tab: ta });
   check('an item in a category the owner made is typed like any other: its number, its words, its date; and it puts no stop on buttons', own.every(x => x.result === 'filled') && sawOwn[0] === MEMBER.replace(/\W/g, '') && sawOwn[1] === TIER.toUpperCase() && sawOwn[2] === `${DOB.m}/19` && freePress.result === undefined, `${own.map(x => x.result)} ${sawOwn[1] === TIER.toUpperCase()} ${sawOwn[2]}`);
   // One whose category the owner marked as able to pay does.
-  newItem('Salary card', 'Debit card'); set('Salary card', 'number', CARD_SAVED); admin(['docs', 'allow', A.origin, '-', 'Salary card']);
-  const tp = (await call('open', { url: A.origin + '/checkout' })).tab, [vp, numP] = await at(tp, A.origin + '/checkout', box('Card number')), before8 = await call('click', { tab: tp, ref: refOf(vp, /\[(\d+)\] button "Show order details"/) }); await fill(tp, numP, 'Salary card', 'number');
+  newItem('Salary card', 'Debit card'); set('Salary card', 'number', CARD_SAVED); admin(['docs', 'allow', S2.origin, '-', 'Salary card']);
+  const tp = (await call('open', { url: S2.origin + '/checkout' })).tab, [vp, numP] = await at(tp, S2.origin + '/checkout', box('Card number')), before8 = await call('click', { tab: tp, ref: refOf(vp, /\[(\d+)\] button "Show order details"/) }); await fill(tp, numP, 'Salary card', 'number');
   const ownStop = await call('click', { tab: tp, ref: refOf(vp, /\[(\d+)\] button "Pay 499"/) }); await call('close', { tab: tp });
-  check('an item in a category the owner marked as able to pay gets the pay stop (in a tab where nothing was held before it was typed)', before8.result === undefined && ownStop.result === 'spends_money', `${before8.result} ${ownStop.result}`);
+  check('an item in a category the owner marked as able to pay gets the pay stop (on a site where nothing was held before it was typed)', before8.result === undefined && ownStop.result === 'spends_money', `${before8.result} ${ownStop.result}`);
 
   // 9. Where a value never goes, whatever kind it is: another site, a frame, a window another page opened, a search box,
   // a form sent in the page address or to another site.
@@ -324,10 +329,34 @@ try {
   admin(['docs', 'add', 'Receipt', 'me', '2041-01-01'], SCAN(1)); admin(['docs', 'allow', A.origin, '-', 'Receipt']);
   const tch = (await call('open', { url: A.origin + '/choosepay' })).tab, [vch, c1, emi] = await at(tch, A.origin + '/choosepay', box('Card number'), box('Instalments')), payParts = refOf(vch, /\[(\d+)\] button "Pay in parts"/);
   await fill(tch, c1, 'Main card', 'number');
-  const chosen = await call('choose', { tab: tch, ref: emi, option: '3 payments' }), attached = await call('attach', { tab: tch, ref: payParts, item: 'Receipt' }), signed = await call('login', { tab: tch }); await sleep(500);
+  const chosen = await call('choose', { tab: tch, ref: emi, option: '3 payments' }), attached = await call('attach', { tab: tch, ref: payParts, item: 'Receipt' }), signed = await call('login', { tab: tch, account: 'work' }); await sleep(500);
+  // A sign-in that did not go through (here: nothing is saved for this site) pressed nothing: the stop is still on after it.
+  const signedSure = await retry(signed.to_press, 'owner-asked-to-pay'), afterFailedSignIn = await call('click', { tab: tch, ref: payParts }); await sleep(300);
+  check('a sign-in that did not go through does not end the stop, though it was asked for as the owner\'s purchase; its retry line keeps the account', signed.to_press === `vault login tab=${tch} account="work" sure=<owner-asked-to-pay | not-paying>` && signedSure.result !== 'signed_in' && signedSure.result !== 'spends_money' && afterFailedSignIn.result === 'spends_money' && !A.posts.some(p => p.path === '/choosepay'), `${signed.to_press} | ${signedSure.result} | ${afterFailedSignIn.result}`);
   const sentEarly = A.posts.some(p => p.path === '/choosepay'), chosenSure = await call('choose', { tab: tch, ref: emi, option: '3 payments', sure: 'owner-asked-to-pay' }); await sleep(500); await call('close', { tab: tch });
   check('after a card was typed, a choice in a dropdown, the press vault attach makes on a button, and a sign-in are held like a click: nothing was sent; with the owner\'s word the choice is made', [chosen, attached, signed].every(x => x.result === 'spends_money') && /^vault choose tab=\d+ ref=\d+ option="3 payments" sure=</.test(chosen.to_press) && /^vault attach tab=\d+ ref=\d+ item="Receipt" sure=</.test(attached.to_press)
-    && /^vault login tab=\d+ sure=</.test(signed.to_press) && /Vault did not sign in here/.test(signed.why) && !sentEarly && chosenSure.result === undefined && A.posts.some(p => p.path === '/choosepay' && p.fields.emi === '3'), `${[chosen, attached, signed, chosenSure].map(x => x.result || 'done')} sent early: ${sentEarly}`);
+    && /^vault login tab=\d+ account="work" sure=</.test(signed.to_press) && /Vault did not sign in here/.test(signed.why) && !sentEarly && chosenSure.result === undefined && A.posts.some(p => p.path === '/choosepay' && p.fields.emi === '3'), `${[chosen, attached, signed, chosenSure].map(x => x.result || 'done')} sent early: ${sentEarly}`);
+
+  // 9d1. The retry line after a held press is the same request again, whole: the page and the owner of a document for
+  // vault attach (without them the retry attached every page, or another owner's), the whole choice for vault choose.
+  admin(['docs', 'add', 'Proof', 'Office', '2041-01-01'], SCAN(2)); admin(['docs', 'allow', A.origin, 'Office', 'Proof']);
+  const tup = (await call('open', { url: A.origin + '/uploadpay' })).tab, vup = await call('see', { tab: tup }), addProof = refOf(vup, /\[(\d+)\] button "Add proof"/); await fill(tup, refOf(vup, box('Card number')), 'Main card', 'number');
+  const heldUp = await call('attach', { tab: tup, ref: addProof, item: 'Proof', page: 2, for: 'Office' }), sent1 = await retry(heldUp.to_press, 'not-paying'), gotFiles = await held(A, '/uploadpay count');
+  const [vli] = await at(tup, A.origin + '/licence'), counter = refOf(vli, /\[(\d+)\] combobox "Counter"/), LONG_CHOICE = COUNTER + ' (evenings only)', heldChoice = await call('choose', { tab: tup, ref: counter, option: LONG_CHOICE }), chose = await retry(heldChoice.to_press, 'not-paying'); await call('close', { tab: tup });
+  check('the retry line after a held press repeats the request whole: the page and whose document for vault attach (one page goes in, not both), the whole choice for vault choose', heldUp.result === 'spends_money' && heldUp.to_press === `vault attach tab=${tup} ref=${addProof} item="Proof" page=2 for="Office" sure=<owner-asked-to-pay | not-paying>` && sent1.result === 'attached' && gotFiles === '1'
+    && heldChoice.result === 'spends_money' && heldChoice.to_press.includes(`option="${LONG_CHOICE}"`) && chose.chosen === LONG_CHOICE && await held(A, '/licence counter') === 'E', `${heldUp.to_press} -> ${sent1.result}, ${gotFiles} file(s) | ${chose.chosen || chose.error || chose.result}`);
+  // 9d1b. The stop goes by the site, for the whole vault: a second tab on that site, and a window its page opens, are
+  // held like the tab the card was typed in (second security read, 29 Dec: "Place order" was pressed from a second
+  // tab). And each site keeps its own half hour: a purchase paid on another site does not end this one's.
+  admin(['docs', 'allow', B.origin, '-', 'Main card']); const two = (await call('open', { url: A.origin + '/checkout' })).tab; let [v2a, n2a] = await at(two, A.origin + '/checkout', box('Card number')); await fill(two, n2a, 'Main card', 'number');
+  const second = (await call('open', { url: A.origin + '/review' })).tab, inSecond = await call('click', { tab: second, ref: refOf(await call('see', { tab: second }), /\[(\d+)\] button "Place order"/) });
+  const [vop] = await at(second, A.origin + '/opens'), opening = await call('click', { tab: second, ref: refOf(vop, /\[(\d+)\] link "Open the form"/), sure: 'not-paying' }), win = opening.opened_tabs?.[0]; await sleep(500);
+  const inWindow = win ? await call('click', { tab: win, ref: refOf(await call('see', { tab: win }), /\[(\d+)\] button "Validate/) }) : {}; await sleep(300);
+  const [v2b, n2b] = await at(two, B.origin + '/checkout', box('Card number')); await fill(two, n2b, 'Main card', 'number'); const paidB = await call('click', { tab: two, ref: refOf(v2b, /\[(\d+)\] button "Pay 499"/), sure: 'owner-asked-to-pay' }); await sleep(400);
+  [v2a] = await at(two, A.origin + '/checkout'); const backOnA = await call('click', { tab: two, ref: refOf(v2a, /\[(\d+)\] button "Show order details"/) }); await at(two, B.origin + '/checkout'); const freeOnB = await call('click', { tab: two, ref: refOf(await call('see', { tab: two }), /\[(\d+)\] button "Show order details"/) });
+  if (win) await call('close', { tab: win }); await call('close', { tab: second }); await call('close', { tab: two }); admin(['docs', 'allow', B.origin, '-', 'off']);
+  check('the stop holds in a second tab on that site and in a window its page opened; a purchase paid on another site leaves this site\'s stop on, and ends only its own', inSecond.result === 'spends_money' && !A.posts.some(p => p.path === '/review' && p.fields.second) && !!win && inWindow.result === 'spends_money' && !A.posts.some(p => p.path === '/udyam')
+    && paidB.result === undefined && B.posts.some(p => p.path === '/checkout') && backOnA.result === 'spends_money' && freeOnB.result === undefined, `second tab: ${inSecond.result}; opened window ${win}: ${inWindow.result}; paid on the other site: ${paidB.result}; back here: ${backOnA.result}; there: ${freeOnB.result}`);
 
   // 9d2. A button that would both let an app into the owner's account and pay: one answer, to hand the step to the
   // owner, and no word opens it (the two stops used to send an agent from one to the other and back).
@@ -367,9 +396,21 @@ try {
   const [vst2, numS] = await at(tst, A.origin + '/checkout', box('Card number')), intoCard = await fill(tst, numS, 'Shop card', 'card no'), agentStop = await call('click', { tab: tst, ref: refOf(vst2, /\[(\d+)\] button "Pay 499"/) }); await call('close', { tab: tst });
   check('a card in a category an agent made: the window says who made the category and that it can pay; its number goes into no free text and no suggesting box though its field is "words"; and the pay stop holds', storeAsk === `${A.origin}\npays\nShop card  (Store card, category added by an agent, yours): card no, pin (nothing saved)\n` && asWords.every(x => x.result === 'not_a_box') && JSON.stringify([A.saw.get('/wrong msg'), A.saw.get('/wrong c')]) === sawBefore
     && intoCard.result === 'filled' && await held(A, '/checkout ccnum') === TEST_CARD && agentStop.result === 'spends_money', `${asWords.map(x => x.result)} ${intoCard.result} ${agentStop.result} | ${JSON.stringify(storeAsk).slice(0, 120)}`);
-  const saidCannot = admin(['categories', 'add', 'cannot', 'Store card']), tst2 = (await call('open', { url: A.origin + '/checkout' })).tab, [vst3, numS2] = await at(tst2, A.origin + '/checkout', box('Card number')); await fill(tst2, numS2, 'Shop card', 'card no');
-  const noStop = await call('click', { tab: tst2, ref: refOf(vst3, /\[(\d+)\] button "Show order details"/) }), plainAsk = admin(['docs', 'allow-check', A.origin, '-', 'Shop card']); await call('close', { tab: tst2 });
-  check('once the owner says that category cannot pay, it is typed like any other item, with no stop', /Its items cannot pay/.test(saidCannot) && noStop.result === undefined && plainAsk.startsWith(`${A.origin}\nplain\nShop card  (Store card, category added by an agent, yours)`), `${noStop.result} | ${plainAsk.split('\n')[1]}`);
+  newItem('Gift token', 'Store card'); set('Gift token', 'card no', 'GIFT-' + digits(6)); const tokenAsk = admin(['docs', 'allow-check', S3.origin, '-', 'Gift token']); admin(['docs', 'allow', S3.origin, '-', 'Gift token', 'Shop card']);
+  const saidCannot = admin(['categories', 'add', 'cannot', 'Store card']), tst2 = (await call('open', { url: S3.origin + '/checkout' })).tab, [vst3, numS2] = await at(tst2, S3.origin + '/checkout', box('Card number')); await fill(tst2, numS2, 'Gift token', 'card no');
+  const noStop = await call('click', { tab: tst2, ref: refOf(vst3, /\[(\d+)\] button "Show order details"/) }), plainAsk = admin(['docs', 'allow-check', S3.origin, '-', 'Gift token']), cardAsk = admin(['docs', 'allow-check', S3.origin, '-', 'Shop card']);
+  await fill(tst2, numS2, 'Shop card', 'card no'); const cardStop = await call('click', { tab: tst2, ref: refOf(vst3, /\[(\d+)\] button "Show order details"/) }), endIt = await call('click', { tab: tst2, ref: refOf(vst3, /\[(\d+)\] button "Show order details"/), sure: 'owner-asked-to-pay' }); await call('close', { tab: tst2 });
+  check('once the owner says that category cannot pay, an item in it is typed like any other, with no stop; but an item that holds a card number can pay whatever its category says', tokenAsk.startsWith(`${S3.origin}\npays\n`) && /Its items cannot pay/.test(saidCannot) && noStop.result === undefined && plainAsk.startsWith(`${S3.origin}\nplain\nGift token  (Store card, category added by an agent, yours)`)
+    && cardAsk.startsWith(`${S3.origin}\npays\nShop card`) && cardStop.result === 'spends_money' && endIt.result === undefined, `${noStop.result} | ${plainAsk.split('\n')[1]} | ${cardAsk.split('\n')[1]} ${cardStop.result}`);
+  // 9h2. "Can pay" is a thing of the item, not of its category alone (second security read, 29 Dec: a card kept under
+  // Bank account, in a category the owner made, or in an address field had no stop and no short time in Chrome). An item
+  // can pay when it holds a value in a field an agent added to its category, or a value that reads as a card number.
+  cli(['categories', 'add', 'Bank account', 'card expiry:month', 'cvv:number:hidden']); newItem('Savings', 'Bank account'); set('Savings', 'card expiry', EXPIRY); newItem('Plain account', 'Bank account'); set('Plain account', 'IFSC', 'ZZZZ0' + digits(6));
+  newItem('Club card', 'Loyalty card'); set('Club card', 'number', TEST_CARD); newItem('Odd address', 'Address'); set('Odd address', 'line 2', TEST_CARD); set('Odd address', 'city', CITY);
+  const paysBy = n => admin(['docs', 'allow-check', S3.origin, '-', n]).split('\n')[1], words16 = ['Savings', 'Plain account', 'Club card', 'Odd address', 'Coffee club', 'Home'].map(paysBy); admin(['docs', 'allow', S3.origin, '-', 'Odd address']);
+  const t16 = (await call('open', { url: S3.origin + '/address' })).tab, [v16, c16] = await at(t16, S3.origin + '/address', box('City')), deliver16 = refOf(v16, /\[(\d+)\] button "Deliver here"/), free16 = await call('click', { tab: t16, ref: deliver16 }); await sleep(300);
+  const [, c16b] = await at(t16, S3.origin + '/address', box('City')); await fill(t16, c16b, 'Odd address', 'city'); const held16 = await call('click', { tab: t16, ref: refOf(await call('see', { tab: t16 }), /\[(\d+)\] button "Deliver here"/) }); await call('close', { tab: t16 });
+  check('an item can pay by what it holds, whatever it is filed as: a value in a field an agent added, or a value that reads as a card number (in a number field of the owner\'s own category, in an address line); one that holds neither cannot; and the stop before paying goes by that', words16.join() === 'pays,plain,pays,pays,plain,plain' && free16.result === undefined && held16.result === 'spends_money', `${words16} | before: ${free16.result} after: ${held16.result}`);
 
   // 9i. An agent saves a value only into an item that is allowed on no site yet: what the owner said yes to is not added
   // to afterwards (an empty account number of an allowed bank account, filled by a tricked agent, would be typed as theirs).
@@ -453,7 +494,7 @@ try {
   });
   const shownList = await inTerm(['items']), shownCats = await inTerm(['categories']), asDocs = await inTerm(['docs']);
   check('vault items and vault categories read plainly at a terminal: each item with its category and the names of its fields, each category with its fields; vault docs lists the same items', /(^|\n)Amex  \(Card\)  saved: number, expiry, security code, name on card\n/.test(shownList) && /(^|\n)Home  \(Address\)  saved: full name, phone, line 1, city, state, PIN code, country; not yet: line 2, landmark\n    Vault may type it into forms on: /.test(shownList)
-    && /(^|\n)Card  \(can pay\)  \d+ saved\n    number \(number, hidden\), expiry \(month\), security code \(number, hidden\), name on card\n/.test(shownCats) && /(^|\n)Loyalty card  1 saved\n/.test(shownCats) && /(^|\n)Store card  \(added by an agent\)  1 saved\n/.test(shownCats) && /(^|\n)Gift card  \(can pay\)  \(added by an agent\)  0 saved\n/.test(shownCats) && /(^|\n)Amex  \(Card\)/.test(asDocs) && /vault docs open/.test(asDocs) && /vault items open/.test(shownList)
+    && /(^|\n)Card  \(can pay\)  \d+ saved\n    number \(number, hidden\), expiry \(month\), security code \(number, hidden\), name on card\n/.test(shownCats) && /(^|\n)Loyalty card  2 saved\n/.test(shownCats) && /(^|\n)Store card  \(added by an agent\)  2 saved\n/.test(shownCats) && /(^|\n)Gift card  \(can pay\)  \(added by an agent\)  0 saved\n/.test(shownCats) && /(^|\n)Amex  \(Card\)/.test(asDocs) && /vault docs open/.test(asDocs) && /vault items open/.test(shownList)
     && ![shownList, shownCats, asDocs].some(x => LONG().some(s => x.includes(s)) || x.includes(NUM2) || x.includes(CVC2)), shownList.split('\n').slice(0, 2).join(' / '));
 
   // 12. A locked vault types nothing, and locking empties what the vault put in, a dropdown and a text area too.

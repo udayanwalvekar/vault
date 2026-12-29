@@ -122,6 +122,10 @@ const PAGES = other => ({
   '/choosepay': page('Pay in parts', `<form method="post" action="/choosepay"><label>Card number <input name="ccnum"></label>
     <label>Instalments <select name="emi" onchange="this.form.submit()"><option value="">Pay in</option><option value="1">1 payment</option><option value="3">3 payments</option></select></label>
     <label>Confirm with your password <input name="pw" type="password"></label><button type="submit">Pay in parts</button></form>`),
+  // A checkout that wants a proof uploaded: a card box, and a button that opens a file picker which takes several files.
+  // The page says how many files it was given.
+  '/uploadpay': page('Pay and send proof', `<form method="post" action="/uploadpay"><label>Card number <input name="ccnum"></label><input type="file" name="proof" id="proof" multiple hidden onchange="navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: 'count', v: String(this.files.length), at: performance.timeOrigin + performance.now() }))">
+    <button type="button" onclick="proof.click()">Add proof</button><button type="submit">Pay</button></form>`),
   // Dropdowns that are easy to get wrong. A month list numbered from 0 with French names; the same with English names;
   // one numbered from 0 whose choices show those very numbers (is "7" July or August? not to be guessed); one that
   // shows other words than its markup holds (a label on each choice); a choice inside a group that is switched off; a

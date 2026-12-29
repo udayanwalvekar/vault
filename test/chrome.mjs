@@ -53,7 +53,7 @@ const startGateway = async () => {
   for (const s of [gw.stdout, gw.stderr]) s.on('data', d => { mine += d; gwOut += d; });
   if (!(await until(() => mine.includes('gateway ready') || gw.exitCode !== null, 90000)) || gw.exitCode !== null) throw new Error('the gateway did not start in 90 seconds. It said: ' + (mine || 'nothing') + (gw.exitCode === null ? '' : ' (it stopped, ' + gw.exitCode + ')'));
 };
-const newHour = async (tries = []) => { gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); rmSync(join(DIR, 'caps.json'), { force: true }); if (tries.length) writeFileSync(join(DIR, 'caps.json'), JSON.stringify(tries)); await startGateway(); };
+const newHour = async (tries = []) => { gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); rmSync(join(DIR, 'caps.json'), { force: true }); rmSync(join(DIR, 'uses.json'), { force: true }); if (tries.length) writeFileSync(join(DIR, 'caps.json'), JSON.stringify(tries)); await startGateway(); };
 
 try {
   await startGateway();
@@ -371,8 +371,9 @@ try {
   // value is left as it was.
   const STREET = `${digits(2)}, Lake View Road ${digits(5)}`, BORN = `19${70 + Math.floor(Math.random() * 20)}-0${1 + Math.floor(Math.random() * 9)}-1${Math.floor(Math.random() * 9)}`, EXP = `0${1 + Math.floor(Math.random() * 9)}/3${1 + Math.floor(Math.random() * 8)}`;
   NUMBERS.push(STREET, BORN, BORN.split('-').reverse().join('-'));
-  for (const [name, kind, fields] of [['Home', 'Address', [['line 1', STREET], ['state', 'kerala'], ['PIN code', '0' + digits(5)]]], ['Me', 'Personal details', [['date of birth', BORN]]], ['My card', 'Card', [['expiry', EXP]]]]) { admin(['docs', 'add', name, 'me', '-', kind], '\n{"files":[]}\n'); for (const [f, v] of fields) admin(['docs', 'set', name, 'me', f], v); }
-  admin(['docs', 'allow', A.origin, '-', 'Home', 'Me', 'My card']);
+  for (const [name, kind, fields] of [['Home', 'Address', [['line 1', STREET], ['state', 'kerala'], ['PIN code', '0' + digits(5)]]], ['Me', 'Personal details', [['date of birth', BORN]]], ['My card', 'Card', [['expiry', EXP]]], ['Odd address', 'Address', [['line 2', '4242 4242 4242 4242'], ['city', 'Oddpur']]]]) { admin(['docs', 'add', name, 'me', '-', kind], '\n{"files":[]}\n'); for (const [f, v] of fields) admin(['docs', 'set', name, 'me', f], v); }
+  NUMBERS.push('4242 4242 4242 4242', '4242424242424242'); const oddWindow = admin(['docs', 'allow-check', A.origin, '-', 'Odd address']);
+  admin(['docs', 'allow', A.origin, '-', 'Home', 'Me', 'My card', 'Odd address']);
   const form = await open(A.origin + '/address'), into = async (sel, item, field, more = {}) => { await inTab(form, js => js(`document.querySelector(${JSON.stringify(sel)}).focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/address', item, field, ...more })).result; };
   const went = [await into('[name=street]', 'Home', 'line 1'), await into('[name=state]', 'Home', 'state'), await into('[name=dob]', 'Me', 'date of birth'), await into('[name=dobtext]', 'Me', 'date of birth', { as: 'DD-MM-YYYY' }), await into('[name=since]', 'My card', 'expiry'),
     await into('[name=street]', 'Home', 'PIN code'), await into('[name=email]', 'Home', 'PIN code'), await into('[name=country]', 'Me', 'date of birth', { as: 'DD' }), await into('[name=since]', 'Me', 'date of birth')];
@@ -514,6 +515,10 @@ try {
   await local('/json/activate/' + shop.id); await sleep(300); await click(shop, '[name=ccname]'); yes(); const fresh = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' });
   await sleep(FRESH + 400); const stale = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card', clear: undefined }), plainStill = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'Home', field: 'city' });
   const ownTab = (await call('open', { url: A.origin + '/checkout' })).tab, ownRef = Number(/\[(\d+)\] textbox "Name on card/.exec((await call('see', { tab: ownTab })).page)?.[1]), inOwn = await call('fill', { tab: ownTab, ref: ownRef, item: 'My card', field: 'name on card' }); await call('close', { tab: ownTab });
+  // The same for an item that is no card by its category but holds a card number (an address with one in a line): it
+  // can pay by what it holds, so it too is typed in Chrome only within that time of his yes for it.
+  const oddStale = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'Odd address', field: 'city' });
+  check('an item that holds a card number, whatever it is filed as, is typed in the owner\'s Chrome only within that time too, and Vault\'s window says it can pay', oddWindow.split('\n')[1] === 'pays' && oddStale.result === 'not_allowed' && /only within \d+ minutes? of their own yes/.test(oddStale.why), `${oddWindow.split('\n')[1]} ${oddStale.result}`);
   yes(); const again7 = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' });
   check('a card is typed in the owner\'s Chrome only for a short while after their own yes: after it the answer is not_allowed with the owner\'s lines, an address is still typed, the vault\'s own browser still types the card, and a new yes opens it again', fresh.result === 'filled' && stale.result === 'not_allowed' && /only within \d+ minutes? of their own yes/.test(stale.why) && stale.start === `vault items allow ${A.origin} "My card" --owner-asked` && /press Allow there/.test(stale.say_first) && /Nothing was typed/.test(stale.reply)
     && plainStill.result === 'filled' && inOwn.result === 'filled' && again7.result === 'filled', `${fresh.result} ${stale.result} ${plainStill.result} ${inOwn.result} ${again7.result}: ${(stale.why || '').slice(0, 90)}`);
@@ -521,6 +526,14 @@ try {
   let last7 = again7, tries7 = 0; for (; tries7 < 30 && last7.result === 'filled'; tries7++) { yes(); last7 = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' }); }
   const wentOut = readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"typing') && l.includes('"doc":"My card"')).length, addressAfter = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'Home', field: 'city' });
   check('at most so many values of something that can pay go into the owner\'s Chrome in an hour (20, unless a test says otherwise), counted apart: an address is still typed', last7.result === 'capped' && new RegExp(`at most ${PAYS} values of something that can pay`).test(last7.why) && wentOut === PAYS && addressAfter.result === 'filled' && /\|\| 20;/.test(readFileSync(join(ROOT, 'gateway/server.mjs'), 'utf8').split('\n').find(l => l.includes('PAYS_IN_CHROME_PER_HOUR =')) || ''), `${last7.result} after ${wentOut} sent: ${last7.why}`);
+  // The count is kept on disk: a gateway that starts again has not forgotten it.
+  gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); await startGateway(); yes(); const afterRestart = await call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' });
+  check('the count of values that can pay is kept over a restart of the gateway', afterRestart.result === 'capped' && new RegExp(`at most ${PAYS} values of something that can pay`).test(afterRestart.why), afterRestart.result);
+  // clear=yes with the cursor in a box that is not the vault's says a little about that box each time: after five such
+  // answers in an hour on a site no more are answered.
+  const echo7 = await open(A.origin + '/echo'), guesses = []; await until(() => call('browser').then(b => b.browsers?.some(x => x.in === 'chrome' && x.open)), 40000);
+  for (let i = 0; i < 6; i++) { await click(echo7, '[name=id]'); guesses.push((await call('fill', { in: 'chrome', url: A.origin + '/echo', clear: 'yes' })).result); }
+  check('clear=yes on boxes the vault did not fill is answered five times an hour on a site, then no more', guesses.join() === 'not_a_box,not_a_box,not_a_box,not_a_box,not_a_box,capped', guesses.join());
   }
   await shut();
 
@@ -544,7 +557,22 @@ try {
     admin(['docs', 'allow', A.origin, '-', 'Home']); const paperOld = await fill(A.origin + '/tax', 'PAN card'), sentPaper = got.length, itemOld = await call('fill', { in: 'chrome', url: A.origin + '/address', item: 'Home', field: 'city' });
     check('an older add-on on the line gets a document\'s number the old way and nothing else: any other field is answered "try again in a minute" and is not sent', paired === true && paperOld.result === 'filled' && sentPaper === 2 && got.every(q => q.op === 'fill' && q.args.frames === undefined) && got[1].args.value === PAN
       && itemOld.result === 'no_browser' && /still the older one/.test(itemOld.why) && /try again in a minute/.test(itemOld.why) && got.length === sentPaper, `paired ${paired}; ${paperOld.result}, ${sentPaper} asks; ${itemOld.result}`);
-    old.s.destroy(); }
+    old.s.destroy();
+    // A card's time in the owner's Chrome is measured to the moment the value leaves, and no deadline given to the page
+    // goes past it (Codex, 29 Dec: asked for half a second before the end and looked at for a second, the card was
+    // still handed over). A stand-in add-on of today's kind (it says "fills: 2") that is slow to answer the look, or
+    // answers "late" to the typing. A new hour first: the count above is on disk and would answer for everything.
+    await newHour(); let lookWait = 0, typed = 'ok', asks = [];
+    const now7 = await dialTo(LINE), nonce7 = random(18); now7.say(JSON.stringify({ v: 1, hello: nonce7 })); now7.line = await lineKeys(k.secret, nonce7, JSON.parse(await now7.next()).hello, 'addon');
+    (async () => { for (;;) { const m = await now7.next(); if (m === null) break; const q = await unseal(now7.line, m); if (q.op === 'hi') { now7.say(await seal(now7.line, { id: q.id, ok: { version: '9.9.9', fills: 2 } })); continue; }
+      asks.push({ ...q.args, at: Date.now() }); await sleep(q.args.look ? lookWait : typed === 'late' ? 250 : 0); now7.say(await seal(now7.line, { id: q.id, ok: q.args.look ? 'ok' : typed })); } })().catch(() => {});
+    const nearEnd = async before => { admin(['docs', 'allow', A.origin, '-', 'My card']); const allowed = Date.now(); asks = []; await sleep(FRESH - before); return allowed; }, cardNow = () => call('fill', { in: 'chrome', url: A.origin + '/shop', item: 'My card', field: 'name on card' });
+    lookWait = 0; typed = 'ok'; admin(['docs', 'allow', A.origin, '-', 'My card']); const inTime = await cardNow(), sentInTime = asks.filter(q => !q.look).length;
+    lookWait = 3000; const t1 = await nearEnd(1500), slowLook = await cardNow(), sentLate = asks.filter(q => !q.look).length;
+    lookWait = 0; typed = 'late'; const t2 = await nearEnd(1000), lateTyping = await cardNow(), deadlines = asks.filter(q => !q.look).map(q => q.until);
+    check('a card asked for just before its time is up is not sent once the time is up: not after a slow look, and no deadline given to the page goes past the end of that time', inTime.result === 'filled' && sentInTime === 1 && slowLook.result === 'not_allowed' && /only within \d+ minutes? of their own yes/.test(slowLook.why) && sentLate === 0
+      && lateTyping.result === 'not_allowed' && deadlines.length >= 1 && deadlines.every(u => u <= t2 + FRESH), `in time: ${inTime.result}; slow look: ${slowLook.result}, sent ${sentLate}; late typing: ${lateTyping.result}, ${deadlines.length} tries, latest deadline ${Math.max(...deadlines) - (t2 + FRESH)} ms past the end`);
+    now7.s.destroy(); }
   A.close(); B.close(); C.close(); D.close();
   }
 

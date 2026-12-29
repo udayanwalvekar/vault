@@ -172,7 +172,7 @@ export class Store {
     for (const [k, v] of Object.entries(fields)) await exec(['put', this.dir, DOCNAME(id), FIELD(k)], v);
     kind = kind ?? old?.kind;   // its category: none written means a document, as every item was before there were categories
     // Sites the owner allowed this document on (vault docs allow) stay with it when the owner replaces its files.
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(old?.fields ? { fields: old.fields } : {}), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}) };
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(old?.fields ? { fields: old.fields } : {}), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}), ...(carried && old.numberCard ? { numberCard: true } : {}) };
     this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
@@ -208,11 +208,27 @@ export class Store {
   hasField(d, name) { return alike(name, 'number') ? !!d.number : !!d.fields && Object.hasOwn(d.fields, name.toLowerCase()); }
   fieldBy(d, name) { return d.fields && Object.hasOwn(d.fields, name.toLowerCase()) ? d.fields[name.toLowerCase()]?.by : undefined; }
   // Saved or changed by the owner; or put in by an agent where there was none, which is remembered like a number's.
-  async setField(d, name, value, byAgent = false) {
-    if (alike(name, 'number')) return this.setDocNumber(d, value, byAgent);
+  // card: the value reads as a payment card's number (the gateway saw it as it was saved). Kept as a yes with the
+  // field's name, never the value: an item that holds one counts as one that can pay, whatever its category.
+  async setField(d, name, value, byAgent = false, card = false) {
+    if (alike(name, 'number')) { await this.setDocNumber(d, value, byAgent); return this.markCard(d, 'number', card); }
     await exec(['put', this.dir, DOCNAME(d.id), FIELD(name)], value);
     const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
-    e.fields = { ...e.fields, [name.toLowerCase()]: byAgent ? { by: 'agent' } : {} }; this.saveDocs(list);
+    e.fields = { ...e.fields, [name.toLowerCase()]: { ...(byAgent ? { by: 'agent' } : {}), ...(card ? { card: true } : {}) } }; this.saveDocs(list);
+  }
+  markCard(d, name, card = true) {
+    const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
+    if (alike(name, 'number')) { if (!!e.numberCard === card) return; if (card) e.numberCard = true; else delete e.numberCard; }
+    else { const k = name.toLowerCase(), f = e.fields && Object.hasOwn(e.fields, k) ? e.fields[k] : null; if (!f || !!f.card === card) return; e.fields = { ...e.fields, [k]: { ...(f.by ? { by: f.by } : {}), ...(card ? { card: true } : {}) } }; }
+    this.saveDocs(list);
+  }
+  // Can this item pay? By its category; or because it holds a value in a field an agent added to its category (an agent
+  // can add "card number" to Bank account); or because a value saved in it reads as a card number. The window's word,
+  // the stop before paying and the short time in the owner's Chrome all go by this. (Second security read, 29 Dec:
+  // by the category alone, a card kept anywhere but in Card had neither.)
+  itemPays(d) {
+    const kind = this.kindOf(d);
+    return this.canPay(kind) || !!d.numberCard || Object.values(d.fields || {}).some(x => x?.card) || kind.fields.some(f => f.by === 'agent' && this.hasField(d, f.name));
   }
 
   // Categories (vault categories): what kind of thing an item is, and which fields it has. The ones Vault starts with
@@ -271,6 +287,7 @@ export class Store {
   allowDocs(ids, origin) { const list = this.docs(); for (const d of list) if (ids.includes(d.id)) { d.sites = [...new Set([...(d.sites || []), origin])]; d.yes = { ...d.yes, [origin]: Date.now() }; } this.saveDocs(list); }
   stopDocs(origin) { const list = this.docs(); let n = 0; for (const d of list) if (d.sites?.includes(origin)) { d.sites = d.sites.filter(s => s !== origin); if (!d.sites.length) delete d.sites; if (d.yes) { delete d.yes[origin]; if (!Object.keys(d.yes).length) delete d.yes; } n++; } if (n) this.saveDocs(list); return n; }
   // How long ago that was, in ms: endless when no time was kept (allowed before times were kept) or the clock went back.
+  yesAt(d, origin) { const at = d.yes && Object.hasOwn(d.yes, origin) ? d.yes[origin] : null; return typeof at === 'number' ? at : 0; }
   yesAge(d, origin) { const at = d.yes && Object.hasOwn(d.yes, origin) ? d.yes[origin] : null, age = Date.now() - at; return typeof at === 'number' && age >= 0 ? age : Infinity; }
   async removeDoc(d) { this.saveDocs(this.docs().filter(x => x.id !== d.id)); await this.dropDocRecords(d); }
   async dropDocRecords(d) {
