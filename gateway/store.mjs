@@ -247,8 +247,9 @@ export class Store {
   itemPays(d) {
     const kind = this.kindOf(d);
     // (pays_for_others, in the category's data: an item of it that is somebody else's can pay. Somebody else's bank
-    // account is where money is sent to.)
-    return this.canPay(kind) || (kind.pays_for_others === true && !!d.whose) || !!d.numberCard || Object.values(d.fields || {}).some(x => x?.card) || kind.fields.some(f => f.by === 'agent' && this.hasField(d, f.name));
+    // account is where money is sent to. One that came in through Vault's window counts whatever it says about whose
+    // it is: only what the owner saves at their own Terminal as their own is their own.)
+    return this.canPay(kind) || (kind.pays_for_others === true && (!!d.whose || !!d.confirmed)) || !!d.numberCard || Object.values(d.fields || {}).some(x => x?.card) || kind.fields.some(f => f.by === 'agent' && this.hasField(d, f.name));
   }
 
   // Categories (vault categories): what kind of thing an item is, and which fields it has. The ones Vault starts with

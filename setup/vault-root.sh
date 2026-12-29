@@ -334,7 +334,7 @@ on run argv
 	set fed to current application's NSFileHandle's fileHandleWithStandardInput()'s readDataToEndOfFile()
 	set got to paragraphs of ((current application's NSString's alloc()'s initWithData:fed encoding:(current application's NSUTF8StringEncoding)) as text)
 	set fieldLines to ""
-	repeat with i from 7 to (count of got)
+	repeat with i from 8 to (count of got)
 		if (item i of got) is not "" then set fieldLines to fieldLines & "    " & (item i of got) & linefeed
 	end repeat
 	set topLine to "An agent asked Vault to save this. Nothing is saved yet."
@@ -347,9 +347,13 @@ on run argv
 	end if
 	set fromLine to "The agent did not say where it took these from."
 	if (item 5 of got) is not "-" then set fromLine to "The agent says it took these from (the agent's words, not Vault's): " & (item 5 of got)
+	-- Vault's own lines hold no word of the agent's: the warning names nobody, and the line about one that is already
+	-- there is made by the vault from what it holds.
 	set checkLine to ""
-	if (item 6 of got) is "check" then set checkLine to linefeed & linefeed & "Check the number against what " & (item 3 of got) & " sent you. A changed number sends your money to someone else."
-	set msg to topLine & linefeed & linefeed & "    Name: " & (item 2 of got) & linefeed & "    Whose: " & (item 3 of got) & linefeed & "    Category: " & (item 4 of got) & linefeed & linefeed & fieldLines & linefeed & fromLine & checkLine & linefeed & linefeed & endLine
+	if (item 6 of got) is "check" then set checkLine to linefeed & linefeed & "Check every number here against what you were sent, digit by digit. A changed account number sends your money to someone else."
+	set heldLine to ""
+	if (item 7 of got) is not "-" then set heldLine to linefeed & (item 7 of got) & linefeed
+	set msg to topLine & linefeed & linefeed & "    Name: " & (item 2 of got) & linefeed & "    Whose: " & (item 3 of got) & linefeed & "    Category: " & (item 4 of got) & linefeed & heldLine & linefeed & "The labels and values below are the agent's words, not Vault's." & linefeed & linefeed & fieldLines & linefeed & fromLine & checkLine & linefeed & linefeed & endLine
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Don't save", saveWord} giving up after ((item 2 of argv) as integer) with icon caution
 	if gave up of answer then return "timed out"

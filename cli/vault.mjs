@@ -39,9 +39,10 @@ For agents (the skill explains each step):
   vault fill in=chrome url=<the page> doc="PAN card"   the same in the owner's Chrome, into the box that has the cursor
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
   printf '%s' '<number>' | vault docs number "Passport" --stdin   save the number the owner gave you: only where none is saved AND the document is allowed on no site yet
-  vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it. Run it twice: the
-                                                first run only answers what to tell them (tell_first), the same
-                                                line again brings up their fingerprint and Vault's window
+  vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it. Two runs: the
+                                                first only answers what to tell them (tell_first). Write that to
+                                                them, then run it again with --told-owner added: only that
+                                                run brings up their fingerprint and Vault's window
   vault items                                   everything the owner saved that is not a login: documents, cards,
                                                 addresses..., each with its category and the names of its fields
   vault categories                              the categories, and what kind each field is
@@ -62,9 +63,10 @@ For agents (the skill explains each step):
   printf 'account number\\t<n>\\nIFSC\\t<code>\\n' | vault items add "Acme account" --category "Bank account" --for Acme
       --owner-asked [--on https://bank.example] [--from "<where you took them>"]   somebody else's details, or
                                                 anything the owner did not tell you themselves: a whole new item, one
-                                                field a line (name, tab, value). Run it twice: tell_first, then their
-                                                fingerprint and Vault's window, which shows them every value. Nothing
-                                                is saved unless they press Save there
+                                                field a line (name, tab, value). Tell the owner before you run it;
+                                                the first run answers tell_first, the second (with --told-owner)
+                                                brings their fingerprint and Vault's window, which shows them every
+                                                value. Nothing is saved unless they press Save there
   vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"   a new category, or new
                                                 fields on one (a field: name, then :number, :date or :month, and :hidden).
                                                 Where there is no terminal it needs no Touch ID, and is marked as added
@@ -164,7 +166,7 @@ function mayAsk(args, asked = false, word = args[0]) {   // word: the command as
     + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet, of an item that is allowed on no site yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
     + (args[0] === 'frames' ? '\nAn agent never adds a frame. Give the owner the reply line of the answer that named the frame, as it is, and let them decide whether that address is their shop\'s payment company.' : '')
     + (args[0] === 'categories' ? '\nAn agent adds a category, or fields to one, with no Touch ID: vault categories add "<name>" "<field>" ... (without --pays; it is then marked as added by an agent, and counts as one that can pay until the owner says it cannot). Saying that one can pay or cannot, and removing one, are the owner\'s.' : '')
-    + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: add --owner-asked and run the line twice. The first run only answers what to tell them (tell_first) and shows nothing; the same line again brings up their fingerprint and Vault\'s window.' : ''));
+    + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: add --owner-asked. The first run only answers what to tell them (tell_first) and shows nothing; write that to them, then run the line again with --told-owner added: that run brings up their fingerprint and Vault\'s window.' : ''));
   return false;
 }
 
@@ -368,7 +370,7 @@ async function docsCommand([action, ...args], word = 'docs') {
     + '       vault items add "Main card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...] [--replace]\n'
     + '       vault items set "Main card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
     + '       printf \'%s\' \'<value>\' | vault items set "Main card" "name on card" --stdin   (an agent, where none is saved and the item is allowed nowhere yet)\n'
-    + '       printf \'<field>\\t<value>\\n...\' | vault items add "Acme account" --category "Bank account" --for Acme --owner-asked [--on https://site] [--from "<where>"]   (an agent: a whole new item for the owner to look at and save in Vault\'s window; run twice)\n'
+    + '       printf \'<field>\\t<value>\\n...\' | vault items add "Acme account" --category "Bank account" --for Acme --owner-asked [--on https://site] [--from "<where>"]   (an agent: a whole new item for the owner to look at and save in Vault\'s window; the second run with --told-owner)\n'
     + '       vault items open "Main card" [--for <company>]\n'
     + '       vault items allow https://site.example "Main card" ["Home address" ...] [--for <company>]   (or: off)\n'
     + '       vault items remove "Main card" [--for <company>]\n'
@@ -381,6 +383,9 @@ async function docsCommand([action, ...args], word = 'docs') {
     + '       vault docs allow https://site.example "PAN card" ["Passport" ...] [--for <company>]   (or: off)\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
+  // The first answer to a line an agent starts for the owner (--owner-asked). The sentence for the owner leads; the
+  // rest says what this answer is not (real agents took running the line again for telling them, 25 times in 25).
+  const tellFirst = (t, fields) => { console.log(JSON.stringify({ say_first: t.say_first, result: 'tell_first', why: `This answer is not shown to the owner, and nothing you run is a message to them. Nothing was asked of them yet, nothing is on their screen${fields ? ' and nothing was kept' : ''}. Write the say_first line to the owner as words of your own message now. Only then run the line again, adding --told-owner${fields ? ' (with the same fields on standard input)' : ''}, within ten minutes: that word is yours that they were told, and it is kept in the log. That run brings up their fingerprint prompt and Vault's window` })); return 0; };
   if (!['add', 'open', 'remove', 'allow', 'number', 'set'].includes(action)) return bad(action ? `no "${word} ${action}"` : '');
   const pos = []; const flags = {};
   for (let i = 0; i < args.length; i++) {
@@ -390,6 +395,7 @@ async function docsCommand([action, ...args], word = 'docs') {
     else if (a === '--replace' && action === 'add') flags.replace = true;
     else if (a === '--stdin' && ['number', 'set'].includes(action)) flags.stdin = true;
     else if (a === '--owner-asked' && ['allow', 'add'].includes(action)) flags.asked = true;
+    else if (a === '--told-owner' && ['allow', 'add'].includes(action)) flags.told = true;   // the agent's word that it wrote the say_first line to the owner: only with it is a second run taken
     else if (a.startsWith('--')) return bad(`no option ${a}`);
     else pos.push(a);
   }
@@ -409,12 +415,13 @@ async function docsCommand([action, ...args], word = 'docs') {
     const q = s => /^[\w .,()+-]+$/.test(s) ? `"${s}"` : `'${s.replace(/'/g, `'\\''`)}'`;   // a line someone may paste: odd names are quoted whole
     const byHand = `The owner can run it in their own Terminal: vault ${word} allow ${/^[\w.:\/-]+$/.test(site) ? site : q(site)} ${names.map(q).join(' ')}${flags.for === undefined ? '' : ' --for ' + q(flags.for)}`;
     const blind = flags.asked && !inTerminal();
+    if (flags.told && !flags.asked) return bad('--told-owner goes with --owner-asked: it is the second run of such a line, after you wrote its say_first line to the owner');
     if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
     // The first run of this line by an agent only answers: what to say to the owner before anything is on their screen.
     // The same line run again within ten minutes goes on to the fingerprint and Vault's window (gateway: docs "asking").
     if (flags.asked && names.join() !== 'off') {
-      const t = await ask({ cmd: 'docs', action: 'asking', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, site, names: names.join('\n'), whose: flags.for });   // one name a line: a request holds plain words only
-      if (t && t.told === false) { console.log(JSON.stringify({ result: 'tell_first', say_first: t.say_first, why: 'Nothing was asked of the owner yet, and nothing is on their screen. Write the say_first line to them now, as it is, as a message of your own. Then run this same line once more, within ten minutes: that run brings up their fingerprint prompt and Vault\'s window' })); return 0; }
+      const t = await ask({ cmd: 'docs', action: 'asking', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, site, names: names.join('\n'), whose: flags.for, told: flags.told ? 'yes' : undefined });   // one name a line: a request holds plain words only
+      if (t && t.told === false) return tellFirst(t);
       // Only a plain "told" from the vault, on the second run, goes on to the fingerprint. No answer, an error, or the
       // answer of a vault from before this rule (it lists the documents instead) ends here, with nothing on their screen.
       if (!t || t.told !== true) { console.error('vault: ' + (t?.error ? clean(t.error) : `the vault did not answer whether the owner was told first (it is not running, or it is an older one that is still updating), so nothing was asked of them and nothing is on their screen. Try again in a minute${APP ? ', or: vault repair' : ''}. ${byHand}`)); return 1; }
@@ -463,6 +470,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   const category = flags.category?.trim();
   if (flags.category !== undefined && (!category || category.length > 30 || category === '-')) return bad('--category takes a category\'s name (vault categories lists them)');
   if (!files.length && category === undefined) return bad(word === 'items' ? 'say what it is with --category, like --category Card (vault categories lists them); a document needs its scan: a PDF or a picture' : 'give at least one file: a PDF or a picture');
+  if (flags.told && !flags.asked) return bad('--told-owner goes with --owner-asked: it is the second run of such a line, after you wrote its say_first line to the owner');
   if ((flags.on !== undefined || flags.from !== undefined) && !flags.asked) return bad('--on and --from go with --owner-asked (an item you propose to the owner with its values)');
   // vault items add "<name>" --category <c> [--for <whose>] --owner-asked [--on <site>] [--from "<where>"], the fields on
   // standard input as lines of field, a tab, value: an agent proposes a whole new item, values and all (somebody else's
@@ -474,8 +482,8 @@ async function docsCommand([action, ...args], word = 'docs') {
     if (process.stdin.isTTY) return bad('the fields come on standard input, one a line: the field\'s name, a tab, its value');
     let given = ''; for await (const chunk of process.stdin) { given += chunk; if (given.length > 40000) return bad('that is too much for one item'); }
     const caller = process.env.VAULT_CALLER || `pid ${process.ppid}`, forWhom = whose === 'me' ? undefined : whose;
-    const t = await ask({ cmd: 'docs', action: 'asking', caller, kind: 'propose', site: flags.on, names: name, whose: forWhom });
-    if (t && t.told === false) { console.log(JSON.stringify({ result: 'tell_first', say_first: t.say_first, why: 'Nothing was asked of the owner yet, nothing is on their screen and nothing was kept. Write the say_first line to them now, as it is, as a message of your own. Then run this same line once more, with the same fields on standard input, within ten minutes: that run brings up their fingerprint prompt and Vault\'s window, where they see every value and press Save or Don\'t save' })); return 0; }
+    const t = await ask({ cmd: 'docs', action: 'asking', caller, kind: 'propose', category, site: flags.on, names: name, whose: forWhom, told: flags.told ? 'yes' : undefined });
+    if (t && t.told === false) return tellFirst(t, true);
     // (only the vault's plain "told", on the second run, goes on: no answer, an error or an older vault's answer ends here)
     if (!t || t.told !== true) { console.error('vault: ' + (t?.error ? clean(t.error) : `the vault did not answer whether the owner was told first (it is not running, or it is an older one that is still updating), so nothing was asked of them and nothing is on their screen. Try again in a minute${APP ? ', or: vault repair' : ''}`)); return 1; }
     // (asked before anything is handed to the vault: where nothing can be asked, nothing is left waiting there)
