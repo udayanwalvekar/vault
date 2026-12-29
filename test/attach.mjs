@@ -22,11 +22,15 @@ const freePort = () => new Promise(done => { const s = net.createServer(); s.lis
 
 // Three "sites": one the owner allows, one they never allow, and the allowed one's own pages that pull the other in.
 const uploads = [];   // every file a site received: { site, path, name, bytes }
+const pressed = [];   // each time a page said its upload button was pressed
 const page = (title, body) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
 function site(label, other) {
   return http.createServer((req, res) => {
     const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
       const body = Buffer.concat(chunks), html = h => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(h); };
+      // A sign-in the site takes seven seconds to answer.
+      if (req.method === 'POST' && req.url === '/pressed') { pressed.push(label); return html(''); }   // a page saying its button was pressed
+      if (req.method === 'POST' && req.url === '/slow-login') return setTimeout(() => html(page('Welcome', '<p>Signed in.</p>')), 7000);
       if (req.method === 'POST') {
         // Each part of the form: its file name and its bytes.
         const boundary = Buffer.from('--' + ((req.headers['content-type'] || '').split('boundary=')[1] || 'none'));
@@ -46,6 +50,9 @@ function site(label, other) {
       // The way most sites do it: the real box is hidden, a button opens the file picker, and a script sends the file.
       if (req.url === '/button') return html(page('Upload', `<input type="file" id="f" style="display:none"><button type="button" id="b">Upload document</button><a href="/form">Plain link</a><p id="o">Nothing yet.</p>
         <script>b.onclick = () => f.click(); f.onchange = async () => { const d = new FormData(); d.append('doc', f.files[0]); await fetch('/upload-js', { method: 'POST', body: d }); o.textContent = 'Sent.'; };</script>`));
+      // A button whose file picker opens most of a second after the press; and a page with a sign-in form and an upload box.
+      if (req.url === '/button-slow') return html(page('Upload', '<input type="file" id="f" style="display:none"><button type="button" id="b">Upload document</button><script>b.onclick = () => { fetch("/pressed", { method: "POST" }); setTimeout(() => f.click(), 500); };</script>'));
+      if (req.url === '/slow-signin') return html(page('Sign in', '<form method="post" action="/slow-login"><label>Email <input name="email" type="email" autocomplete="username"></label><label>Password <input name="password" type="password" autocomplete="current-password"></label><button type="submit">Sign in</button></form>' + form()));
       // The allowed site's page, with the other site's upload form inside it.
       if (req.url === '/framed') return html(page('Upload', `<p>Upload below.</p><iframe src="http://127.0.0.1:${other()}/form" width="600" height="200"></iframe>`));
       if (req.url === '/opens') return html(page('Upload', '<a href="/form" target="_blank">Open the upload form</a>'));
@@ -173,6 +180,32 @@ try {
   view = await call('see', { tab: t }); await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Send"/) }); await sleep(800);
   const late = uploads.slice(sentBefore);
   check('the plain files are deleted when the tab closes, and after their time; a form sent after that carries no document', whileOpen >= 1 && afterClose === 0 && fresh === 1 && afterTime === 0 && !late.some(u => u.bytes.includes(MARK)), `${whileOpen}/${afterClose}/${fresh}/${afterTime}, sent late: ${late.length}`);
+
+  // 9b. A sign-in holds its tab: nothing else happens on it, and nobody looks at it, while the password is typed. A
+  // document that was waiting its turn for that tab (one goes in at a time) does not take the tab when its turn comes,
+  // and does not end the hold. The first attach here is a slow one (a link that opens no file picker), so the second waits.
+  admin(['add', A, 'owner@example.com'], 'Pw-' + randomBytes(9).toString('hex'));
+  const st = (await call('open', { url: A + '/slow-signin' })).tab, stBox = refOf(await call('see', { tab: st }), /\[(\d+)\] [^\n]*\(upload box/);
+  const slowTab = (await call('open', { url: A + '/button' })).tab, noPicker = refOf(await call('see', { tab: slowTab }), /\[(\d+)\] link "Plain link"/);
+  const sentAt = uploads.length, ahead = call('attach', { tab: slowTab, ref: noPicker, doc: 'PAN card', for: 'me', page: 1 }); await sleep(150);
+  const waiting = call('attach', { tab: st, ref: stBox, doc: 'PAN card', for: 'me', page: 1 }); await sleep(150);
+  const signing = call('login', { tab: st });
+  const aheadR = await ahead, waited = await waiting, during = await call('see', { tab: st }), heldFiles = plainFiles().length;
+  const signed = await signing, afterSignIn = await call('see', { tab: st });
+  check('a document waiting its turn for a tab where a sign-in has begun: it is turned away as busy, the tab stays closed to looks until the sign-in is over, and no plain copy is made',
+    aheadR.result === 'not_upload' && /^busy: the vault is signing in on this tab/.test(waited.error || '') && /^busy: the vault is signing in on this tab/.test(during.error || '') && heldFiles === 0 && typeof signed.result === 'string' && typeof afterSignIn.page === 'string' && uploads.length === sentAt,
+    `first: ${aheadR.result}; the one that waited: ${waited.error || waited.result}; a look meanwhile: ${during.error || 'answered'}; plain files: ${heldFiles}; sign-in: ${signed.result}`);
+  await call('close', { tab: st }); await call('close', { tab: slowTab });
+
+  // 9c. A lock that lands while a document is on its way in: the document is let finish, and then its plain copy goes
+  // with the lock. This page's file picker opens half a second after the press, and the page says when it was pressed:
+  // the lock is sent at that moment, when the document has been opened and its plain copy is not yet written.
+  const lt = (await call('open', { url: A + '/button-slow' })).tab, slowButton = refOf(await call('see', { tab: lt }), /\[(\d+)\] button "Upload document"/);
+  const pressedBefore = pressed.length, onItsWay = call('attach', { tab: lt, ref: slowButton, doc: 'PAN card', for: 'me', page: 1 });
+  for (let i = 0; i < 300 && pressed.length === pressedBefore; i++) await sleep(10);
+  const sawPress = pressed.length > pressedBefore, lockedMid = await call('lock'), arrived = await onItsWay, leftBehind = plainFiles();
+  admin(['unlock']); await call('close', { tab: lt });
+  check('a lock that lands while a document is on its way into a box: the document still goes in, and once both are done no plain copy of it is on the disk', sawPress && lockedMid.locked === true && arrived.result === 'attached' && leftBehind.length === 0, `the press was seen: ${sawPress}; the attach: ${arrived.result || arrived.error}; plain files left: ${leftBehind.length}`);
 
   // 10. A replaced document keeps its sites; off stops it; a locked vault attaches nothing.
   addDoc('PAN card', 'me', 'gst.pdf');

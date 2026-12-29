@@ -88,26 +88,45 @@ export class Tab {
   // What the agent sees: the accessibility view (roles and names), each part with a ref to click or type into.
   // Password boxes are listed, but their contents never are.
   async see() {
-    const { nodes } = await this.send('Accessibility.getFullAXTree');
+    // The view and the list of the page's boxes are two reads: both must be of the same page, so it is looked at again
+    // if the page moved on in between. A page that cannot be read is not shown at all, rather than shown with its boxes open.
+    let nodes, boxes;
+    for (let i = 0; ; i++) {
+      const was = await this.loaded();
+      ({ nodes } = await this.send('Accessibility.getFullAXTree'));
+      try { boxes = await this.typedInto(); } catch { throw new Error('the page could not be read just now: run vault see again'); }
+      if (await this.loaded() === was) break;
+      if (i >= 2) throw new Error('the page keeps changing: run vault see again in a moment');
+    }
     // Nothing inside a text box is shown: its text child is its value (a password, if "Show password" was pressed).
+    // A box is one by what it is, not only by the role the page gives it: a box the page calls a button or a link
+    // would otherwise have what is typed in it (a number the vault typed) listed as the page's own words.
     const byId = new Map(nodes.map(n => [n.nodeId, n])); const inside = new Set();
     const mark = id => { for (const c of (byId.get(id) || {}).childIds || []) { if (!inside.has(c)) { inside.add(c); mark(c); } } };
-    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value)) mark(n.nodeId);
+    for (const n of nodes) if (['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(n.role && n.role.value) || boxes.has(n.backendDOMNodeId)) mark(n.nodeId);
+    // And what the vault typed is shown nowhere else in the view either. A page's markup can carry a box's contents
+    // into the name of another part: a heading or a link with the box inside it, a button named after it. So what each
+    // box the vault filled holds now is read here, used only to leave such a name or line out, and forgotten.
+    const typed = [];
+    for (const ref of new Set([...this.numbered, ...this.filled])) { const v = await this.inPage(ref, 'function () { return typeof this.value === "string" ? this.value : ""; }').catch(() => ''); if (typeof v === 'string' && v.length >= 6) typed.push(v); }
+    const repeats = words => typed.some(v => words.includes(v));
     const keep = new Set(['heading', 'link', 'button', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab', 'option', 'StaticText', 'image', 'alert', 'status']);   // spinbutton: a box for numbers
     const lines = [];
     const seenText = new Set();
     for (const n of nodes) {
       if (n.ignored || inside.has(n.nodeId)) continue;
       const role = n.role && n.role.value; if (!keep.has(role)) continue;
-      const name = ((n.name && n.name.value) || '').trim();
-      if (role === 'StaticText') { if (!name || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
-      let line = `[${n.backendDOMNodeId}] ${role}${name ? ' "' + name + '"' : ''}`;
-      if (role === 'textbox' || role === 'searchbox' || role === 'spinbutton') {
+      const name = ((n.name && n.name.value) || '').trim(), hidden = repeats(name);
+      if (role === 'StaticText') { if (!name || hidden || seenText.has(name)) continue; seenText.add(name); lines.push(name); continue; }
+      let line = `[${n.backendDOMNodeId}] ${role}${name && !hidden ? ' "' + name + '"' : ''}${hidden ? ' (its name repeats what the vault typed, so it is not shown)' : ''}`;
+      const textRole = role === 'textbox' || role === 'searchbox' || role === 'spinbutton';
+      if (textRole || boxes.has(n.backendDOMNodeId)) {
         // What is in a box is never shown: a page can draw a password into a plain box ("Show password").
         const isPw = this.filled.has(n.backendDOMNodeId) || await this.isPassword(n.backendDOMNodeId);
         if (this.numbered.has(n.backendDOMNodeId)) line += ' (filled by the vault)';
         else if (isPw) line += ' (password box: the vault fills it)';
         else if (n.value && n.value.value) line += ' (has text)';
+        else if (!textRole) line += ' (a box: what is in it is not shown)';   // the page calls it something else
       }
       // A dropdown's choices are the page's own words, not something typed: they are listed, so one can be chosen.
       if (role === 'combobox') { const o = await this.inPage(n.backendDOMNodeId, OPTIONS).catch(() => null); if (o) line += ` (dropdown${o.now ? `, now "${o.now}"` : ''}: vault choose picks one of: ${o.list.join(' | ')}${o.more ? ` | and ${o.more} more` : ''})`; }
@@ -117,6 +136,25 @@ export class Tab {
     // Google's own button sits in a frame of Google's, which the view above can't see into. A click on the frame presses it.
     for (const id of await this.googleButtons().catch(() => [])) lines.push(`[${id}] button "Sign in with Google" (Google's own button)`);
     return { ...await this.where(), page: lines.join('\n') };
+  }
+
+  // Which load of which page the tab shows now.
+  async loaded() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return `${frame.loaderId} ${frame.url}`; }
+
+  // Every part of the page itself that takes typing, whatever role the page gave it: text areas, and inputs that are
+  // not a button, a tick box, a slider, a colour or a file. Date and time boxes are left out too: what shows inside
+  // them (day, month, year) are parts of the page with refs of their own, and the vault types no secret into one.
+  // (Frames are not gone into: the view does not show them.)
+  // The same walk notes the page's upload boxes (this.uploads), which the view points out, so the page is read once.
+  async typedInto() {
+    const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true }), ids = new Set(), files = [];
+    const walk = n => {
+      if (n.nodeName === 'TEXTAREA') ids.add(n.backendNodeId);
+      else if (n.nodeName === 'INPUT') { const l = n.attributes || []; let type = 'text'; for (let i = 0; i < l.length; i += 2) if (l[i].toLowerCase() === 'type') type = l[i + 1].toLowerCase();
+        if (type === 'file') files.push(n.backendNodeId); else if (!/^(?:submit|button|reset|image|checkbox|radio|range|color|hidden|date|datetime-local|month|week|time)$/.test(type)) ids.add(n.backendNodeId); }
+      for (const c of [...n.children || [], ...n.shadowRoots || []]) walk(c);
+    };
+    walk(root); this.uploads = files; return ids;
   }
 
   // The names of the page's buttons, links and words, for the gateway's own reading (fill.mjs: which ways in a page

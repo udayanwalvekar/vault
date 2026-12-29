@@ -17,18 +17,6 @@ const slug = name => String(name).toLowerCase().normalize('NFKD').replace(/[^a-z
 
 const isFileBox = w => !!w && w.name === 'INPUT' && (w.attrs.type || '').toLowerCase() === 'file';
 
-// The upload boxes of the page itself, for vault see: the agent is told which refs take a document.
-export async function uploadBoxes(tab) {
-  const { root } = await tab.send('DOM.getDocument', { depth: -1, pierce: true });
-  const ids = [];
-  const walk = n => {   // frames are not gone into: their boxes are not the page's own
-    if (n.nodeName === 'INPUT') { const l = n.attributes || []; for (let i = 0; i < l.length; i += 2) if (l[i].toLowerCase() === 'type' && l[i + 1].toLowerCase() === 'file') ids.push(n.backendNodeId); }
-    for (const c of [...n.children || [], ...n.shadowRoots || []]) walk(c);
-  };
-  walk(root);
-  return ids;
-}
-
 export class Attach {
   constructor({ dir }) {
     this.dir = join(dir, 'attach'); this.held = new Map();   // folder -> { tab, timer }
