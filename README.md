@@ -12,6 +12,7 @@ Give your AI agents the ability to use passwords, 2FA & important docs without l
 - Types your card, your address or any other detail you save, the same way. You add new categories yourself, no update needed.
 - Types your card at a shop's checkout in your own Chrome, also when the card boxes sit in the payment company's frame.
 - Looks twice before any button is pressed while your card is in a form.
+- Brings in the cards and addresses Chrome already saved, one by one, each named by you.
 - Reminds your agents to use it, so they stop asking you to log in.
 - Downloads files for your agents from sites they're signed in to.
 - Seals your passwords, codes and documents with post-quantum encryption (ML-KEM plus P-256).
@@ -74,6 +75,7 @@ It updates itself once a day, and only to a release I signed with my fingerprint
 | `vault items` | Everything you saved that is not a login, documents included: its category, which fields have something saved and which have not, and where you allowed it. Names only. Anyone can see this list, agents too. `vault items open`, `remove` and `allow` work as for documents; `open` shows the fields on your own screen. |
 | `vault categories` | The categories and their fields. Anyone can see this list. |
 | `vault categories add "Loyalty card" "number:number:hidden" "member since:date" "tier"` | A category of your own, or new fields on one that is there. A field is a name, then if it needs it `:number` (typed as letters and digits only), `:date` or `:month`, and `:hidden` (never shown as you type it). No Touch ID, so your agents can add one for you. Add `--pays` for one whose items can pay: that is yours, and asks for Touch ID. `vault categories remove` takes one out again, while nothing is saved in it. |
+| `vault import cards` | Brings in the cards Google Chrome saved on this Mac, with their security codes where Chrome has them. It shows you each one by its network, its last four digits and the name on it, and you give it a name, or press Enter to leave it out. macOS asks once for the key Chrome's cards are locked with. A name that is in Vault already is never replaced. `vault import addresses` does the same for the addresses Chrome saved, and needs no key. |
 | `vault frames` | The addresses of payment companies' form frames Vault types into in your Chrome, and the checkout pages that every shop of a payment company shares. Anyone can see this list. |
 | `vault frames add https://host` | Adds one more such address, when a shop of yours takes cards through a company Vault does not know yet (your agent gives you this line, with the address, when it meets one). Vault then types into a frame from that address on every shop you allowed an item on, so add it only if it is that shop's payment company. `vault frames remove` takes one of yours back. |
 | `vault nudges off` | Stops Vault reminding your agents to use it: its note and its check leave Claude Code and Codex, the skill stays. `vault nudges on` puts them back. No password needed: these are your own files. |

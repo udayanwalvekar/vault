@@ -18,6 +18,7 @@
 //   docs set <name> <whose> <field>     one field of an item, on stdin, never as an argument
 //   docs fields <name> <whose>          an item's fields, one a line: name, kind, hidden (0 or 1), saved (0 or 1), with tabs between
 //   categories add <pays|plain> <name> <field>... | categories remove <name>
+//   docs names                          every item's name, one a line; docs import: JSON lines from import-details.mjs on stdin
 //   frames add|remove <https://host>    a payment company's form frame the vault may type into, in the owner's Chrome
 //   remove <origin> <username> | list | unlock | status
 import net from 'node:net';
@@ -83,6 +84,10 @@ c.on('end', () => {
   else if (cmd === 'docs' && action === 'add' && r.category !== 'Document') console.log(`${r.replaced ? 'Replaced' : 'Saved'} ${clean(a1)}${a2 && a2 !== 'me' && a2 !== '-' ? ' for ' + clean(a2) : ''} (${clean(r.category)})${r.files ? `, with ${n(r.files, 'file')}` : ''}, sealed in the vault.`)
   else if (cmd === 'docs' && action === 'set') console.log(`${r.changed ? 'Changed' : 'Saved'} the ${clean(r.field)} of ${clean(r.name)}${r.whose ? ' for ' + clean(r.whose) : ''}.`)
   // One a line, for vault-root.sh to read: a name holds no tab and no line break.
+  else if (cmd === 'docs' && action === 'names') { if (r.names.length) console.log(r.names.join('\n')); }
+  else if (cmd === 'docs' && action === 'import') console.log([...r.saved.map(x => `Saved ${clean(x.name)} (${clean(x.category)}): ${x.fields.map(clean).join(', ')}${x.left_out.length ? `. Left out, as Chrome's copy did not read as one: ${x.left_out.map(clean).join(', ')}` : ''}.`),
+    ...r.skipped.map(x => `Not saved: "${clean(x.name)}": ${clean(x.why)}.`),
+    r.saved.length ? `\nSealed in the vault. Your agents see only these names. Vault types one into a form on a site you allowed it on: vault items allow https://site.example "${clean(r.saved[0].name)}"\nvault items open "<name>" shows you what was saved; vault items set "<name>" "<field>" changes one.` : 'Nothing was brought in.'].join('\n'));
   else if (cmd === 'docs' && action === 'fields') console.log(r.fields.map(f => `${f.name}\t${f.type}\t${f.hidden ? 1 : 0}\t${f.saved ? 1 : 0}`).join('\n'));
   else if (cmd === 'categories' && action === 'add') console.log((r.created ? `Added the category ${clean(r.category)}: ${r.fields.map(clean).join(', ')}.` : r.added.length ? `Added to ${clean(r.category)}: ${r.added.map(clean).join(', ')}. Its fields now: ${r.fields.map(clean).join(', ')}.` : `${clean(r.category)}: no new field (its fields: ${r.fields.map(clean).join(', ')}).`)
     + (r.can_pay ? `\nIts items can pay. In Vault's own browser an agent is stopped once before any button is pressed while one of them is in a form; in your own Chrome nothing stops it.` : '') + `\nSave something in it with: vault items add "<a name for it>" --category "${clean(r.category)}"`);
@@ -149,6 +154,7 @@ c.on('connect', async () => {
     let number = ''; for await (const chunk of process.stdin) number += chunk;
     c.write(JSON.stringify({ number: number.trim() }) + '\n');
   }
+  if (cmd === 'docs' && action === 'import') { for await (const chunk of process.stdin) c.write(chunk); c.write('\n'); }
   if (cmd === 'docs' && action === 'set') {
     let value = ''; for await (const chunk of process.stdin) value += chunk;
     c.write(JSON.stringify({ value: value.trim() }) + '\n');

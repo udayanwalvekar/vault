@@ -394,6 +394,15 @@ EOS
     # vault account. Nothing touches the disk on the way, and nothing is printed but counts.
     [ "${SUDO_USER:-}" = "$OWNER" ] || fail "run vault import from $OWNER's account"
     OWNER_HOME=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')
+    # vault import cards | addresses: what Chrome saved besides passwords. Read as you, shown to you one by one on your own
+    # screen, and what you name goes down a pipe to the vault account. Only in your own Terminal: it asks you for names.
+    if [ "${1:-}" = cards ] || [ "${1:-}" = addresses ]; then
+      [ $# -eq 1 ] || fail "usage: vault import cards   (or: vault import addresses)"
+      [ -n "$INST" ] || { : </dev/tty; } 2>/dev/null || fail "run vault import $1 in your own Terminal"
+      [ "$1" = addresses ] || echo "macOS will ask once to let Vault read the cards Chrome saved: type your Mac password, then Allow."
+      admin docs names | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-details.mjs" "$1" | admin docs import
+      exit 0
+    fi
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."
     ALL=''; [ "${1:-}" = --all ] && ALL=--all
     sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/sites.mjs" --export $ALL \

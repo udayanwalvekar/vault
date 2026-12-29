@@ -83,7 +83,7 @@ try {
   const profile = join(DIR, 'chrome'); mkdirSync(profile);
   // Google Chrome itself takes no add-on from the command line, only over its private pipe.
   const real = process.env.CHROME, addon = join(ROOT, 'addon');
-  br = spawn(real || findChrome(), [`--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG}`, '--headless', '--use-mock-keychain', '--password-store=basic', '--no-first-run', `--isolate-origins=http://127.0.0.1:${port(33)},http://127.0.0.1:${port(34)}` /* part 7's payment frames: in a process of their own where Chrome goes by the port, as a payment company's frame is in a shop's page */, ...(real ? ['--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] : [`--disable-extensions-except=${addon}`, `--load-extension=${addon}`]), 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  br = spawn(real || findChrome(), [`--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG}`, '--headless', '--use-mock-keychain', '--password-store=basic', '--no-first-run', ...(real ? ['--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] : [`--disable-extensions-except=${addon}`, `--load-extension=${addon}`]), 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   if (real) { br.stdio[4].on('data', d => /error/.test(d) && console.log(String(d))); br.stdio[3].write(JSON.stringify({ id: 1, method: 'Extensions.loadUnpacked', params: { path: addon } }) + '\0'); }
   const local = p => fetch(`http://127.0.0.1:${DEBUG}${p}`, { method: p.startsWith('/json/new') ? 'PUT' : 'GET' });
   await until(() => local('/json/version').catch(() => null), 15000);

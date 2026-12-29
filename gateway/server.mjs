@@ -938,6 +938,26 @@ async function docsSet(head, raw, { byAgent = false } = {}) {
   await store.setField(d, f.name, v.value, byAgent);
   return { saved: true, changed: has, name: d.name, whose: d.whose, field: f.name, number, category: kind.name, sites: d.sites || [] };
 }
+// vault import cards | addresses: what the owner named of the cards and addresses Chrome had saved (cli/import-details.mjs,
+// run as the owner), one JSON line each: { name, kind, fields }. Each becomes a new item of the owner's own, with those
+// fields as the owner's (not an agent's). A name that is there already is never replaced; a value the field does not
+// take is left out and said. Nothing of a value is in the answer.
+async function docsImport(body) {
+  const saved = [], skipped = [];
+  for (const line of body.split('\n').filter(l => l.trim()).slice(0, 100)) {
+    let e; try { e = JSON.parse(line); } catch { continue; }
+    const name = String(e?.name ?? '').trim(), kind = store.category(String(e?.kind ?? ''));
+    if (!docName(name)) { skipped.push({ name: name.slice(0, 60), why: 'not a plain name of up to 60 characters' }); continue; }
+    if (!kind || typeof e.fields !== 'object' || !e.fields) { skipped.push({ name, why: 'nothing Vault can file' }); continue; }
+    if (store.findDocs(name).length) { skipped.push({ name, why: 'that name is in Vault already, and nothing there is replaced' }); continue; }
+    const fields = Object.entries(e.fields).map(([k, v]) => [fieldOf(kind, k), toSave(fieldOf(kind, k)?.type || 'text', v, UNSEEN)]), good = fields.filter(([f, v]) => f && !v.error);
+    if (!good.length) { skipped.push({ name, why: 'none of its parts could be read' }); continue; }
+    const { entry } = await store.addDoc({ name, whose: '', until: '', number: '', files: [], kind: kind.name });
+    for (const [f, v] of good) await store.setField(store.docs().find(d => d.id === entry.id), f.name, v.value);
+    saved.push({ name, category: kind.name, fields: good.map(([f]) => f.name), left_out: fields.filter(([f, v]) => f && v.error).map(([f]) => f.name) });
+  }
+  return { saved, skipped };
+}
 // vault categories add "<name>" <field>... [--pays]: a new category, or new fields on one that is there. A field is
 // "name", "name:number", "name:date", "name:month", with ":hidden" for one never shown as the owner types it. Nothing that
 // is there is changed: a field keeps the kind it was given. Anyone may add (it holds no value, and an item still has to be
@@ -991,6 +1011,8 @@ async function docsAdmin(head, body) {
   if (head.action === 'number') { let number = ''; try { number = String(JSON.parse(body).number ?? ''); } catch {} return docsSet({ ...head, field: 'number' }, number); }
   if (head.action === 'set') { let value = ''; try { value = String(JSON.parse(body).value ?? ''); } catch {} return docsSet(head, value); }
   if (head.action === 'allow' || head.action === 'allow-check') return docsAllow(head, head.action === 'allow-check');
+  if (head.action === 'names') return { names: store.docs().map(d => d.name) };   // for vault import cards: the names that are taken
+  if (head.action === 'import') return docsImport(body);
   if (head.action === 'unnumbered') { const w = docWhose(head.whose); return { documents: store.docs().filter(d => !d.number && fieldOf(store.kindOf(d), 'number') && (w === undefined || d.whose.toLowerCase() === w.toLowerCase())).map(d => ({ name: d.name, whose: d.whose })) }; }
   const n = docNames(head); if (n.error) return n;
   const { name, whose } = n;
@@ -1118,7 +1140,7 @@ const admin = net.createServer({ allowHalfOpen: true }, conn => {
       else res = { error: 'admin commands: import, same, how, remove, 2fa, codes, share, browser, docs, categories, frames, list, unlock, status' };
     } catch (e) { res = { error: e.message }; }
     body = ''; docChunks = [];
-    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields'].includes(head.action))) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories', 'frames'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.cmd === 'frames' ? res.frame : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
+    if (head && !['status', 'list'].includes(head.cmd) && !(head.cmd === 'how' && !head.entries) && !(head.cmd === 'docs' && ['allow-check', 'unnumbered', 'fields', 'names'].includes(head.action))) log({ caller: 'owner', cmd: ('admin ' + String(head.cmd) + (['codes', 'docs', 'categories', 'frames'].includes(head.cmd) && head.action ? ' ' + String(head.action) : '')).slice(0, 30), doc: ['docs', 'categories'].includes(head.cmd) ? String(head.name ?? (Array.isArray(head.names) ? head.names.join(', ') : Array.isArray(res.saved) ? res.saved.map(x => x.name).join(', ') : '')).slice(0, 120) : undefined, field: head.cmd === 'docs' && head.action === 'set' ? String(head.field || '').slice(0, 30) || undefined : undefined, in: head.cmd === 'browser' ? String(head.where ?? '').slice(0, 10) + (head.off ? ' off' : '') : undefined, started_by: head.asked ? 'an agent, for the owner\'s fingerprint' : undefined, result: res.error ? 'error: ' + res.error : 'ok', added: res.imported, origin: ['share', 'same'].includes(head.cmd) ? originOf(head.origin) ?? '?' : head.cmd === 'frames' ? res.frame : head.action === 'allow' ? res.allowed ?? res.origin : undefined });
     conn.end(JSON.stringify(res) + '\n');
   });
 });

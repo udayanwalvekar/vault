@@ -73,6 +73,9 @@ For you, in your own Terminal (each asks for your Mac password or Touch ID):
   vault share https://site.example off    stop that
   vault import [--list]        bring in your saved Chrome passwords; risky kinds of site stay out
   vault import --all           bring in every saved Chrome password, banks, email and social included
+  vault import cards           bring in the cards Chrome saved (with their security codes, where Chrome has them): it
+                               shows you each one by its last four digits and you give it a name, or skip it
+  vault import addresses       the same for the addresses Chrome saved
   vault list                   every saved login: site and username, never the password
   vault remove https://site.example you@example.com
   vault docs add "PAN card" scan.pdf [more files] [--for <company>] [--until YYYY-MM-DD] --number | --replace
@@ -232,6 +235,11 @@ if (cmd === 'browser' && rest.length) {
 // Touch ID. In your own Terminal it is your own word, which an agent's note never replaces.
 const noting = cmd === 'how' && rest[0] !== '--from' && !inTerminal();
 if (OWNER.includes(cmd) && !noting) {
+  // vault import cards | addresses: the cards and addresses Chrome saved, each shown to you and named by you. Yours, in your Terminal.
+  if (cmd === 'import' && ['cards', 'addresses'].includes(rest[0])) {
+    if (rest.length !== 1) { console.error('usage: vault import cards   (or: vault import addresses)'); process.exit(1); }
+    process.exit(asOwner(['import', rest[0]]));
+  }
   if (cmd === 'import') {
     const { importFlow } = await import('./setup.mjs');
     process.exit(await importFlow({ list: rest.includes('--list'), all: rest.includes('--all'), app: APP, run: asOwner }));
