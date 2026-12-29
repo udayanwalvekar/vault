@@ -1,7 +1,7 @@
 // The vault gateway: the only door. Agents send one JSON request per connection over a private socket.
 // Replies say what happened. They never carry a password.
 import net from 'node:net';
-import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, createReadStream, createWriteStream, constants as FS } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, rmSync, mkdirSync, readFileSync, writeFileSync, statfsSync, readdirSync, lstatSync, openSync, fstatSync, fchmodSync, closeSync, unlinkSync, renameSync, createReadStream, createWriteStream, constants as FS } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -78,16 +78,40 @@ const payUses = [], PAYS_IN_CHROME_PER_HOUR = ALLOW_HTTP_LOCAL && Number(process
 // taken" says a little about the value (whether it is among a dropdown's choices, whether it is longer than a box).
 const lostUses = new Map(), LOST_PER_HOUR = 5;
 const inHour = list => { const hourAgo = Date.now() - 3600e3; while (list.length && list[0] < hourAgo) list.shift(); return list.length; };
-// Where the vault typed a value that can pay, and when: site -> time. For the whole gateway, not one tab: a second tab
-// on that site, or a window its page opens, is held like the tab the card was typed in, each site for its own half hour.
-const paid = new Map();
+// Where the vault typed a value that can pay, and when: site -> { at, n }. For the whole gateway, not one tab: a second
+// tab on that site, or a window its page opens, is held like the tab the card was typed in, each site for its own half
+// hour. n: which fill made the record, a new number each time, so that a press or a sign-in that was let through ends
+// only the record it was decided on, never one a later fill made meanwhile (a purchase finishing in one tab ended the
+// stop for a newer checkout in another; Codex, 30 Dec). A site's other addresses share its record (shop.example and
+// pay.shop.example): one way of finding it, for making, asking and ending alike.
+const paid = new Map(); let paidN = 0;
+const paidKey = origin => [...paid.keys()].find(s => s === origin || sameSite(origin, s)) || origin;
+const notePaid = origin => { paid.set(paidKey(origin), { at: Date.now(), n: ++paidN }); saveUses(); };
+const endPaid = pay => { if (paid.get(pay.site)?.n === pay.n) { paid.delete(pay.site); saveUses(); } };
 // These counts and that record are kept on disk too (times and sites only), so a restart of the gateway forgets none.
 const USES_FILE = join(DIR, 'uses.json');
-try { const u = JSON.parse(readFileSync(USES_FILE, 'utf8')), times = l => Array.isArray(l) ? l.filter(x => typeof x === 'number') : []; numberUses.push(...times(u.numbers)); paperUses.push(...times(u.papers)); payUses.push(...times(u.pays)); for (const [k, v] of Array.isArray(u.paid) ? u.paid : []) if (typeof k === 'string' && typeof v === 'number') paid.set(k, v); } catch {}
-const saveUses = () => { try { writeFileSync(USES_FILE, JSON.stringify({ numbers: numberUses, papers: paperUses, pays: payUses, paid: [...paid] }), { mode: 0o600 }); } catch {} };
+// Written beside the old file and swapped in, like the vault's lists: a crash leaves the old one whole. A file that is
+// there and can't be read is said, never taken for an empty one: the hour's counts then start full, so nothing more is
+// typed on what may already be spent (a stop before paying that was running is not known any more, and that is said too).
+let usesLost = false;
+const usesSaid = what => { try { log({ caller: 'vault', cmd: 'uses', result: what }); } catch {} console.error('vault: ' + what); };
+if (existsSync(USES_FILE)) {
+  try { const u = JSON.parse(readFileSync(USES_FILE, 'utf8')), times = l => Array.isArray(l) ? l.filter(x => typeof x === 'number') : []; if (!u || typeof u !== 'object' || Array.isArray(u)) throw new Error('not a record');
+    numberUses.push(...times(u.numbers)); paperUses.push(...times(u.papers)); payUses.push(...times(u.pays)); for (const [k, v] of Array.isArray(u.paid) ? u.paid : []) if (typeof k === 'string' && typeof v === 'number') paid.set(k, { at: v, n: ++paidN }); }
+  catch { usesLost = true; }
+}
+if (usesLost) {   // what was typed this hour is not known: counted as all of it, so the hour's limits hold whatever the file held
+  const now = Date.now(); numberUses.push(...Array(NUMBERS_PER_HOUR).fill(now)); paperUses.push(...Array(PAPERS_PER_HOUR).fill(now)); payUses.push(...Array(PAYS_IN_CHROME_PER_HOUR).fill(now));
+  usesSaid('the record of how much was typed this hour, and of where a card was typed, is there but could not be read. Nothing more is typed for an hour, and a stop before paying that was running is not known any more');
+}
+function saveUses() {
+  const tmp = USES_FILE + '.new';
+  try { writeFileSync(tmp, JSON.stringify({ numbers: numberUses, papers: paperUses, pays: payUses, paid: [...paid].map(([k, v]) => [k, v.at]) }), { mode: 0o600 }); renameSync(tmp, USES_FILE); }
+  catch (e) { usesSaid(`the record of how much was typed this hour, and of where a card was typed, could not be written (${e.code || 'error'}): a restart of Vault would forget it`); }
+}
 // A value that reads as a card's number: for a document's own number only from 13 digits (an Aadhaar number has 12, and
 // one in ten of those carries the same check sum by chance; a document's number keeps the rules it always had).
-const readsAsCard = (value, paper) => cardLike(value) && (!paper || String(value).replace(/\D/g, '').length >= 13);
+const readsAsCard = (value, paper) => cardLike(value, paper ? 13 : 12);
 // clear=yes in the owner's Chrome with the cursor in a box that is not the vault's: each such answer says a little about
 // what that box holds, so after five in an hour on one site no more are answered.
 const clearMisses = new Map();
@@ -342,14 +366,14 @@ const INPUT_ROLES = /^(?:textbox|searchbox|combobox|spinbutton|checkbox|radio|Da
 // Does the pay stop ask about this press? { button } when it does. ref null: Enter, or a step with no one button.
 // every: a box, a tick or a dropdown counts too (a choice in a dropdown: the page can send its form on it).
 async function paysAsks(t, ref, here, every = false) {
-  for (const [site, at] of paid) if (Date.now() - at >= PAY_HOLD_MS) paid.delete(site);
+  for (const [site, r] of paid) if (Date.now() - r.at >= PAY_HOLD_MS) paid.delete(site);
   if (!paid.size) return null;
   // Each site the vault typed a card on keeps its own half hour: a second checkout does not end the first one's.
-  const origin = originOf(here), site = origin ? [...paid.keys()].find(s => s === origin || sameSite(origin, s)) : [...paid.keys()][0];   // where the tab is could not be read: asked, to be safe
-  if (!site) return null;
+  const origin = originOf(here), site = origin ? paidKey(origin) : [...paid.keys()][0];   // where the tab is could not be read: asked, to be safe
+  if (!paid.has(site)) return null;
   const b = ref === null ? { role: '', name: 'Enter' } : await t.named(ref).catch(() => ({ role: '', name: '' }));
   if (ref !== null && !every && INPUT_ROLES.test(b.role)) return null;
-  return { button: b.name.slice(0, 40), site };
+  return { button: b.name.slice(0, 40), site, n: paid.get(site).n };   // n: the record this was decided on
 }
 // The answer in place of the press ({ held }), or { pressed }: to be called once the press was made, so the log says
 // "pressed" only of a press that happened. Used by every command that presses something; `again` is that command, for
@@ -373,7 +397,7 @@ async function heldBack(t, ref, sure, caller, again, { enter = false, every = fa
   }
   if (t.grant && !GRANT_URL.test(here)) t.grant = false;   // this press goes through on a page with no mark: the state ends with it
   return { pressed: () => {
-    if (pay) { log({ caller, cmd, result: `pressed "${pay.button}" after a card was typed on this site, as ${said}`, origin }); if (said === 'owner-asked-to-pay') { paid.delete(pay.site); saveUses(); } }
+    if (pay) { log({ caller, cmd, result: `pressed "${pay.button}" after a card was typed on this site, as ${said}`, origin }); if (said === 'owner-asked-to-pay') endPaid(pay); }
     if (grant) log({ caller, cmd, result: `pressed "${grant}", which gives access, as ${said}`, origin });
   } };
 }
@@ -520,7 +544,9 @@ const COMMANDS = {
     // same line run again within ten minutes goes on to the fingerprint and Vault's window, and the next one starts over.
     if (action === 'asking') {
       const origin = siteIn(String(site ?? ''), ALLOW_HTTP_LOCAL), list = String(names ?? '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 20);
-      if (!origin || !list.length) return { told: true };   // nothing to tell about: the command itself says what is wrong with it
+      // (a site that is no clean address, or no name: refused here, never answered as "told". Only a plain yes to a
+      // second run may bring up the owner's fingerprint prompt; Codex, 30 Dec.)
+      if (!origin || !list.length) return { error: 'give the site as https://host, then the items: vault items allow https://site.example "<name>" --owner-asked. Nothing was asked of the owner' };
       const key = [origin, String(whose ?? ''), ...list.map(x => x.toLowerCase()).sort()].join('\n'), at = toldFirst.get(key);
       for (const [k, t] of toldFirst) if (Date.now() - t > TELL_MS) toldFirst.delete(k);
       if (at !== undefined && Date.now() - at <= TELL_MS) { toldFirst.delete(key); return { told: true }; }
@@ -620,11 +646,16 @@ const COMMANDS = {
     if (far && clear) {
       // Only where something is allowed: on any other site the vault typed nothing, and the add-on's script has no business on its pages.
       if (!store.docs().some(x => x.sites?.includes(origin))) return { result: 'not_allowed', origin, why: `nothing of the owner's is allowed on ${origin}, so the vault typed nothing there and has nothing of its own to empty` };
+      // Only misses count, and a clear of a box the vault itself filled is always let through (once the misses were
+      // used up, the vault's own box could not be emptied either until the hour was out; third security read, 30 Dec).
+      // After the misses, the add-on is asked to empty only the very box the vault typed into (own): whether a box
+      // drawn in its place "holds that value" is the one thing a miss could tell, so that is not answered any more.
       if (!clearMisses.has(origin)) clearMisses.set(origin, []);
-      if (inHour(clearMisses.get(origin)) >= LOST_PER_HOUR) return { result: 'capped', origin, why: `${LOST_PER_HOUR} times in the last hour the cursor was in a box the vault had not filled, so no more clears are answered on this site until the hour is out. Tell the owner which box it is` };
+      const over = inHour(clearMisses.get(origin)) >= LOST_PER_HOUR, capped = { result: 'capped', origin, why: `${LOST_PER_HOUR} times in the last hour the cursor was in a box the vault had not filled, so until the hour is out a clear on this site empties only a box the vault itself typed into, and that was not one. Tell the owner which box it is` };
       const down = await chromeReady(); if (down) return down;
-      const r = await inChrome({ url: href, origin, clear: true, frames: store.frames(origin) }, { origin });
-      if (r.result === 'not_a_box') clearMisses.get(origin).push(Date.now());
+      if (over && !chrome.ownClear) return capped;   // an add-on from before can't be asked for its own box only
+      const r = await inChrome({ url: href, origin, clear: true, own: over || undefined, frames: store.frames(origin) }, { origin });
+      if (r.result === 'not_a_box') { if (over) return capped; clearMisses.get(origin).push(Date.now()); }
       return r;
     }
     if (!doc) throw new Error(USE);
@@ -709,7 +740,7 @@ const COMMANDS = {
         if (r.result !== 'filled') return { ...r, ...who };
         let moved = {};
         if (pays && t) {
-          paid.set(origin, Date.now()); saveUses();   // from here on a press on this site gets a second look (heldBack)
+          notePaid(origin);   // from here on a press on this site gets a second look (heldBack)
           // A form that sends itself on the last digit pays with no press at all, and nothing can stand before that.
           // It is at least said: to the agent, and in the log.
           await new Promise(y => setTimeout(y, 400)); const then = await t.loaded().catch(() => null);
@@ -798,7 +829,7 @@ const COMMANDS = {
     }
     // The stop ends only with a sign-in that went through as the owner's purchase: one that was capped, found no
     // login, or has to be asked again with an account pressed nothing, and the next press is still looked at twice.
-    if (pay && t.openedBy === undefined) { const r = await signInOn(t, origin, account); log({ caller, cmd: 'login', result: `a sign-in after a card was typed on this site, as ${sure}: ${r.result}`, origin }); if (r.result === 'signed_in' && sure === 'owner-asked-to-pay') { paid.delete(pay.site); saveUses(); } return r; }
+    if (pay && t.openedBy === undefined) { const r = await signInOn(t, origin, account); log({ caller, cmd: 'login', result: `a sign-in after a card was typed on this site, as ${sure}: ${r.result}`, origin }); if (r.result === 'signed_in' && sure === 'owner-asked-to-pay') endPaid(pay); return r; }
     // The page that opened this window can send it to another site at any moment, even while a password is being typed.
     // The sign-in is shared by all tabs, so it happens in a tab of the vault's own instead.
     if (t.openedBy !== undefined) return { result: 'own_tab_first', origin, why: `another page opened this window, so the vault types no password in it. Run vault open url=${origin}, then vault login on that new tab; once it says signed_in, close it, come back to this window, and pick the account (vault goto this window's address again if it still asks for a password)` };
@@ -1055,8 +1086,7 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
     }
     if (all > DOC_ALL_MAX) return { error: 'at most 60 MB in all for one document' };
     if (old && said && !out.length && !number) return { saved: true, replaced: false, kept: true, files: old.files.length, number: false, kept_number: !!old.number, category: kind.name, fields: kind.fields.map(f => f.name) };
-    const r = await store.addDoc({ name, whose: whose ?? '', until: until || (said && old?.until) || '', number, files: out, kind: said?.name });
-    if (number) store.markCard(r.entry, 'number', readsAsCard(number, paper));
+    const r = await store.addDoc({ name, whose: whose ?? '', until: until || (said && old?.until) || '', number, files: out, kind: said?.name, card: number ? readsAsCard(number, paper) : undefined });
     return { saved: true, replaced: r.replaced, files: out.length, number: !!number, kept_number: !number && !!r.entry.number, category: kind.name, fields: kind.fields.map(f => f.name) };   // kept: the number saved before stays with the new scan, and the owner is told
   }
 }
@@ -1064,7 +1094,7 @@ async function docsAdd(head, body, { byAgent = false } = {}) {
 // box, and the number typed into a text box. One decision: the scan shows the number anyway.
 // vault docs allow <site> off: no document goes there any more. Names are matched whole, and all of them or none.
 // check: only say what would be allowed, as it would be saved (for the window the owner is shown when an agent started it).
-function docsAllow(head, check = false) {
+async function docsAllow(head, check = false) {
   const origin = siteIn(String(head.site ?? ''), ALLOW_HTTP_LOCAL);
   if (!origin) return { error: 'give the site as https://host, then the documents: vault docs allow https://site.example "PAN card"' };
   if (head.off) return check ? { allowed: origin, documents: [], whose: [], kinds: [], lines: [] } : { stopped: store.stopDocs(origin), origin };
@@ -1082,7 +1112,14 @@ function docsAllow(head, check = false) {
     if ((found[0].sites || []).length >= 50 && !found[0].sites.includes(origin)) return { error: `"${name}" is allowed on 50 sites already: stop one first with vault docs allow <site> off` };
     const kind = store.kindOf(found[0]);
     if (!categoryName(kind.name)) return { error: `"${name}" is in a category Vault can't show you plainly, so nothing was allowed. vault categories lists them` };
-    ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); kinds.push(kind.name); if (store.itemPays(found[0])) pays = true;
+    // A number saved by an older Vault carries no note of whether it reads as a card's. It is looked at here, before
+    // the window is made, and the answer kept with it: "nobody looked" is not "no" (such a document was allowed the
+    // first time with no word about paying; Codex, 30 Dec). One that can't be read just now counts as a yes.
+    let unread = false;
+    if (found[0].number && typeof found[0].numberCard !== 'boolean') {
+      try { store.markCard(found[0], 'number', readsAsCard(await store.numberOf(found[0]), kind.name === 'Document')); found[0] = store.docs().find(x => x.id === found[0].id) || found[0]; } catch { unread = true; }
+    }
+    ids.push(found[0].id); said.push(found[0].name); theirs.push(found[0].whose); kinds.push(kind.name); if (unread || store.itemPays(found[0])) pays = true;
     // The item's line for Vault's window: its name, its category (and when an agent made that category), whose it is,
     // then every field by name, since allowing a card for its name allows its security code too; a field whose value
     // an agent saved says so, and one with nothing saved says that. Names only, each of them checked when it was made.

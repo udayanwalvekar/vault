@@ -40,10 +40,15 @@ export function toSave(type, raw, unseen) {
   return v && v.length <= 200 && !unseen.test(v) ? { value: v } : { error: 'one line of up to 200 characters, with nothing in it that can\'t be seen' };
 }
 // Does it read as a payment card's number: 12 to 19 digits (spaces and dashes aside) that carry a card number's check sum.
-export function cardLike(v) {
-  const n = String(v ?? '').replace(/[\s-]/g, ''); if (!/^\d{12,19}$/.test(n)) return false;
-  let sum = 0; for (let i = 0; i < n.length; i++) { let x = +n[n.length - 1 - i]; if (i % 2) { x *= 2; if (x > 9) x -= 9; } sum += x; }
-  return sum % 10 === 0;
+// The digits are read out of the value first: a number saved with dots or slashes between its groups, with a letter
+// after it or with words around it is a card number all the same (third security read, 30 Dec). Each run of digits
+// with only spaces, dots, dashes or slashes inside it is looked at by itself; min: the fewest digits that count.
+export function cardLike(v, min = 12) {
+  return (String(v ?? '').match(/\d(?:[\s.\/-]*\d)*/g) || []).some(run => {
+    const n = run.replace(/\D/g, ''); if (n.length < min || n.length > 19) return false;
+    let sum = 0; for (let i = 0; i < n.length; i++) { let x = +n[n.length - 1 - i]; if (i % 2) { x *= 2; if (x > 9) x -= 9; } sum += x; }
+    return sum % 10 === 0;
+  });
 }
 export const HINT = { number: '', text: '', date: 'DD-MM-YYYY', month: 'MM/YY' };
 

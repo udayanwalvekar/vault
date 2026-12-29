@@ -102,10 +102,13 @@ try {
   // Two lines for one site (two of its pages) are one site twice: the vault would refuse the whole list, so it stops here.
   const twiceSaid = await run(['how', '--from', twice], true);
   check('vault how --from with two lines for one site is refused before the Mac asks, and says which site', twiceSaid.code === 1 && /https:\/\/site\.example is in the list twice: say one thing about a site/.test(twiceSaid.out) && !/sudo|Saving how you sign in/.test(twiceSaid.out), twiceSaid.out.slice(0, 90));
-  // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it.
-  const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), byOwner = await run(allow, true);
-  check(`allowing a document, started by an agent: it ${touchId ? 'goes on to sudo, and says what the owner can run if no fingerprint came' : 'says to use a terminal (no Touch ID for sudo here)'}`,
-    (touchId ? /could not run sudo \(EPERM\)/.test(started.out) && /nothing was allowed/.test(started.out) : says(started, /only works in a terminal/)) && /in their own Terminal: vault docs allow https:\/\/site\.example "Passport"$/.test(started.out) && /could not run sudo \(EPERM\)/.test(byOwner.out), started.out.slice(0, 80));
+  // Allowing a document on a site is the other one an agent may start, when the owner's own request calls for it. Only
+  // the vault's plain "told" on a second run goes on to sudo: here no vault is running, so nothing is asked (30 Dec).
+  // The owner's own allow, typed without the agent's word, goes to sudo as always.
+  const allow = ['docs', 'allow', SITE, 'Passport', '--owner-asked'], started = await run(allow), inTerminal = await run(allow, true), byOwner = await run(allow.slice(0, 4), true);
+  check(`allowing a document, started by an agent, with no vault to say the owner was told: ${touchId ? 'nothing is asked, and it says what the owner can run' : 'says to use a terminal (no Touch ID for sudo here)'}; the owner's own allow goes to sudo`,
+    (touchId ? /did not answer whether the owner was told first/.test(started.out) && /nothing was asked of them/.test(started.out) && !/sudo/.test(started.out) : says(started, /only works in a terminal/)) && /in their own Terminal: vault docs allow https:\/\/site\.example "Passport"$/.test(started.out)
+    && /did not answer whether the owner was told first/.test(inTerminal.out) && !/sudo/.test(inTerminal.out) && /could not run sudo \(EPERM\)/.test(byOwner.out), `${started.out.slice(0, 80)} | ${byOwner.out.slice(0, 40)}`);
   // Saving a number the owner gave the agent goes to the vault itself, never to sudo.
   const viaStdin = await run(['docs', 'number', 'Passport', '--stdin']), asArg = await run(['docs', 'number', 'Passport', '12345']);
   check('saving a number from standard input asks nobody; a number given as an argument is turned away', /gateway not running/.test(viaStdin.out) && !refused(viaStdin) && !/sudo/.test(viaStdin.out) && asArg.code === 1 && /number takes one name/.test(asArg.out), viaStdin.out.slice(0, 60));

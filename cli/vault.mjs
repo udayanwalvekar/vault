@@ -39,8 +39,9 @@ For agents (the skill explains each step):
   vault fill in=chrome url=<the page> doc="PAN card"   the same in the owner's Chrome, into the box that has the cursor
   vault docs add "Passport" scan.pdf [--for <company>] [--until YYYY-MM-DD]   file a new document (no Touch ID)
   printf '%s' '<number>' | vault docs number "Passport" --stdin   save the number the owner gave you: only where none is saved AND the document is allowed on no site yet
-  vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it: their Mac asks
-                                                for their fingerprint (tell them first what it is for)
+  vault docs allow https://site.example "Passport" --owner-asked   when the owner's request calls for it. Run it twice: the
+                                                first run only answers what to tell them (tell_first), the same
+                                                line again brings up their fingerprint and Vault's window
   vault items                                   everything the owner saved that is not a login: documents, cards,
                                                 addresses..., each with its category and the names of its fields
   vault categories                              the categories, and what kind each field is
@@ -157,7 +158,7 @@ function mayAsk(args, asked = false, word = args[0]) {   // word: the command as
     + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet, of an item that is allowed on no site yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
     + (args[0] === 'frames' ? '\nAn agent never adds a frame. Give the owner the reply line of the answer that named the frame, as it is, and let them decide whether that address is their shop\'s payment company.' : '')
     + (args[0] === 'categories' ? '\nAn agent adds a category, or fields to one, with no Touch ID: vault categories add "<name>" "<field>" ... (without --pays; it is then marked as added by an agent, and counts as one that can pay until the owner says it cannot). Saying that one can pay or cannot, and removing one, are the owner\'s.' : '')
-    + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: tell them their Mac will ask for their fingerprint and what for, then add --owner-asked.' : ''));
+    + (args[0] === 'docs' && args[1] === 'allow' ? '\nIf the owner\'s own request calls for that document on that site: add --owner-asked and run the line twice. The first run only answers what to tell them (tell_first) and shows nothing; the same line again brings up their fingerprint and Vault\'s window.' : ''));
   return false;
 }
 
@@ -369,7 +370,7 @@ async function docsCommand([action, ...args], word = 'docs') {
     + '       vault docs add "PAN card" <file> [more files] [--for <company>] [--until YYYY-MM-DD] [--number] [--replace]\n'
     + '       vault docs open "PAN card" [--for <company>]\n'
     + '       vault docs number ["PAN card"] [--for <company>]   (no name: every document that has no number yet)\n'
-    + '       printf \'%s\' \'<number>\' | vault docs number "PAN card" --stdin   (an agent, for a document that has none)\n'
+    + '       printf \'%s\' \'<number>\' | vault docs number "PAN card" --stdin   (an agent, for a document that has none and is allowed on no site yet)\n'
     + '       vault docs allow https://site.example "PAN card" ["Passport" ...] [--for <company>]   (or: off)\n'
     + '       vault docs remove "PAN card" [--for <company>]';
   const bad = m => { console.error((m ? 'vault: ' + m + '\n' : '') + usage); return 1; };
@@ -407,6 +408,9 @@ async function docsCommand([action, ...args], word = 'docs') {
     if (flags.asked && names.join() !== 'off') {
       const t = await ask({ cmd: 'docs', action: 'asking', caller: process.env.VAULT_CALLER || `pid ${process.ppid}`, site, names: names.join('\n'), whose: flags.for });   // one name a line: a request holds plain words only
       if (t && t.told === false) { console.log(JSON.stringify({ result: 'tell_first', say_first: t.say_first, why: 'Nothing was asked of the owner yet, and nothing is on their screen. Write the say_first line to them now, as it is, as a message of your own. Then run this same line once more, within ten minutes: that run brings up their fingerprint prompt and Vault\'s window' })); return 0; }
+      // Only a plain "told" from the vault, on the second run, goes on to the fingerprint. No answer, an error, or the
+      // answer of a vault from before this rule (it lists the documents instead) ends here, with nothing on their screen.
+      if (!t || t.told !== true) { console.error('vault: ' + (t?.error ? clean(t.error) : `the vault did not answer whether the owner was told first (it is not running, or it is an older one that is still updating), so nothing was asked of them and nothing is on their screen. Try again in a minute${APP ? ', or: vault repair' : ''}. ${byHand}`)); return 1; }
     }
     const code = owner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
     // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).

@@ -568,27 +568,27 @@ export async function enterCode(tab, store, { origin, username }, { allowHttpLoc
 // Kept the same as fill() in addon/page.js, which does this in the owner's Chrome.
 // Which one choice of a dropdown is the saved value: that option, or null when none is, or when it can't be told.
 // What a choice shows (its label) counts first; its value only when nothing shown fits, and never against it: when the
-// words say one choice and a value says another, none is picked. A month asked for alone (how.month) goes by its place
-// in a list of all twelve, numbered from 0 or from 1, whatever language the names are in (a French list numbered from 0
-// has "Septembre" under the value 8: by value alone August became September; review, 29 Dec), unless what that choice
-// shows names another month; in any other list a month goes only by what the choice shows. The numbering is read off the
-// whole list, the choices that are switched off included, and what is left is never numbered afresh: 0 to 11, 1 to 12,
-// or 0 to 12 (a numbered first line that is no month, then January at 1; with December switched off that list once
-// read as 0 to 11, and August became July). A choice that is switched off, by itself or with its group, is not
-// picked. The same text is in addon/page.js.
+// words say one choice and a value says another, none is picked.
+// A month asked for alone (how.month) is picked only when the choice itself says which month it is: what it shows
+// holds that month's number or its English name (and names no other month), or, when what it shows names no month, its
+// value is that month's English name. Never by its place in the list, and never by a number that is only its value: a
+// list numbered from 0 has the next month under that number, and every way of reading the numbering off the list
+// picked a neighbour month for some list (August became September, then July; reviews of 29 and 30 Dec). In a list
+// that shows a "0" the numbers shown count from nought, so they name nothing either. A list in which no choice says
+// its month this way is answered 'unsure': it would have to be read by position alone, and that is the owner's to pick.
+// A choice that is switched off, by itself or with its group, is not picked. The same text is in addon/page.js.
 export const CHOICE = `(sel, how) => {
   const norm = v => String(v).replace(/\\s+/g, ' ').trim().toLowerCase(), words = t => norm(t).split(/[^a-z0-9]+/).filter(Boolean), picks = how.picks.map(norm);
   const off = o => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled), all = [...sel.options], live = all.filter(o => !off(o));
   const shows = o => picks.includes(norm(o.label)) || (!!how.loose && words(o.label).length > 0 && words(o.label).every(w => picks.includes(w)));
   if (how.month) {
-    const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
-    const nums = all.filter(o => /^\\d{1,2}$/.test(o.value.trim())), vals = nums.map(o => Number(o.value)), run = (a, b) => vals.length === b - a + 1 && vals.every((v, i) => v === a + i);
-    const base = run(0, 11) ? 0 : run(1, 12) || run(0, 12) ? 1 : -1;
-    if (base >= 0) {
-      const o = nums.find(x => Number(x.value) === how.month - 1 + base), said = words(o.label).flatMap(w => /^\\d{1,2}$/.test(w) ? [Number(w)] : [names.findIndex(n => n === w || n.slice(0, 3) === w) + 1].filter(Boolean));
-      return !off(o) && said.every(m => m === how.month) ? o : null;
-    }
-    const by = live.filter(shows); return by.length === 1 ? by[0] : null;
+    const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'], named = w => names.findIndex(n => n === w || n.slice(0, 3) === w) + 1;
+    const nought = all.some(o => words(o.label).some(w => /^0{1,2}$/.test(w)));
+    const says = o => words(o.label).flatMap(w => /^\\d{1,2}$/.test(w) ? [nought ? -1 : Number(w)] : [named(w)].filter(Boolean)), byValue = o => !says(o).length && named(norm(o.value)) === how.month;
+    const by = live.filter(o => says(o).length && says(o).every(m => m === how.month));
+    if (by.length) return by.length === 1 ? by[0] : null;
+    const valued = live.filter(byValue); if (valued.length) return valued.length === 1 ? valued[0] : null;
+    return all.some(o => says(o).some(m => m > 0) || named(norm(o.value))) ? null : 'unsure';
   }
   const shown = live.filter(shows), valued = live.filter(o => picks.includes(norm(o.value)));
   if (shown.length === 1) return valued.every(o => o === shown[0]) ? shown[0] : null;
@@ -624,7 +624,7 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
   const norm = v => String(v).replace(/\\s+/g, ' ').trim().toLowerCase(), key = how.kind === 'text' ? norm : how.kind === 'date' ? v => String(v).replace(/\\D/g, '') : v => String(v).replace(/[^a-z0-9]/gi, '').toLowerCase();
   const set = (el, v) => { Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, v); for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true })); };
   const method = f && of('method') === 'get' ? Element.prototype.getAttribute.call(f, 'method') : undefined, asItWas = () => { if (method === null) Element.prototype.removeAttribute.call(f, 'method'); else if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', method); };
-  if (drop) { const fit = (${CHOICE})(this, how); if (!fit) return 'lost';
+  if (drop) { const fit = (${CHOICE})(this, how); if (!fit || fit === 'unsure') return fit || 'lost';
     const index = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex'), was = index.get.call(this), old = this.options[was] || null, pick = i => { index.set.call(this, i); for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); };
     // What the pick is meant to be, in its own words and value, noted before the page hears of it: a page can put its
     // own choice back at once, or rewrite the picked choice in place ("Aug" made "Sep" under the same choice).
@@ -632,7 +632,8 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
     if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
     this.focus(); pick(fit.index);
     const now = this.isConnected ? this.options[index.get.call(this)] : null;
-    if (now && now.label === want[0] && now.value === want[1] && !now.disabled && !this.matches(':disabled')) return JSON.stringify({ ok: 1, was: before, box: marked });   // was: the choice before (where it stood, its words, its value), so clear=yes can put that very one back
+    // (still switched on after the page heard of it, its group too: a page can switch the group off as it is picked)
+    if (now && now.label === want[0] && now.value === want[1] && !now.disabled && !(now.parentElement instanceof HTMLOptGroupElement && now.parentElement.disabled) && !this.matches(':disabled')) return JSON.stringify({ ok: 1, was: before, box: marked });   // was: the choice before (where it stood, its words, its value), so clear=yes can put that very one back
     if (this.isConnected) { const back = old && [...this.options].includes(old) ? old.index : -1; if (index.get.call(this) !== back) pick(back); }
     asItWas(); return 'lost'; }
   if (dated) { const was = this.value; if (method !== undefined) Element.prototype.setAttribute.call(f, 'method', 'post');
@@ -648,6 +649,8 @@ const VALUE = `function (s, origin, until, look, how) { if (Date.now() > until) 
   for (const el of new Set([...boxes, ...document.querySelectorAll('input, textarea')])) { const old = was.get(el) ?? ''; if (el.value !== old && (el === this || key(el.value).includes(key(s)))) set(el, old); }
   asItWas();
   return 'lost'; }`;
+// A list of months that would have to be read by position: said in words of its own, the same in both browsers.
+export const UNSURE = 'the choices of that dropdown do not say which month each one is: none shows a month\'s number or its English name. The vault never picks a month by its place in a list (a list can count from 0, and the neighbour month would be picked), so nothing was picked. Picking it for the owner is not possible here: tell them that this one choice on the form is theirs to make';
 const FRAME = 'that box sits in a frame inside the page, which may belong to someone else. The vault only types into a box of the page itself';
 // What each word from the page means for the agent, for a document's number. Shared with the owner's Chrome (gateway/server.mjs).
 export const NUMBER_SAYS = {
@@ -660,6 +663,7 @@ export const NUMBER_SAYS = {
   elsewhere: ['not_a_box', 'that box sits in a form that sends to another site, so nothing was typed'],
   elsebox: ['not_taken', 'that box is one the page marks for something else than this field (its own autofill word says so), so nothing was typed. Point at the right box, then try again'],
   lost: ['not_taken', 'that box did not take the number, and nothing of it is left on the page. It may not be the box for it, or the form may want it as the owner wrote it (as=saved types it exactly as saved)'],
+  unsure: ['not_taken', UNSURE],
   late: ['not_taken', 'the page was too busy to take the number in time; nothing was typed. Try once more'],
   gone: ['wrong_page', 'the page changed while the vault looked at that box. Run vault see again, then try once more'],
 };

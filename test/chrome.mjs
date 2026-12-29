@@ -6,7 +6,7 @@
 //   Part 7 is vault fill in=chrome: a document's number typed into the box that has the cursor, on a page that is open there.
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -26,7 +26,7 @@ const PART = process.env.PART || '', part = n => !PART || PART === String(n), po
 const names = ['plain', 'two', 'spa', 'trap', 'show', 'frame', 'code', 'inject', 'getform', 'redraw', 'totp', 'choose', 'digits', 'codeaway', 'totpwrong', 'samepage', 'otherform', 'ghost', 'puzzle', 'box', 'slide'];
 const ports = Object.fromEntries(names.map((n, i) => [n, port(i)])), LINE = port(30), DEBUG = port(31);
 const B32 = n => [...randomBytes(n)].map(b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b & 31]).join('');
-const FRESH = 25000, PAYS = 26;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20; more here, since one check below needs several tries)
+const FRESH = 25000, PAYS = 28;   // part 7: how long a card may be typed in Chrome after the owner's yes (15 minutes on a real vault), and how many of its values an hour (20; more here, since one check below needs several tries)
 const TOTP_KEY = B32(32), SESSION = randomBytes(24).toString('hex'), SOCK = join(homedir(), `.avtc-${process.pid}.sock`);
 const env = { ...process.env, VAULT_DIR: DIR, VAULT_SOCK: SOCK, VAULT_ALLOW_HTTP_LOCAL: '1', VAULT_CODES_PORT: String(port(32)), VAULT_CHROME_PORT: String(LINE), VAULT_PAY_FRESH_MS: String(FRESH), VAULT_PAYS_IN_CHROME_PER_HOUR: String(PAYS) };
 const NUMBERS = [];   // the made-up document numbers of part 7: none may turn up in a reply, the log or the gateway's output
@@ -520,24 +520,40 @@ try {
   const thief = JSON.parse(await inWorld(D.origin + '/cardframe', '() => globalThis.heard'));
   check('a frame that took the cursor after the look is asked first, with no value, and refuses for itself: it is never handed the value, and nothing is typed in it', stolen.result === 'not_a_box' && stolen.frame === D.origin && thief.some(h => h[0] === 'framed') && !JSON.stringify(thief).includes(CARDNO) && JSON.stringify([...D.saw]) === sawBD, `${staged.join('; ')}; that frame was asked ${thief.filter(h => h[0] === 'framed').length} time(s); the value among it: ${JSON.stringify(thief).includes(CARDNO)}`);
   // Dropdowns in Chrome go by the same rules as in the vault's own browser (the two copies of that text are held
-  // together here): a month list numbered from 0 in French is picked by place; a pick the page takes back, a choice in
-  // a group that is switched off and a list that takes several are left alone. And clear=yes puts back the choice
+  // together here): a month is picked by the English name a choice shows, whatever number its value is (a list numbered
+  // from 0), and a list that would have to be read by position (French names over numbers) is declined in words of its
+  // own; a pick the page takes back, a choice in a group that is switched off and a list that takes several are left alone. And clear=yes puts back the choice
   // that was really there, or says that the page did not let go.
   admin(['docs', 'set', 'Home', 'me', 'city'], 'Pune'); yes();
-  const pageJs = readFileSync(join(ROOT, 'addon/page.js'), 'utf8'), { MARKED } = await import('../gateway/fill.mjs');
+  const pageJs = readFileSync(join(ROOT, 'addon/page.js'), 'utf8'), { MARKED, UNSURE } = await import('../gateway/fill.mjs');
   check('the add-on\'s rules for a dropdown\'s choice and for what a box says it is for are the gateway\'s own text', pageJs.includes('const choiceOf = ' + CHOICE + ';') && pageJs.includes('const markedAs = ' + MARKED + ';'));
   const drops = await open(A.origin + '/drops'), dropIn = async (n, item, field, more = {}) => { await inTab(drops, js => js(`document.querySelector('[name=${n}]').focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/drops', item, field, ...more })).result; };
-  const dropNow = () => inTab(drops, js => js(`['fr', 'back', 'grp', 'multi', 'ship', 'none', 'hold'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`));
-  const picked7 = [await dropIn('fr', 'My card', 'expiry', { as: 'MM' }), await dropIn('back', 'My card', 'expiry', { as: 'MM' }), await dropIn('grp', 'My card', 'expiry', { as: 'MM' }), await dropIn('multi', 'My card', 'expiry', { as: 'MM' }), await dropIn('ship', 'Home', 'city'), await dropIn('none', 'Home', 'city'), await dropIn('hold', 'Home', 'city')], nowIn = await dropNow();
+  const dropNow = () => inTab(drops, js => js(`['en0', 'back', 'grp', 'multi', 'ship', 'none', 'hold'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`));
+  const picked7 = [await dropIn('en0', 'My card', 'expiry', { as: 'MM' }), await dropIn('back', 'My card', 'expiry', { as: 'MM' }), await dropIn('grp', 'My card', 'expiry', { as: 'MM' }), await dropIn('multi', 'My card', 'expiry', { as: 'MM' }), await dropIn('ship', 'Home', 'city'), await dropIn('none', 'Home', 'city'), await dropIn('hold', 'Home', 'city')], nowIn = await dropNow();
   // And the second list's: a choice the page rewrites in place, and a list that gets a new choice in front after the
   // vault's pick (clear=yes still puts back the very choice that was there). (A list switched off by its fieldset can't
   // have the cursor in a real browser, so that case is tried in the vault's own browser only: test/items.mjs.)
   const more7 = [await dropIn('rew', 'My card', 'expiry', { as: 'MM' }), await dropIn('grow', 'Home', 'city')], grown = await inTab(drops, js => js(`document.querySelector('[name=grow]').value + '|' + document.querySelector('[name=rew]').value`));
   const unpick = async n => { await inTab(drops, js => js(`document.querySelector('[name=${n}]').focus()`)); return (await call('fill', { in: 'chrome', url: A.origin + '/drops', clear: 'yes' })).result; }, unpicked7 = [await unpick('ship'), await unpick('none'), await unpick('hold')], thenIn = await dropNow(), ungrown = await unpick('grow'), grownBack = await inTab(drops, js => js(`document.querySelector('[name=grow]').value`));
   check('in Chrome too: a pick the page rewrites in place is not called filled; and clear=yes puts back the very choice that was there though the page added one in front', more7.join() === 'not_taken,filled' && grown === 'Pune|' && ungrown === 'cleared' && grownBack === 'Goa', `${more7} "${grown}" -> ${ungrown} "${grownBack}"`);
-  check('in Chrome too: a month list numbered from 0 is picked by place; a pick taken back, a choice in a switched-off group and a list of several are left alone; clear=yes puts back the choice that was really there, and says when the page did not let go', picked7.join() === 'filled,not_taken,not_taken,not_a_box,filled,filled,filled' && nowIn === `${Number(EXP.slice(0, 2)) - 1}||||Pune|Pune|Pune`
+  check('in Chrome too: a month is picked by the English name its choice shows, over a list numbered from 0; a pick taken back, a choice in a switched-off group and a list of several are left alone; clear=yes puts back the choice that was really there, and says when the page did not let go', picked7.join() === 'filled,not_taken,not_taken,not_a_box,filled,filled,filled' && nowIn === `${Number(EXP.slice(0, 2)) - 1}||||Pune|Pune|Pune`
     && unpicked7.join() === 'cleared,cleared,failed' && thenIn === `${Number(EXP.slice(0, 2)) - 1}||||Goa||Pune`, `${picked7} "${nowIn}" -> ${unpicked7} "${thenIn}"`);
+  // Codex, 30 Dec, in Chrome as in the vault's own browser: a French list numbered from 0 is declined, never read by
+  // position; a choice whose group the page switches off as it is picked is not called filled; and when the page
+  // renamed the choice that was there before, in place, a clear does not take another choice for it: it says failed.
+  await inTab(drops, js => js(`document.querySelector('[name=fr]').focus()`)); yes(); const frSaid = await call('fill', { in: 'chrome', url: A.origin + '/drops', item: 'My card', field: 'expiry', as: 'MM' });
+  const more30 = [await dropIn('offgrp', 'Home', 'city'), await dropIn('ren', 'Home', 'city')], unRen = await unpick('ren'), now30 = await inTab(drops, js => js(`['fr', 'offgrp', 'ren'].map(n => document.querySelector('[name=' + n + ']').value).join('|')`));
+  check('in Chrome too: a list of months that would have to be read by position is declined in its own words; a choice whose group is switched off as it is picked is not called filled; a clear after the page renamed the old choice in place says failed', frSaid.result === 'not_taken' && frSaid.why === UNSURE && more30.join() === 'not_taken,filled' && unRen === 'failed' && now30 === '||Pune', `${frSaid.result} ${more30} -> ${unRen} "${now30}"`);
   await local('/json/close/' + drops.id);
+  // A box that was on the page when the vault typed is never "the vault's box, drawn again", whatever it holds: the
+  // page takes the vault's box away, the one beside it holds the same thing, and a clear with the cursor there empties
+  // nothing; nor does leaving the page. Told apart by their ids only (no name, no form), and by the web's word for
+  // them under one name. (Codex, 30 Dec: both were emptied.)
+  const twins = await open(A.origin + '/twins'), twinFill = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: A.origin + '/twins', item: 'Home', field: 'city' })).result; }, twinClear = async sel => { await click(twins, sel); return (await call('fill', { in: 'chrome', url: A.origin + '/twins', clear: 'yes' })).result; };
+  const twinFilled = [await twinFill('#first'), await twinFill('[autocomplete=address-level2]')]; await inTab(twins, js => js(`second.value = first.value; document.querySelector('[autocomplete=address-level1]').value = first.value; first.remove(); document.querySelector('[autocomplete=address-level2]').remove(); 0`));
+  const twinCleared = [await twinClear('#second'), await twinClear('[autocomplete=address-level1]')]; await inTab(twins, js => js(`dispatchEvent(new Event('pagehide')); 0`)); const twinsNow = await holds(twins);
+  check('a box that was on the page when the vault typed is never taken for the vault\'s box drawn again: with the vault\'s box gone and the same thing in the box beside it, a clear there empties nothing, and neither does leaving the page', twinFilled.join() === 'filled,filled' && twinCleared.join() === 'not_a_box,not_a_box' && twinsNow === 'Pune|Pune', `${twinFilled} -> ${twinCleared} "${twinsNow}"`);
+  await local('/json/close/' + twins.id);
   // clear=yes on a site where nothing is allowed: refused before the add-on is asked anything.
   const neverAllowed = await call('fill', { in: 'chrome', url: 'https://never.site.example/form', clear: 'yes' });
   check('clear=yes on a site where nothing of the owner\'s is allowed is refused at once', neverAllowed.result === 'not_allowed' && /nothing of the owner's is allowed on https:\/\/never\.site\.example/.test(neverAllowed.why), neverAllowed.result);
@@ -567,6 +583,19 @@ try {
   const echo7 = await open(A.origin + '/echo'), guesses = []; await until(() => call('browser').then(b => b.browsers?.some(x => x.in === 'chrome' && x.open)), 40000);
   for (let i = 0; i < 6; i++) { await click(echo7, '[name=id]'); guesses.push((await call('fill', { in: 'chrome', url: A.origin + '/echo', clear: 'yes' })).result); }
   check('clear=yes on boxes the vault did not fill is answered five times an hour on a site, then no more', guesses.join() === 'not_a_box,not_a_box,not_a_box,not_a_box,not_a_box,capped', guesses.join());
+  // After those misses a box the vault itself filled is still emptied, and that is not counted (third security read,
+  // 30 Dec: it was refused too until the hour was out). What is not answered any more is whether a box drawn in its
+  // place holds the same thing: only the vault's very own box is emptied then.
+  await click(echo7, '[name=id]'); const typedAfter = (await call('fill', { in: 'chrome', url: A.origin + '/echo', item: 'Home', field: 'city' })).result, ownCleared = (await call('fill', { in: 'chrome', url: A.origin + '/echo', clear: 'yes' })).result, echoEmpty = await holds(echo7);
+  await click(echo7, '[name=id]'); const typedOnce = (await call('fill', { in: 'chrome', url: A.origin + '/echo', item: 'Home', field: 'city' })).result; await inTab(echo7, js => js(`(o => { const fresh = o.cloneNode(); fresh.value = o.value; o.replaceWith(fresh); })(document.querySelector('[name=id]')); 0`));
+  await click(echo7, '[name=id]'); const drawnAfter = await call('fill', { in: 'chrome', url: A.origin + '/echo', clear: 'yes' }), drawnHolds = await holds(echo7);
+  check('after the misses a clear still empties a box the vault itself filled, uncounted; a box drawn in its place is not answered for any more', typedAfter === 'filled' && ownCleared === 'cleared' && echoEmpty === '' && typedOnce === 'filled' && drawnAfter.result === 'capped' && /empties only a box the vault itself typed into/.test(drawnAfter.why) && drawnHolds === 'Pune', `${typedAfter} -> ${ownCleared} "${echoEmpty}"; drawn again: ${drawnAfter.result} "${drawnHolds}"`);
+  // The file of counts and of where a card was typed is written beside the old one and swapped in, so it is never half
+  // written; and one that is there but can't be read is said and counted as a full hour, never read as an empty one.
+  const usesFile = join(DIR, 'uses.json'), usesWhole = (() => { try { return Array.isArray(JSON.parse(readFileSync(usesFile, 'utf8')).numbers) && !existsSync(usesFile + '.new'); } catch { return false; } })();
+  gw.kill('SIGTERM'); await new Promise(y => gw.on('exit', y)); writeFileSync(usesFile, '{"numbers":[17'); await startGateway();
+  const afterBad = await call('fill', { in: 'chrome', url: A.origin + '/echo', item: 'Home', field: 'city' }), saidBad = readFileSync(join(DIR, 'log.jsonl'), 'utf8').includes('is there but could not be read');
+  check('the record of the hour\'s counts is written whole or not at all; one that can\'t be read is said in the log and counted as a full hour, not as nothing', usesWhole && afterBad.result === 'capped' && saidBad, `whole: ${usesWhole}; after an unreadable one: ${afterBad.result}; said: ${saidBad}`);
   }
   await shut();
 

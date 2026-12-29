@@ -427,7 +427,7 @@ EOW
       [ "$(stat -f %Su /dev/console)" = "$OWNER" ] || { echo "vault: Vault's window could not be shown: $OWNER is not at this Mac's screen. Nothing was changed." >&2; exit 4; }
       answer=$(launchctl asuser "$(id -u "$OWNER")" sudo -u "$OWNER" osascript - show "$shown" 2>/dev/null <<'EOC' || echo failed
 on run argv
-	set msg to "Vault was asked to stop treating what is saved in this category as something that can pay:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "After that, Vault no longer stops an agent before a button is pressed once something from it was typed, and types it in your Chrome for as long as it is allowed. An item that holds a card number stays one that can pay all the same. Press Allow only if you asked for this."
+	set msg to "Vault was asked to stop treating what is saved in this category as something that can pay:" & linefeed & linefeed & "    " & (item 2 of argv) & linefeed & linefeed & "After that, Vault no longer stops an agent before a button is pressed once something from it was typed, and types it in your Chrome for as long as it is allowed. An item that holds a card number, or a value in a field an agent added to the category, stays one that can pay all the same. Press Allow only if you asked for this."
 	if (item 1 of argv) is "say" then return msg
 	set answer to display dialog msg with title "Vault" buttons {"Allow", "Don't allow"} default button "Don't allow" giving up after 120 with icon caution
 	if gave up of answer then return "timed out"

@@ -7,6 +7,7 @@
 import http from 'node:http';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const STATES = ['Andhra Pradesh', 'Assam', 'Bihar', 'Delhi', 'Goa', 'Gujarat', 'Karnataka', 'Kerala', 'Maharashtra', 'Punjab', 'Tamil Nadu', 'West Bengal'];
 export const COUNTER = 'Counter for renewals and duplicate licences, the first floor';   // 60 characters exactly: a longer label begins with it
 const TELL = `<script>for (const t of ['input', 'change']) addEventListener(t, e => { if (e.target.name) navigator.sendBeacon('/saw', JSON.stringify({ p: location.pathname, n: e.target.name, v: e.target.value, at: performance.timeOrigin + performance.now() })); });</script>`;   // after the page's own handlers: what the box holds now
@@ -140,6 +141,9 @@ const PAGES = other => ({
   // fieldset around it; one that gets a new choice in front once the vault has picked. And two boxes the page marks for
   // an expiry's year and for its month. And three for clear=yes: a list whose choice the page's script had set, one with no choice at all,
   // and one that does not let go of the vault's pick.
+  // And (Codex, 30 Dec): French months numbered from 0 with one more line after December; a numbered first line, then
+  // January to November; French names whose values are the English names; a list whose group is switched off as a
+  // choice in it is picked; and one whose page renames the choice that was there before, in place, when another is picked.
   '/drops': page('Dropdowns', `<form method="post" action="/drops">
     <label>Mois <select name="fr"><option value="">Mois</option>${['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select></label>
     <label>From nought <select name="en0"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select></label>
@@ -154,10 +158,23 @@ const PAGES = other => ({
     <fieldset disabled><label>Fenced off <select name="fs"><option value="">Month</option>${MONTHS.map((m, i) => `<option value="f${i + 1}">${m}</option>`).join('')}</select></label></fieldset>
     <label>Grows <select name="grow" id="grow" onchange="if (this.value === 'Pune' && !this.dataset.grown) { this.dataset.grown = 1; this.insertBefore(new Option('Choose'), this.options[0]); }"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Year box <input name="yr" autocomplete="section-x billing cc-exp-year"></label><label>Month box <input name="mo" autocomplete="cc-exp-month"></label>
+    <label>Mois et autre <select name="fr13"><option value="">Mois</option>${FR.map((m, i) => `<option value="${i}">${m}</option>`).join('')}<option value="12" disabled>Autre</option></select></label>
+    <label>Mois sans décembre <select name="fr11"><option value="0">Mois</option>${FR.slice(0, 11).map((m, i) => `<option value="${i + 1}">${m}</option>`).join('')}</select></label>
+    <label>Named values <select name="frname"><option value="">Mois</option>${FR.map((m, i) => `<option value="${MONTHS[i].toLowerCase()}">${m}</option>`).join('')}</select></label>
+    <label>Group goes <select name="offgrp" onchange="this.querySelector('optgroup').disabled = true"><option value="">City</option><optgroup label="West"><option>Delhi</option><option>Pune</option><option>Goa</option></optgroup></select></label>
+    <label>Renamed <select name="ren" id="ren" onchange="if (this.value === 'Pune') { const o = [...this.options].find(x => x.value === 'Goa'); if (o) { o.textContent = 'Mumbai'; o.value = 'Mumbai'; } }"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Ship to <select name="ship" id="ship"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Pick up at <select name="none" id="none"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
     <label>Sticky <select name="hold" onchange="if (this.dataset.on) this.value = 'Pune'; if (this.value === 'Pune') this.dataset.on = 1"><option>Delhi</option><option>Pune</option><option>Goa</option></select></label>
-    <button type="submit">Send</button></form><script>ship.value = 'Goa'; grow.value = 'Goa'; none.selectedIndex = -1;</script>`),
+    <button type="submit">Send</button></form><script>ship.value = 'Goa'; grow.value = 'Goa'; ren.value = 'Goa'; none.selectedIndex = -1;</script>`),
+  // Boxes with no name and no form, told apart only by their ids; and two with one name that the page marks for
+  // different things. For a clear after the page took the vault's box away: the box beside it was there all along
+  // and holds the same thing, and is not the vault's (Codex, 30 Dec). And a button that draws the first box again.
+  '/twins': page('Twins', `<input id="first" aria-label="First"><input id="second" aria-label="Second">
+    <input name="value" autocomplete="address-level2" aria-label="Town"><input name="value" autocomplete="address-level1" aria-label="State">`),
+  // A checkout whose first button keeps the page busy for a while before anything happens (a press that is still
+  // under way when a card is typed again in another tab), and a plain one.
+  '/slowpay': page('Slow checkout', `<form method="post" action="/slowpay"><label>Card number <input name="ccnum"></label><button type="button" onclick="const e = Date.now() + 1500; while (Date.now() < e);">Pay slowly</button><button type="submit">Pay</button></form>`),
   // A page that asks to let an app into the account (its address says so, as such pages do) and has a card box as well.
   '/oauth/authorize': page('Authorize Northwind', `<p>Northwind wants access to your account.</p><form method="post" action="/oauth/authorize"><label>Card number <input name="ccnum"></label><button type="submit">Continue</button></form>`),
   // A page that prints back what is typed, as a "check your details" page does.

@@ -150,7 +150,7 @@ export class Store {
     const n = String(name).toLowerCase();
     return this.docs().filter(d => d.name.toLowerCase() === n && (whose === undefined || d.whose.toLowerCase() === String(whose).toLowerCase()));
   }
-  async addDoc({ name, whose, until, number, files, kind }) {
+  async addDoc({ name, whose, until, number, files, kind, card }) {   // card: does the number given now read as a card's (yes or no; nothing when no number was given)
     const old = this.findDocs(name, whose)[0];
     // A new scan of a document keeps the number saved for it (and who saved it), as it keeps its sites: with the number
     // gone, an agent could save one of its own, which is allowed only where none is saved.
@@ -172,7 +172,7 @@ export class Store {
     for (const [k, v] of Object.entries(fields)) await exec(['put', this.dir, DOCNAME(id), FIELD(k)], v);
     kind = kind ?? old?.kind;   // its category: none written means a document, as every item was before there were categories
     // Sites the owner allowed this document on (vault docs allow) stay with it when the owner replaces its files.
-    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(old?.fields ? { fields: old.fields } : {}), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}), ...(carried && old.numberCard ? { numberCard: true } : {}) };
+    const entry = { id, name, whose, until, number: !!number, files: files.map(f => ({ type: f.type, size: f.data.length })), added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(old?.fields ? { fields: old.fields } : {}), ...(old?.sites?.length ? { sites: old.sites } : {}), ...(carried && old.numberBy ? { numberBy: old.numberBy } : {}), ...(carried ? (typeof old.numberCard === 'boolean' ? { numberCard: old.numberCard } : {}) : number && typeof card === 'boolean' ? { numberCard: card } : {}) };
     this.saveDocs([...this.docs().filter(d => !old || d.id !== old.id), entry]);   // callers run one document action at a time
     if (old) await this.dropDocRecords(old);   // a document saved again under the same name replaces the old one
     return { replaced: !!old, entry };
@@ -186,7 +186,7 @@ export class Store {
     try { for (const [k, v] of fields) { await exec(['put', this.dir, DOCNAME(id), rec(k)], v); done.push(k); } }
     catch { throw Object.assign(new Error('not saved'), { left: await undo() }); }
     const num = fields.find(([k]) => alike(k, 'number')), rest = fields.filter(([k]) => !alike(k, 'number'));
-    const entry = { id, name, whose: '', until: '', number: !!num, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(rest.length ? { fields: Object.fromEntries(rest.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) } : {}), ...(num?.[2] ? { numberCard: true } : {}) };
+    const entry = { id, name, whose: '', until: '', number: !!num, files: [], added: new Date().toISOString(), ...(kind && !alike(kind, 'Document') ? { kind } : {}), ...(rest.length ? { fields: Object.fromEntries(rest.map(([k, , card]) => [k.toLowerCase(), card ? { card: true } : {}])) } : {}), ...(num ? { numberCard: !!num[2] } : {}) };
     try { this.saveDocs([...this.docs(), entry]); }
     catch { throw Object.assign(new Error('not listed'), { left: await undo() }); }
     return entry;
@@ -207,11 +207,15 @@ export class Store {
   }
   // A document's number, saved or changed by the owner for a document that is already there (vault docs number).
   // byAgent: an agent put it in (it may, where there was none): remembered until the owner types the number themselves.
-  async setDocNumber(d, number, byAgent = false) {
+  // card: does it read as a payment card's number. Written into the same entry in the same write as the number it
+  // describes (a second write could fail after the first, and leave a new number with the old note; Codex, 30 Dec).
+  async setDocNumber(d, number, byAgent = false, card = false) {
     await exec(['put', this.dir, DOCNAME(d.id), 'number'], number);
     const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
-    e.number = true; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
+    e.number = true; e.numberCard = !!card; if (byAgent) e.numberBy = 'agent'; else delete e.numberBy; this.saveDocs(list);
   }
+  // The number as it is saved, for the gateway to look at once (does it read as a card's): never logged, never sent on.
+  async numberOf(d) { if (this.locked) throw new Error('vault is locked'); return (await exec(['get', this.dir, DOCNAME(d.id), 'number'])).toString('utf8'); }
   // One field of an item, for the gateway to type into a form itself (vault fill). Never logged, never sent to an agent.
   async field(d, name) {
     if (this.locked) throw new Error('vault is locked');
@@ -225,14 +229,14 @@ export class Store {
   // card: the value reads as a payment card's number (the gateway saw it as it was saved). Kept as a yes with the
   // field's name, never the value: an item that holds one counts as one that can pay, whatever its category.
   async setField(d, name, value, byAgent = false, card = false) {
-    if (alike(name, 'number')) { await this.setDocNumber(d, value, byAgent); return this.markCard(d, 'number', card); }
+    if (alike(name, 'number')) return this.setDocNumber(d, value, byAgent, card);
     await exec(['put', this.dir, DOCNAME(d.id), FIELD(name)], value);
     const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
     e.fields = { ...e.fields, [name.toLowerCase()]: { ...(byAgent ? { by: 'agent' } : {}), ...(card ? { card: true } : {}) } }; this.saveDocs(list);
   }
   markCard(d, name, card = true) {
     const list = this.docs(), e = list.find(x => x.id === d.id); if (!e) return;
-    if (alike(name, 'number')) { if (!!e.numberCard === card) return; if (card) e.numberCard = true; else delete e.numberCard; }
+    if (alike(name, 'number')) { if (e.numberCard === card) return; e.numberCard = card; }   // a plain yes or no: no note at all means nobody has looked yet (a number saved by an older Vault)
     else { const k = name.toLowerCase(), f = e.fields && Object.hasOwn(e.fields, k) ? e.fields[k] : null; if (!f || !!f.card === card) return; e.fields = { ...e.fields, [k]: { ...(f.by ? { by: f.by } : {}), ...(card ? { card: true } : {}) } }; }
     this.saveDocs(list);
   }

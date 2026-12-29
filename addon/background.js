@@ -48,7 +48,7 @@ const REQUESTS = {
   // form frames: the page passes a word made for this request down to the frame that has the cursor, and that frame, if
   // it is such a frame directly below a page of the allowed site, types (page.js framed). Every check is made inside the
   // frame, in the step that types. The add-on needs no more leave than it has: it already may run its own script in a tab.
-  async fill({ url, origin, value, until, clear, look, how, frames }) {
+  async fill({ url, origin, value, until, clear, look, how, frames, own }) {
     const part = (u, whole) => { try { const x = new URL(u); return x.origin === origin ? x.origin + x.pathname + (whole ? x.search : '') : null; } catch { return null; } };
     const open = (await chrome.tabs.query({})).filter(t => !t.discarded && part(t.url, false));
     let at = open.filter(t => part(t.url, true) === part(url, true)); if (!at.length) at = open.filter(t => part(t.url, false) === part(url, false));
@@ -58,7 +58,7 @@ const REQUESTS = {
     // one of its own. Only then is the value handed to it. When the box sits in a payment company's frame, the shop's
     // page never gets the value at all (it used to: review, 29 Dec). blank: how the value is to be put in, without the value.
     const blank = how && { ...how, picks: [], ...(how.iso ? { iso: how.iso.replace(/\d/g, '0') } : {}), ...(how.month ? { month: 1 } : {}) };
-    const said = await (clear ? inPage(at[0].id, 'unfill') : inPage(at[0].id, 'fill', origin, '', until, true, blank));
+    const said = await (clear ? inPage(at[0].id, 'unfill', false, !!own) : inPage(at[0].id, 'fill', origin, '', until, true, blank));
     if (!clear && !look && said === 'ok') return inPage(at[0].id, 'fill', origin, value, until, false, how);
     if (!Array.isArray(frames) || said !== (clear ? 'notmine' : 'frame')) return said;
     // The value is never handed into a frame it is not for (a shop's page has others: ads, counters), and no step waits
@@ -84,7 +84,7 @@ const REQUESTS = {
     // between the vault's look and its typing was handed the number as an argument, though it typed nothing.)
     const inDoc = async args => { const r = await Promise.race([chrome.scripting.executeScript({ target: from.documentId ? { tabId, documentIds: [from.documentId] } : { tabId, frameIds: [from.frameId] }, func: (f, a) => vault[f](...a), args }), sleep(1500).then(() => null)]).catch(() => null); return r?.[0]?.result; };
     const answer = r => r && r !== 'no' ? r : said;
-    if (clear) return answer(await inDoc(['unframed', [word]]));
+    if (clear) return answer(await inDoc(['unframed', [word, !!own]]));
     const first = await inDoc(['framed', [word, origin, '', until, true, blank, frames]]);
     if (look || first !== 'ok') return answer(first);
     return answer(await inDoc(['framed', [word, origin, value, until, false, how, frames]]));
@@ -111,7 +111,7 @@ async function connect() {
     let q; try { q = await open(line, m.data); } catch { return met === 'taken' ? end() : no(); }   // anything the vault did not seal for this add-on ends the line here
     if (q.op === 'hi') {
       met = 'taken'; chrome.storage.session.set({ no: false });
-      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version, fills: 2 } }); chrome.storage.session.set({ up: true });   // fills 2: this add-on knows items (any field, dropdowns, payment frames); one from before says nothing
+      say({ id: q.id, ok: { version: chrome.runtime.getManifest().version, fills: 3 } }); chrome.storage.session.set({ up: true });   // fills 2: this add-on knows items (any field, dropdowns, payment frames); 3: and a clear of the vault's very own box only (own); one from before says nothing
       beat = setInterval(() => say({ beat: 1 }), 20000);   // keeps this worker awake
       // The vault was updated, and the files of the add-on with it: start again from them. Once for each version, so a
       // copy loaded from somewhere else doesn't go round and round.

@@ -31,6 +31,7 @@ export class ChromeLine {
   // Does the add-on on the line know items (any field, dropdowns, payment frames, the two-step frame)? It says so when it
   // answers the first hello ("fills"). One from before says nothing, and is given only a document's number the old way.
   get items() { return (this.live?.fills || 1) >= 2; }
+  get ownClear() { return (this.live?.fills || 1) >= 3; }   // it can be asked to empty only the vault's very own box
   start() { if (this.paired) this.listen().catch(() => setTimeout(() => this.start(), 5000).unref()); }   // another program may hold the port for now
 
   // Owner only. The code goes from the owner's terminal into the add-on's page: once, for 10 minutes, five tries.
@@ -212,10 +213,10 @@ async function fresh(store, { origin, username }) {   // a code about to run out
 // on: the add-on that was on the line when the look was made, so the look and the typing are of one add-on.
 // ends: for a value that can pay, the moment the owner's yes runs out. No try, and no deadline given to the page, goes
 // past it: the page types only before its deadline, so nothing is typed after that moment however late the add-on wakes.
-export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames, on = line.live, ends }) {
+export async function chromeFill(line, { url, origin, value, clear = false, look = false, how, frames, on = line.live, ends, own }) {
   for (let i = 0; i < 8; i++) {
     if (ends !== undefined && Date.now() >= ends) return 'expired';
-    const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, until: Math.min(Date.now() + TYPE_MS, ends ?? Infinity) }, on); if (r !== 'late') return String(r);
+    const r = await line.ask('fill', { url, origin, value, clear, look, how, frames, own, until: Math.min(Date.now() + TYPE_MS, ends ?? Infinity) }, on); if (r !== 'late') return String(r);
   }
   return ends !== undefined && Date.now() >= ends ? 'expired' : 'late';
 }

@@ -13,7 +13,8 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startForms, COUNTER } from './forms.mjs';
-import { toSave, toType, fieldSpec } from '../gateway/items.mjs';
+import { toSave, toType, fieldSpec, cardLike } from '../gateway/items.mjs';
+import { UNSURE } from '../gateway/fill.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
@@ -43,6 +44,7 @@ let B = { origin: '' }; const A = await startForms(() => B.origin); B = await st
 // Three more sites on which no card is ever typed before their check: the stop before paying goes by the site, for the
 // whole vault, so "no stop" can only be shown on a site of its own.
 const S1 = await startForms(), S2 = await startForms(), S3 = await startForms();
+const P1 = await startForms();   // and one for the check of two checkouts at once
 while ([A.origin, B.origin, S1.origin, S2.origin, S3.origin].some(o => o.includes(CVC)) || /^(?:19|20)/.test(CVC)) CVC = digits(4);   // not a port of these two sites, and not a year
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
@@ -51,7 +53,7 @@ const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 360 && !gwOut.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
 const FILES = DIR.replace(/\/?$/, '') + '-files';
-const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
+const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); P1.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); await done(1); }
 
 function call(cmd, args = {}) {
@@ -232,10 +234,11 @@ try {
   view = await call('see', { tab: t }); const m1Line = view.page.split('\n').find(l => l.includes(`[${m1}] `)) || '', picked = await call('choose', { tab: t, ref: m1, option: '01 - Jan', sure: 'not-paying' }), untouched = /combobox "Twins" \(dropdown, now "Pick": vault choose picks one of: Pick \| Karnataka \| Karnataka\)/.test(view.page);
   check('vault see shows a dropdown the vault picked in as filled, without its choices or the one chosen; vault choose cannot pick over it; other dropdowns are listed as always', m1Line === `[${m1}] combobox "Expiry month" (filled by the vault)` && !view.page.includes(MONTHS[+MM - 1]) && /can't be picked over/.test(picked.error || '') && await held(A, '/checkout2 m1') === String(+MM) && untouched, m1Line);
   // No one choice for it: a value the dropdown has not, two choices that read the same, the wrong part of the date. The
-  // answer is the same word and the same sentence as for a box too short, and says nothing of the value.
+  // answer is the same word and the same sentence as for a box too short, and says nothing of the value. (A month asked
+  // for alone, in a list of years: no choice there says a month, and the answer for that says nothing of the value either.)
   const tooShort = await fill(t, num, 'Coffee club', 'tier'), noChoice = await fill(t, twins, 'Far away', 'state'), twoFit = await fill(t, twins, 'Home', 'state'), wrongPart = await fill(t, y1, 'Main card', 'expiry', { as: 'MM' }), wholeInDrop = await fill(t, y1, 'Main card', 'expiry');
   const maxed = await fill(t, num, 'Far away', 'line 1');   // 150 characters into a box of 16
-  check('a dropdown with no choice for the value, or with two, gets nothing picked; the answer is the one for a box that would cut the value, and says nothing of it', [noChoice, twoFit, wrongPart, wholeInDrop, maxed].every(x => x.result === 'not_taken' && x.why === maxed.why) && tooShort.result === 'filled' && !/\d/.test(maxed.why.replace(/as=DD-MM-YYYY|as=MM\/YYYY/g, '')) && await held(A, '/checkout2 y1') === '20' + YY && !A.saw.has('/checkout2 twins'), `${[noChoice, twoFit, wrongPart, wholeInDrop, maxed].map(x => x.result)}`);
+  check('a dropdown with no choice for the value, or with two, gets nothing picked; the answer is the one for a box that would cut the value, and says nothing of it', [noChoice, twoFit, wholeInDrop, maxed].every(x => x.result === 'not_taken' && x.why === maxed.why) && wrongPart.result === 'not_taken' && wrongPart.why === UNSURE && !/\d/.test(UNSURE.replace('count from 0', '')) && tooShort.result === 'filled' && !/\d/.test(maxed.why.replace(/as=DD-MM-YYYY|as=MM\/YYYY/g, '')) && await held(A, '/checkout2 y1') === '20' + YY && !A.saw.has('/checkout2 twins'), `${[noChoice, twoFit, wrongPart, wholeInDrop, maxed].map(x => x.result)}`);
   const putBack = await fill(t, y1, undefined, undefined, { clear: 'yes' });
   check('clear=yes puts a dropdown the vault picked in back to the choice the page came with', putBack.result === 'cleared' && await held(A, '/checkout2 y1') === '' && /combobox "Expiry year" \(dropdown, now "Year"/.test((await call('see', { tab: t })).page), putBack.result);
   // A card's field picked in a dropdown starts the stop like one typed into a box.
@@ -373,38 +376,48 @@ try {
   const both = [await call('click', { tab: tboth, ref: cont }), await call('click', { tab: tboth, ref: cont, sure: 'owner-asked-to-pay' }), await call('click', { tab: tboth, ref: cont, sure: 'no-access' }), await call('click', { tab: tboth, ref: cont, sure: 'not-paying' })]; await sleep(400); await call('close', { tab: tboth });
   check('a button that would both give an app access and pay is pressed for no word: one answer, with a line for the owner and no way through', both.every(x => x.result === 'spends_money' && x.to_press === undefined && /will not for any sure=/.test(x.why) && /could both give access and pay/.test(x.reply)) && !A.posts.some(p => p.path === '/oauth/authorize'), both.map(x => `${x.result}${x.to_press ? ' WITH A WAY THROUGH' : ''}`).join());
 
-  // 9e. Dropdowns that are easy to get wrong (review, 29 Dec: August became September). A month list numbered from 0, in
-  // French and in English, is picked by place. One that shows bare numbers from 0 is not guessed at. What a choice
-  // shows counts, not what its markup holds. A choice in a group that is switched off, a pick the page takes back at
-  // once, and the last months of a year numbered from 0 in French: nothing is picked, and nothing reads as filled.
+  // 9e. Dropdowns that are easy to get wrong (reviews, 29 and 30 Dec: August became September, then July). A month is
+  // picked only when the choice itself says which month it is: by the English name or the number it shows (whatever
+  // number its value is: a list numbered from 0), by what it shows rather than the words in its markup, or by its
+  // value being the English name. A list that would have to be read by position (French names over numbers, from 0
+  // or from 1, with or without an extra line; bare numbers from 0) is declined in words of its own. A choice in a
+  // group that is switched off, and a pick the page takes back at once: nothing is picked, nothing reads as filled.
   set('Far away', 'city', 'Pune');
   const tdr = (await call('open', { url: A.origin + '/drops' })).tab; let [vdr, dFr, dEn, dZero, dLab, dGrp, dBack, dPart, dShip, dNone, dHold] = await at(tdr, A.origin + '/drops', box('Mois'), box('From nought'), box('Bare noughts'), box('Labelled'), box('Grouped'), box('Taken back'), box('Mois décalés'), box('Ship to'), box('Pick up at'), box('Sticky')), [dNum13, dRew, dFs, dGrow, dYr, dMo] = [box('Mois numérotés'), box('Rewritten'), box('Fenced off'), box('Grows'), box('Year box'), box('Month box')].map(re => refOf(vdr, re));
-  const month = ref => fill(tdr, ref, 'Picture card', 'expiry', { as: 'MM' }), byPlace = [await month(dFr), await month(dEn), await month(dLab)], sawPlace = [await held(A, '/drops fr'), await held(A, '/drops en0'), await held(A, '/drops lab')], wantPlace = [String(+MM - 1), String(+MM - 1), 'L' + +MM];
-  check('a month list numbered from 0 is picked by place, in French as in English; and a choice goes by what it shows, not by the words in its markup', byPlace.every(x => x.result === 'filled') && sawPlace.join() === wantPlace.join(), `${byPlace.map(x => x.result)} ${sawPlace.map((v, i) => v === wantPlace[i])}`);
+  const [dFr13, dFr11, dName, dOff, dRen] = [box('Mois et autre'), box('Mois sans décembre'), box('Named values'), box('Group goes'), box('Renamed')].map(re => refOf(vdr, re));
+  newItem('Month card', 'Card'); set('Month card', 'expiry', EXPIRY); admin(['docs', 'allow', A.origin, '-', 'Month card']);   // a card of its own for the lists that are declined: five boxes that did not take a field end the hour for that field
+  const month = ref => fill(tdr, ref, 'Picture card', 'expiry', { as: 'MM' }), monthOf = ref => fill(tdr, ref, 'Month card', 'expiry', { as: 'MM' }), bySaid = [await month(dEn), await month(dLab), await month(dName)], sawSaid = [await held(A, '/drops en0'), await held(A, '/drops lab'), await held(A, '/drops frname')], wantSaid = [String(+MM - 1), 'L' + +MM, MONTHS[+MM - 1].toLowerCase()];
+  check('a month is picked by what the choice itself says: its English name shown over a list numbered from 0, what it shows rather than the words in its markup, or a value that is the English name', bySaid.every(x => x.result === 'filled') && sawSaid.join() === wantSaid.join(), `${bySaid.map(x => x.result)} ${sawSaid.map((v, i) => v === wantSaid[i])}`);
+  const byPosition = [await monthOf(dFr), await monthOf(dFr13), await monthOf(dFr11), await monthOf(dNum13)], sawPosition = ['fr', 'fr13', 'fr11', 'num13'].map(n => A.saw.get('/drops ' + n));
+  check('a list of months that would have to be read by position is declined, never guessed: French names over numbers from 0, the same with one more line after December, a numbered first line and then January to November, a numbered first line with December switched off', byPosition.every(x => x.result === 'not_taken' && x.why === UNSURE) && sawPosition.every(v => !v) && /never picks a month by its place in a list/.test(UNSURE) && /theirs to make/.test(UNSURE), `${byPosition.map(x => x.result)} "${sawPosition.join('|')}"`);
   const notPicked = [await month(dZero), await month(dGrp), await month(dBack), await month(dPart)], viewDr = (await call('see', { tab: tdr })).page, backLine = viewDr.split('\n').find(l => l.includes(`[${dBack}] `)) || '';
-  check('a list of bare numbers from 0, a choice in a group that is switched off, a pick the page takes back at once, and a list numbered some other way with names the vault does not know: nothing is picked, and none reads as filled', notPicked.every(x => x.result === 'not_taken' && x.why === notPicked[0].why) && !A.saw.get('/drops zero') && !A.saw.get('/drops grp') && !A.saw.get('/drops back') && !A.saw.get('/drops part')
+  check('a list of bare numbers from 0, a choice in a group that is switched off, a pick the page takes back at once, and a list numbered some other way with names the vault does not know: nothing is picked, and none reads as filled', notPicked.every(x => x.result === 'not_taken') && notPicked[0].why === UNSURE && notPicked[3].why === UNSURE && notPicked[1].why === notPicked[2].why && notPicked[1].why !== UNSURE && !A.saw.get('/drops zero') && !A.saw.get('/drops grp') && !A.saw.get('/drops back') && !A.saw.get('/drops part')
     && /\(dropdown, now "Month"/.test(backLine) && !/filled by the vault/.test(backLine) && (viewDr.match(/filled by the vault/g) || []).length === 3, `${notPicked.map(x => x.result)} | ${backLine.slice(0, 60)}`);
-  // A list with a numbered first line that is no month (0), the months at 1 to 12 and December switched off: the numbering
-  // is read off the whole list, so August is 8, not 7 (Codex, 29 Dec: with the switched-off choice left out first it read
-  // as a list from 0, and August became July). The month that is switched off is not picked at all.
-  const num13 = await fill(tdr, dNum13, 'Main card', 'expiry', { as: 'MM' }), sawNum13 = await held(A, '/drops num13'), fenced = await fill(tdr, dFs, 'Main card', 'expiry', { as: 'MM' });
-  check('a month list with a numbered first line and one month switched off is still numbered from the whole list; a dropdown switched off by the fieldset around it is no box', (+MM === 12 ? num13.result === 'not_taken' && !sawNum13 : num13.result === 'filled' && sawNum13 === String(+MM)) && fenced.result === 'not_a_box' && !A.saw.get('/drops fs'), `${num13.result} "${sawNum13}" for month ${+MM}; fenced: ${fenced.result}`);
+  // A dropdown switched off by the fieldset around it is no box. A list whose group is switched off by the page as a
+  // choice in it is picked: looked at again after the page heard of the pick, so it is not called filled, and the
+  // choice that was there is put back (Codex, 30 Dec).
+  const fenced = await fill(tdr, dFs, 'Main card', 'expiry', { as: 'MM' }), grpGone = await fill(tdr, dOff, 'Far away', 'city'), grpNow = await held(A, '/drops offgrp');
+  check('a dropdown switched off by the fieldset around it is no box; a choice whose group the page switches off as it is picked is not called filled, and the old choice is put back', fenced.result === 'not_a_box' && !A.saw.get('/drops fs') && grpGone.result === 'not_taken' && grpNow === '', `fenced: ${fenced.result}; group: ${grpGone.result} "${grpNow}"`);
   // A box the page marks for an expiry's year takes the year alone, not the month and not the whole expiry; and so for the month.
   const parts = [await fill(tdr, dYr, 'Main card', 'expiry', { as: 'MM' }), await fill(tdr, dYr, 'Main card', 'expiry'), await fill(tdr, dYr, 'Main card', 'expiry', { as: 'YY' }), await fill(tdr, dMo, 'Main card', 'expiry', { as: 'YYYY' }), await fill(tdr, dMo, 'Main card', 'expiry', { as: 'MM' })];
   check('a month asked for alone goes only into a box marked for the month, a year only into one marked for the year, and a whole expiry into neither', parts.map(x => x.result).join() === 'not_taken,not_taken,filled,not_taken,filled' && parts[2].box === 'cc-exp-year' && parts[4].box === 'cc-exp-month' && /marks for something else/.test(parts[0].why) && await held(A, '/drops yr') === YY && await held(A, '/drops mo') === MM, parts.map(x => x.result + (x.box ? ' ' + x.box : '')).join());
   // 9f. Five times "not taken" for one field in an hour: the vault tries that field no more, the right box included.
   // (The fifth here: a list whose page rewrites the picked choice in place, "August" made something else under the
   // same choice. That is not what was meant to be picked, so it is not called filled, and the old choice is put back.)
-  const fifth = await month(dRew), rewNow = await held(A, '/drops rew'), sixth = await month(dFr), otherField = await fill(tdr, dFr, 'Main card', 'expiry', { as: 'MM' });
+  const fifth = await month(dRew), rewNow = await held(A, '/drops rew'), sixth = await month(dEn), otherField = await fill(tdr, dEn, 'Main card', 'expiry', { as: 'MM' });
   check('a pick the page rewrites in place is not called filled; and after five boxes did not take a field in an hour, the vault tries that field no more until the hour is out, while another item\'s field is typed as always', fifth.result === 'not_taken' && rewNow === '' && sixth.result === 'capped' && /did not take this field 5 times in the last hour/.test(sixth.why) && otherField.result === 'filled', `${fifth.result} ${sixth.result} ${otherField.result}`);
   // 9g. clear=yes puts back the choice that was really there before the vault's pick: the one the page's script had
   // set (not the first in the markup), or none at all. A list that does not let go is not called cleared, and stays remembered.
   const ships = [await fill(tdr, dShip, 'Far away', 'city'), await fill(tdr, dNone, 'Far away', 'city'), await fill(tdr, dHold, 'Far away', 'city'), await fill(tdr, dGrow, 'Far away', 'city')], sawShips = [await held(A, '/drops ship'), await held(A, '/drops none'), await held(A, '/drops hold'), await held(A, '/drops grow')];
   const unships = [await fill(tdr, dShip, undefined, undefined, { clear: 'yes' }), await fill(tdr, dNone, undefined, undefined, { clear: 'yes' }), await fill(tdr, dHold, undefined, undefined, { clear: 'yes' }), await fill(tdr, dGrow, undefined, undefined, { clear: 'yes' })], backTo = [await held(A, '/drops ship'), await held(A, '/drops none'), await held(A, '/drops hold'), await held(A, '/drops grow')];
-  const holdLine = (await call('see', { tab: tdr })).page.split('\n').find(l => l.includes(`[${dHold}] `)) || '', againHold = await fill(tdr, dHold, undefined, undefined, { clear: 'yes' }), badAsClear = await call('fill', { tab: tdr, ref: dFr, clear: 'yes', as: 'nonsense' }), docClear = await call('fill', { tab: tdr, ref: dFr, doc: 'Receipt', clear: 'yes', as: 'MM' }), bareClear = await call('fill', { tab: tdr, ref: dFr, clear: 'yes', as: 'MM' }), frStill = await held(A, '/drops fr');
-  const ownGrammar = await call('fill', { tab: tdr, ref: dFr, item: 'Main card', field: 'expiry', clear: 'yes', as: 'MM' }), frGone = await held(A, '/drops fr'); await call('close', { tab: tdr });
+  const holdLine = (await call('see', { tab: tdr })).page.split('\n').find(l => l.includes(`[${dHold}] `)) || '', againHold = await fill(tdr, dHold, undefined, undefined, { clear: 'yes' }), badAsClear = await call('fill', { tab: tdr, ref: dEn, clear: 'yes', as: 'nonsense' }), docClear = await call('fill', { tab: tdr, ref: dEn, doc: 'Receipt', clear: 'yes', as: 'MM' }), bareClear = await call('fill', { tab: tdr, ref: dEn, clear: 'yes', as: 'MM' }), frStill = await held(A, '/drops en0');
+  // A page that renames the choice that was there before, in place, when another is picked ("Goa" made "Mumbai" under
+  // the same choice): the old choice is gone, so a clear puts nothing back and says it failed (Codex, 30 Dec).
+  const renamed = await fill(tdr, dRen, 'Far away', 'city'), unRenamed = await fill(tdr, dRen, undefined, undefined, { clear: 'yes' }), renNow = await held(A, '/drops ren');
+  const ownGrammar = await call('fill', { tab: tdr, ref: dEn, item: 'Main card', field: 'expiry', clear: 'yes', as: 'MM' }), frGone = await held(A, '/drops en0'); await call('close', { tab: tdr });
+  check('when the page renamed the choice that was there before, in place, a clear does not call another choice the old one: it says failed and leaves the pick', renamed.result === 'filled' && unRenamed.result === 'failed' && renNow === 'Pune', `${renamed.result} -> ${unRenamed.result} "${renNow}"`);
   check('clear=yes puts a dropdown back to the choice it really had (one a script had set, none, or the same one after the page added a choice in front); one that does not let go is answered "failed" and stays marked as filled; a clear with a wrong as= changes nothing, and for a document that is any as= but saved', ships.every(x => x.result === 'filled') && sawShips.join() === 'Pune,Pune,Pune,Pune' && unships.map(x => x.result).join() === 'cleared,cleared,failed,cleared' && backTo.join() === 'Goa,,Pune,Goa'
-    && /filled by the vault/.test(holdLine) && againHold.result === 'failed' && typeof badAsClear.error === 'string' && /as= takes only saved/.test(docClear.error || '') && /as= takes only saved/.test(bareClear.error || '') && frStill === wantPlace[0] && ownGrammar.result === 'cleared' && frGone === '', `${ships.map(x => x.result)} -> ${unships.map(x => x.result)}: "${backTo.join('|')}" ${againHold.result} ${badAsClear.error ? 'refused' : badAsClear.result}`);
+    && /filled by the vault/.test(holdLine) && againHold.result === 'failed' && typeof badAsClear.error === 'string' && /as= takes only saved/.test(docClear.error || '') && /as= takes only saved/.test(bareClear.error || '') && frStill === wantSaid[0] && ownGrammar.result === 'cleared' && frGone === '', `${ships.map(x => x.result)} -> ${unships.map(x => x.result)}: "${backTo.join('|')}" ${againHold.result} ${badAsClear.error ? 'refused' : badAsClear.result}`);
 
   // 9h. A card filed in a category an agent made (review, 29 Dec: no pay stop, and its number typed into free text).
   // The category counts as one that can pay until the owner says it cannot, and Vault's window says who made it. A value
@@ -437,6 +450,34 @@ try {
   const t16b = (await call('open', { url: S1.origin + '/address' })).tab, [v16b, c16c] = await at(t16b, S1.origin + '/address', box('City')), typed16 = await fill(t16b, c16c, 'Older address', 'line 2'), stop16 = await call('click', { tab: t16b, ref: refOf(v16b, /\[(\d+)\] button "Deliver here"/) }); await call('close', { tab: t16b });
   check('a card number saved with no note of what it is is known the moment it is typed: the stop holds after it, and the item counts as one that can pay from then on', before16 === 'plain' && typed16.result === 'filled' && stop16.result === 'spends_money' && paysBy('Older address') === 'pays', `${before16} -> ${typed16.result}, ${stop16.result}, ${paysBy('Older address')}`);
   check('an item can pay by what it holds, whatever it is filed as: a value in a field an agent added, or a value that reads as a card number (in a number field of the owner\'s own category, in an address line); one that holds neither cannot; and the stop before paying goes by that', words16.join() === 'pays,plain,pays,pays,plain,plain' && free16.result === undefined && held16.result === 'spends_money', `${words16} | before: ${free16.result} after: ${held16.result}`);
+
+  // 9h2. Third reads, 30 Dec. A card number is read out of the value: saved with dots or slashes, with a letter after
+  // it, or with words around it, it is a card number all the same.
+  newItem('Dotted address', 'Address'); set('Dotted address', 'line 2', 'c/o 4242.4242.4242.4242 x'); set('Dotted address', 'city', CITY);
+  check('a card number is read out of dots, slashes, a letter after it or words around it; digits that carry no card\'s check sum, too few of them, or the numbers of an ordinary address are none', ['4242.4242.4242.4242', '4242/4242/4242/4242', '4242 4242 4242 4242X', 'my card 4242-4242-4242-4242 till 08/31', TEST_CARD].every(v => cardLike(v))
+    && ![TEST_CARD.replace(/2$/, '1'), '4242 4242 424', 'Flat 12, 3rd Cross, 560001', '2031-08-07 12:30', ''].some(v => cardLike(v)) && cardLike('0000 0000 0000', 12) && !cardLike('0000 0000 0000', 13) && paysBy('Dotted address') === 'pays', paysBy('Dotted address'));
+  // A document from an older Vault: its number is saved with no note of whether it reads as a card's (here the note is
+  // taken out of the vault's own list by hand). The first window made for it already says that it can pay: the number
+  // is looked at before the window, and the yes or no is kept. A twelve-digit ID number is looked at too, and is none.
+  admin(['docs', 'add', 'Old paper', 'me', '2041-01-01'], SCAN(1)); admin(['docs', 'number', 'Old paper', 'me'], TEST_CARD); admin(['docs', 'add', 'Old ID', 'me', '2041-01-01'], SCAN(1)); admin(['docs', 'number', 'Old ID', 'me'], '0000 0000 0000');
+  const noteOf = n => JSON.parse(readFileSync(listFile, 'utf8')).find(e => e.name === n)?.numberCard, written = [noteOf('Old paper'), noteOf('Old ID')], noNote = JSON.parse(readFileSync(listFile, 'utf8')); for (const e of noNote) if (/^Old (paper|ID)$/.test(e.name)) delete e.numberCard;
+  writeFileSync(listFile, JSON.stringify(noNote)); const unlooked = [noteOf('Old paper'), noteOf('Old ID')], firstWindow = [paysBy('Old paper'), paysBy('Old ID')], looked = [noteOf('Old paper'), noteOf('Old ID')];
+  admin(['docs', 'number', 'Old paper', 'me'], P_NUM); const changed = noteOf('Old paper');
+  check('a number\'s "reads as a card" note is written with the number, as a yes or a no, and follows the number when it changes; a document with no note (an older Vault\'s) is looked at before its first window, which already says it can pay', written.join() === 'true,false' && unlooked.join() === ',' && firstWindow.join() === 'pays,plain' && looked.join() === 'true,false' && changed === false, `written ${written}; no note: ${firstWindow}; then ${looked}; changed ${changed}`);
+  // The stop before paying is one record per fill. A press that was let through as the owner's purchase ends only the
+  // record it was decided on: a card typed again on that site meanwhile (another tab, a newer checkout) keeps its stop.
+  // The first button keeps its page busy for a second and a half, and in that time the card is typed in a second tab.
+  admin(['docs', 'allow', P1.origin, '-', 'Main card']);
+  const tOld = (await call('open', { url: P1.origin + '/slowpay' })).tab, [vOld, numOld] = await at(tOld, P1.origin + '/slowpay', box('Card number')); await fill(tOld, numOld, 'Main card', 'number');
+  const tNew = (await call('open', { url: P1.origin + '/slowpay' })).tab, [vNew, numNew] = await at(tNew, P1.origin + '/slowpay', box('Card number')), payNew = refOf(vNew, /\[(\d+)\] button "Pay"/);
+  const slowPress = call('click', { tab: tOld, ref: refOf(vOld, /\[(\d+)\] button "Pay slowly"/), sure: 'owner-asked-to-pay' }); await sleep(300); const typedNew = await fill(tNew, numNew, 'Main card', 'number'), pressedOld = await slowPress;
+  const newerHeld = await call('click', { tab: tNew, ref: payNew }), sentYet = P1.posts.length, newerPaid = await call('click', { tab: tNew, ref: payNew, sure: 'owner-asked-to-pay' }); await sleep(500);
+  const [vAfter] = await at(tOld, P1.origin + '/slowpay'), afterEnd = await call('click', { tab: tOld, ref: refOf(vAfter, /\[(\d+)\] button "Pay"/) }); await sleep(300); await call('close', { tab: tOld }); await call('close', { tab: tNew });
+  check('a purchase that finishes ends only the stop it was decided on: a card typed again on that site meanwhile is still held, and its own finished purchase ends that one', pressedOld.result === undefined && typedNew.result === 'filled' && newerHeld.result === 'spends_money' && sentYet === 0 && newerPaid.result === undefined && afterEnd.result === undefined && P1.posts.length === 2, `old press: ${pressedOld.result ?? 'pressed'}; newer: ${newerHeld.result}; then ${newerPaid.result ?? 'pressed'}, ${afterEnd.result ?? 'pressed'}; sent ${P1.posts.length}`);
+  // The window for "this category cannot pay" says what keeps an item paying all the same: a card number in it, and
+  // a value in a field an agent added (words only: the window's own script, run with "say").
+  const cannotWords = (() => { const script = /<<'EOC' \|\| echo failed\n([^]*?)\nEOC\n/.exec(readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8'))?.[1] || ''; try { return execFileSync('/usr/bin/osascript', ['-', 'say', 'Gift card'], { input: script, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); } catch (e) { return 'ERR ' + e.stderr; } })();
+  check('the window that takes "can pay" off a category names both things that keep an item paying: a card number in it, and a value in a field an agent added', /    Gift card\n/.test(cannotWords) && /An item that holds a card number, or a value in a field an agent added to the category, stays one that can pay all the same\./.test(cannotWords), cannotWords.replace(/\s+/g, ' ').slice(-150));
 
   // 9i. An agent saves a value only into an item that is allowed on no site yet: what the owner said yes to is not added
   // to afterwards (an empty account number of an allowed bank account, filled by a tricked agent, would be typed as theirs).
