@@ -129,10 +129,10 @@ const clean = (t, only) => String(t ?? '').replace(only || UNSEEN, '?');
 function inTerminal() { try { closeSync(openSync('/dev/tty', 'r+')); return true; } catch { return false; } }
 
 // May this owner command go on to the prompt? No, and it says why, where there is no terminal.
-function mayAsk(args, asked = false) {
+function mayAsk(args, asked = false, word = args[0]) {   // word: the command as it was typed (vault items is vault docs underneath)
   if (!APP) { console.error('vault: owner commands work on an installed vault only'); process.exit(1); }
   if (asked || inTerminal()) return true;
-  console.error(`vault: "vault ${args[0]}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
+  console.error(`vault: "vault ${word}" is the owner's: it asks for their Mac password or Touch ID, so it runs only in their own Terminal. Nothing was asked and nothing changed.`
     + (args[0] === 'list' ? '\nTo find out if a site is saved, run vault login on its sign-in page: it signs in, or says why not (no_login, which_account, other_way, owner_only).' : '')
     + (args[0] === 'docs' && args[1] === 'number' ? '\nIf the owner gave you, in this chat, the number of a document that has none saved yet (they typed it, or pointed you to a file of their own for it, such as its scan; not a paper someone else sent them): printf \'%s\' \'<the number>\' | vault docs number "<name>" --stdin' : '')
     + (args[0] === 'docs' && ['set', 'new'].includes(args[1]) ? '\nIf the owner gave you, in this chat, a value for a field that has nothing saved yet (they typed it, or pointed you to a file of their own that holds it): printf \'%s\' \'<the value>\' | vault items set "<name>" "<field>" --stdin' : '')
@@ -144,8 +144,8 @@ function mayAsk(args, asked = false) {
 // VAULT_SUDO_TEST is for the tests: a stand-in for sudo. It counts only where the program's folder is not root's, and an
 // installed vault's always is, so on a real install nothing can put another program in sudo's place this way.
 const SUDO = process.env.VAULT_SUDO_TEST && (() => { try { return statSync(APP).uid !== 0; } catch { return false; } })() ? process.env.VAULT_SUDO_TEST : '/usr/bin/sudo';
-function asOwner(args, { asked = false, quiet = false } = {}) {
-  if (!mayAsk(args, asked)) return 1;
+function asOwner(args, { asked = false, quiet = false, word } = {}) {
+  if (!mayAsk(args, asked, word)) return 1;
   const r = spawnSync(SUDO, [join(APP, 'bin/vault-root'), ...args], quiet ? { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' } : { stdio: 'inherit' });
   if (r.error) console.error(`vault: could not run sudo (${r.error.code}). Nothing changed.`);
   return quiet ? { status: r.status ?? 1, out: r.stdout || '' } : r.status ?? 1;
@@ -324,6 +324,7 @@ function codesCommand(rest) {
 // vault docs add --replace | --number, open, remove: yours, through sudo, from your own Terminal.
 // Plain `vault docs` (names only) is for anyone.
 async function docsCommand([action, ...args], word = 'docs') {
+  const owner = (a, o = {}) => asOwner(a, { ...o, word });   // what it refuses, it refuses under the word that was typed
   const usage = word === 'items' ? 'usage: vault items                        everything you saved that is not a login, by name\n'
     + '       vault items add "HDFC card" --category Card [--for <company>] [--until YYYY-MM-DD] [files...]\n'
     + '       vault items set "HDFC card" [field] [--for <company>]   (no field: every field with nothing saved yet)\n'
@@ -369,7 +370,7 @@ async function docsCommand([action, ...args], word = 'docs') {
     const byHand = `The owner can run it in their own Terminal: vault ${word} allow ${/^[\w.:\/-]+$/.test(site) ? site : q(site)} ${names.map(q).join(' ')}${flags.for === undefined ? '' : ' --for ' + q(flags.for)}`;
     const blind = flags.asked && !inTerminal();
     if (blind && !touchIdForSudo()) { console.error(`vault: this Mac asks for the owner's password for this, which only works in a terminal. Nothing was asked and nothing changed. ${byHand}`); return 1; }
-    const code = asOwner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
+    const code = owner(['docs', 'allow', ...(flags.asked ? ['--owner-asked'] : []), site, whose, ...names], { asked: flags.asked });
     // After the fingerprint, Vault itself shows the owner the document and the site, and waits for their Allow (vault-root.sh).
     // 3: the owner pressed Don't allow. 2: the vault itself refused, and said why (a name it does not have). Anything
     // else: the fingerprint or the window did not come. The words for an agent are said only when an agent started it:
@@ -383,7 +384,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   if (action === 'number') {
     if (pos.length > 1 || flags.until !== undefined) return bad('number takes one name, or none for every document that has no number yet');
     if (pos.length && (!pos[0].trim() || pos[0].length > 60 || pos[0] === '-')) return bad('give the document\'s name, like "PAN card"');
-    if (!flags.stdin) return asOwner(['docs', 'number', whose, ...pos]);
+    if (!flags.stdin) return owner(['docs', 'number', whose, ...pos]);
     // From an agent the owner gave the number to: it comes in on standard input (never as an argument, which other
     // programs can read), goes straight to the vault, and is taken only for a document that has no number yet.
     if (!pos.length) return bad('--stdin needs the document\'s name');
@@ -398,7 +399,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   if (action === 'set') {
     if (!pos.length || pos.length > 2 || flags.until !== undefined) return bad('set takes the item\'s name and one of its fields, or only the name for every field with nothing saved yet');
     if (!pos[0].trim() || pos[0].length > 60 || pos[0] === '-' || (pos[1] !== undefined && (!pos[1].trim() || pos[1].length > 30))) return bad('give the item\'s name, like "HDFC card", and a field of up to 30 characters');
-    if (!flags.stdin) return asOwner(['docs', 'set', whose, ...pos]);
+    if (!flags.stdin) return owner(['docs', 'set', whose, ...pos]);
     // From an agent the owner gave the value to: on standard input, straight to the vault, and only where none is saved.
     if (pos.length !== 2) return bad('--stdin needs the item\'s name and the field');
     let value = ''; for await (const chunk of process.stdin) value += chunk;
@@ -409,7 +410,7 @@ async function docsCommand([action, ...args], word = 'docs') {
   }
   const [name, ...files] = pos;
   if (!name || !name.trim() || name.length > 60 || name === '-') return bad('give the document a name of up to 60 characters, like "PAN card"');
-  if (action !== 'add') return files.length ? bad('open and remove take only the name') : asOwner(['docs', action, name, whose]);
+  if (action !== 'add') return files.length ? bad('open and remove take only the name') : owner(['docs', action, name, whose]);
   const category = flags.category?.trim();
   if (flags.category !== undefined && (!category || category.length > 30 || category === '-')) return bad('--category takes a category\'s name (vault categories lists them)');
   if (!files.length && category === undefined) return bad(word === 'items' ? 'say what it is with --category, like --category Card (vault categories lists them); a document needs its scan: a PDF or a picture' : 'give at least one file: a PDF or a picture');
@@ -418,8 +419,8 @@ async function docsCommand([action, ...args], word = 'docs') {
   const paths = files.map(f => resolve(f));
   for (const p of paths) if (!existsSync(p)) return bad(`no file at ${p}`);
   // With a category, at your own Terminal: the item is made (or replaced), and each of its fields is asked for at once.
-  if (category !== undefined && (flags.number || flags.replace || (APP && inTerminal()))) return asOwner(['docs', 'new', name, whose, until, category, ...paths]);
-  if (flags.number || flags.replace) return asOwner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
+  if (category !== undefined && (flags.number || flags.replace || (APP && inTerminal()))) return owner(['docs', 'new', name, whose, until, category, ...paths]);
+  if (flags.number || flags.replace) return owner(['docs', 'add', name, whose, until, flags.number ? '1' : '0', ...paths]);
   // A new document goes straight to the vault, no Touch ID. So does any other new item, with nothing in its fields yet.
   const { readDocFiles } = await import('./docs-read.mjs');
   let docFiles = []; try { if (paths.length) docFiles = readDocFiles(paths); } catch (e) { console.error('vault: ' + e.message); return 1; }

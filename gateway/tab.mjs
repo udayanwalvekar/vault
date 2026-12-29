@@ -23,7 +23,7 @@ export class Tab {
     this.b = browser; this.targetId = targetId; this.sessionId = sessionId; this.id = id; this.busy = false; this.allowHttpLocal = allowHttpLocal;
     this.filled = new Set(); // boxes the vault typed a password into: never shown, never typed over
     this.numbered = new Set(); // boxes, text areas and dropdowns the vault put a saved value into (vault fill): the same
-    this.paying = new Map();   // those of them that hold a value that can pay (a card), each with the page load it was typed in: the pay stop looks at these
+    this.paying = new Set();   // those of them that hold a value that can pay (a card): the pay stop looks at these
   }
 
   static async create(browser, id, allowHttpLocal = false) {
@@ -89,6 +89,7 @@ export class Tab {
   // What the agent sees: the accessibility view (roles and names), each part with a ref to click or type into.
   // Password boxes are listed, but their contents never are.
   async see() {
+    await this.sameLoad();
     // The view and the list of the page's boxes are two reads: both must be of the same page, so it is looked at again
     // if the page moved on in between. A page that cannot be read is not shown at all, rather than shown with its boxes open.
     let nodes, boxes;
@@ -145,8 +146,15 @@ export class Tab {
 
   // Which load of which page the tab shows now.
   async loaded() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return `${frame.loaderId} ${frame.url}`; }
-  // Only which load: the same while a page changes its own address, new for every page the tab is sent to.
-  async loader() { const { frameTree: { frame } } = await this.send('Page.getFrameTree'); return frame.loaderId; }
+  // What the vault put into boxes is forgotten once the tab shows another page. A new page numbers its parts afresh,
+  // and another site starts from 1 again: a number kept from the page before would then name a box the vault never
+  // touched there, which vault see would call filled, vault type would refuse, and vault lock would empty. (Found
+  // 29 Dec: a tab sent from one site to another showed a box of the second as "filled by the vault".) The same page
+  // changing its own address is still the same load. Asked before anything reads or adds to those lists.
+  async sameLoad() {
+    let now; try { ({ frameTree: { frame: { loaderId: now } } } = await this.send('Page.getFrameTree')); } catch { return; }
+    if (now !== this.load) { this.load = now; this.numbered.clear(); this.paying.clear(); }
+  }
 
   // Every part of the page itself that takes typing, whatever role the page gave it: text areas, and inputs that are
   // not a button, a tick box, a slider, a colour or a file. Date and time boxes are left out too: what shows inside
@@ -222,6 +230,7 @@ export class Tab {
   }
 
   async type(backendNodeId, text) {
+    await this.sameLoad();
     if (this.numbered.has(backendNodeId)) throw new Error('the vault typed something saved into that box, so it can\'t be typed over. If it is the wrong box, vault fill with clear=yes empties it');
     if (this.filled.has(backendNodeId) || await this.isPassword(backendNodeId)) throw new Error('password boxes are filled by the vault only');
     await this.send('DOM.focus', { backendNodeId });
@@ -239,6 +248,7 @@ export class Tab {
   // A dropdown (a <select>): picks the choice with those words, and tells the page as a person's pick would. A page often
   // moves on at once (a "choose your state" page), so the address afterwards is the answer, as for a click.
   async choose(backendNodeId, option) {
+    await this.sameLoad();
     if (this.numbered.has(backendNodeId)) throw new Error('the vault picked that choice from something saved, so it can\'t be picked over. If it is the wrong dropdown, vault fill with clear=yes puts it back');
     const r = await this.inPage(backendNodeId, CHOOSE, String(option));
     if (r === null) throw new Error('that is not a dropdown of the page: vault see marks them. Other kinds of menu open with vault click');

@@ -52,7 +52,8 @@ const ways = join(T, 'ways.txt'), badWays = join(T, 'bad-ways.txt');
 writeFileSync(ways, `# how I think you sign in\n${SITE} google ${ME}\nhttps://other.example owner\n`); writeFileSync(badWays, `${SITE} google ${ME}\nhttps://other.example by magic\n`);
 const twice = join(T, 'twice.txt'); writeFileSync(twice, `${SITE}/login google ${ME}\nhttps://other.example owner\n${SITE}/account off\n`);   // two pages of one site: one site, twice
 const OWNERS = [['list'], ['add', SITE, ME], ['add', SITE], ['add', SITE, '--same-as', 'https://www.site.example'], ['how', '--from', ways], ['2fa', SITE, ME], ['codes'], ['codes', 'stop'], ['remove', SITE, ME], ['unlock'], ['update'], ['updates', 'off'], ['repair'], ['uninstall'],
-  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes']];
+  ['browser', '9222'], ['browser', 'chrome'], ['share', SITE, '9222'], ['docs', 'open', 'Passport'], ['docs', 'remove', 'Passport'], ['docs', 'allow', SITE, 'Passport'], ['docs', 'number', 'Passport'], ['docs', 'number'], ['docs', 'add', 'Passport', scan, '--replace'], ['docs', 'add', 'Passport', scan, '--number'], ['import', '--yes'], ['import', '--all', '--yes'],
+  ['items', 'open', 'HDFC card'], ['items', 'remove', 'HDFC card'], ['items', 'allow', SITE, 'HDFC card'], ['items', 'set', 'HDFC card'], ['items', 'set', 'HDFC card', 'expiry'], ['items', 'add', 'HDFC card', '--category', 'Card', '--replace'], ['categories', 'remove', 'Loyalty card'], ['categories', 'add', 'Loyalty card', 'tier', '--pays']];
 // Connecting Chrome is the one an agent may start, when the owner asked: a stand-in for the helper says whether macOS allows it.
 const helper = can => { mkdirSync(join(APP, 'cli'), { recursive: true }); writeFileSync(join(APP, 'cli/chrome-setup'), `#!/bin/sh\nexit ${can}\n`, { mode: 0o755 }); };
 // Refused means it also stopped there: a command that says no and then goes on reaches sudo, which says so here.
@@ -63,6 +64,11 @@ try {
   const through = OWNERS.filter((_, i) => !refused(alone[i])).map(a => a.join(' '));
   check(`no terminal: all ${OWNERS.length} owner commands refuse before macOS can ask`, through.length === 0, through.join(', '));
   check('no terminal: vault list says what to run instead', /run vault login/.test(alone[0].out));
+  // A new item or a new category is not the owner's alone: with no terminal it goes to the vault's own door and asks nothing
+  // (here nothing listens there). At a terminal, vault items add --category is the owner filing it and typing its fields.
+  const filing = [['items', 'add', 'HDFC card', '--category', 'Card'], ['categories', 'add', 'Loyalty card', 'tier'], ['items', 'set', 'HDFC card', 'expiry', '--stdin'], ['items'], ['categories']], filed = await Promise.all(filing.map(a => run(a))), atTerminal = await run(filing[0], true);
+  check('no terminal: filing a new item, adding a category, saving a field the owner gave and the two lists ask for nothing and never reach sudo; at a terminal, vault items add --category goes on to sudo', filed.every(r => !/sudo|Terminal/.test(r.out) && /gateway not running/.test(r.out)) && /could not run sudo \(EPERM\)/.test(atTerminal.out), filed.map(r => r.out.slice(0, 40)).join(' | ') + ' || ' + atTerminal.out.slice(0, 60));
+  check('what an owner command refuses, it refuses under the word that was typed', /"vault items" is the owner's/.test(alone[OWNERS.findIndex(a => a[0] === 'items')].out) && /"vault categories" is the owner's/.test(alone[OWNERS.findIndex(a => a[0] === 'categories')].out) && /"vault docs" is the owner's/.test(alone[OWNERS.findIndex(a => a[0] === 'docs')].out));
   // sudo is walled off here, so getting as far as sudo shows as "could not run sudo (EPERM)".
   // (vault add --same-as asks the person to type yes first: its own check is below.)
   const person = await Promise.all(OWNERS.map(a => run(a, true))), stuck = OWNERS.filter((a, i) => a[2] !== '--same-as' && !/could not run sudo \(EPERM\)/.test(person[i].out)).map(a => a.join(' '));

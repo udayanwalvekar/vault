@@ -637,6 +637,7 @@ export async function numberBox(tab, ref, origin, how = NUMBER_HOW, says = NUMBE
 }
 export async function fillNumber(tab, ref, value, origin, how = NUMBER_HOW, says = NUMBER_SAYS) {
   const field = { id: ref, frameId: await tab.mainFrameId() };
+  await tab.sameLoad?.();   // what was filled on a page the tab has left is forgotten before this page's box is noted
   const word = await inPage(tab, field, VALUE, value, origin, Date.now() + 30e3, false, how).catch(() => 'lost');   // once: a page that goes away while it is asked holds nothing any more, and one too busy for 30 seconds is not asked again
   if (word !== 'ok') return said(word, says);
   tab.numbered.add(ref);
@@ -648,18 +649,18 @@ const UNFILL = `function () { if (this instanceof HTMLSelectElement) { const fir
   else Object.getOwnPropertyDescriptor(this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(this, '');
   for (const t of ['input', 'change']) this.dispatchEvent(new Event(t, { bubbles: true })); return true; }`;
 export async function emptyNumbers(tab, ref) {
+  await tab.sameLoad?.();
   for (const id of ref === undefined ? [...tab.numbered] : [ref]) {
     tab.numbered.delete(id); tab.paying?.delete(id);
     if (await onPage(tab, { id, frameId: await tab.mainFrameId() })) { try { await inPage(tab, { id, frameId: await tab.mainFrameId() }, UNFILL); } catch {} }
   }
 }
 // Is a value the vault typed for something that can pay (a card) still in a box of this page? A box from a page the
-// tab has left (another site numbers its parts from the start again), one that is gone, and one the page emptied are
-// forgotten. Read as a yes or a no only.
+// tab has left, one that is gone, and one the page emptied are forgotten. Read as a yes or a no only.
 export async function stillPaying(tab) {
-  const now = await tab.loader();
-  for (const [id, loader] of [...tab.paying]) {
-    const there = loader === now && await onPage(tab, { id, frameId: await tab.mainFrameId() }) && await inPage(tab, { id, frameId: await tab.mainFrameId() }, 'function () { return this instanceof HTMLSelectElement || !!this.value; }').catch(() => false);
+  await tab.sameLoad();
+  for (const id of [...tab.paying]) {
+    const there = await onPage(tab, { id, frameId: await tab.mainFrameId() }) && await inPage(tab, { id, frameId: await tab.mainFrameId() }, 'function () { return this instanceof HTMLSelectElement || !!this.value; }').catch(() => false);
     if (!there) tab.paying.delete(id);
   }
   return tab.paying.size > 0;

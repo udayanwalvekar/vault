@@ -65,12 +65,13 @@ const PAGES = other => ({
     <h2>Aadhaar <a href="#x">number <input name="aadhaar" id="plainbox" aria-label="Plain box"></a></h2><button type="button" aria-labelledby="plainbox">?</button>
     <label>Date of birth <input name="dob" type="date"></label><button type="submit">Send</button></form>`),
   // A checkout, as card forms are built: the number box groups its digits in fours, the expiry is one box that puts
-  // its own " / " in, the security code is a password box. A Pay button, a button that only shows something, a tick box.
+  // its own " / " in, the security code is a password box. A Pay button, a button that only shows something, one that empties the card boxes, a tick box.
   '/checkout': page('Checkout', `<form method="post" action="/checkout"><label>Name on card <input name="ccname" autocomplete="cc-name"></label>
     <label>Card number <input name="ccnum" inputmode="numeric" autocomplete="cc-number" maxlength="19" oninput="this.value = (this.value.replace(/\\D/g, '').match(/.{1,4}/g) || []).join(' ')"></label>
     <label>Expiry <input name="ccexp" autocomplete="cc-exp" maxlength="7" placeholder="MM / YY" oninput="const d = this.value.replace(/\\D/g, '').slice(0, 4); this.value = d.length > 2 ? d.slice(0, 2) + ' / ' + d.slice(2) : d"></label>
     <label>Security code <input name="cvc" type="password" autocomplete="cc-csc" maxlength="4"></label>
     <label><input type="checkbox" name="keep"> Save this card</label><button type="button" onclick="d.hidden = !d.hidden">Show order details</button><p id="d" hidden>1 x Notebook</p>
+    <button type="button" onclick="for (const n of ['ccname', 'ccnum', 'ccexp', 'cvc']) { const b = this.form.elements[n]; b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); }">Use another card</button>
     <button type="submit">Pay 499</button></form>`),
   // An older checkout: the expiry as two dropdowns, built the four ways they come (a number with the month's name,
   // the month's name alone, a bare number; a year of four digits and one of two).

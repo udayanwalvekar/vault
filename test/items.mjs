@@ -154,6 +154,10 @@ try {
   check('with a card in the form, the Pay button, Enter and a download click are not pressed the first time, and a word for another stop does not open this one; nothing was sent', [stopped, entered, wrongWord, viaDownload].every(x => x.result === 'spends_money') && stopped.button === 'Pay 499' && entered.button === 'Enter' && noPost
     && stopped.to_press === `vault click tab=${t} ref=${pay} sure=<owner-asked-to-pay | not-paying>` && /owner-asked-to-pay: the owner asked in this chat for this purchase, from this seller, at the price the page shows now/.test(stopped.why) && /"fill in the card" is not "pay"/.test(stopped.why), `${[stopped, entered, wrongWord, viaDownload].map(x => x.result || 'pressed')} sent: ${!noPost}`);
   check('a tick box is not held; any button is, and goes through once the agent says it is not paying', ticked.result === undefined && ticked.url === A.origin + '/checkout' && await held(A, '/checkout keep') === 'on' && shownHeld.result === 'spends_money' && shownOk.result === undefined && (await call('see', { tab: t })).page.includes('1 x Notebook'), `${ticked.result} ${shownHeld.result} ${shownOk.result}`);
+  // The page itself takes the card out of its form (a "use another card" button): nothing of a card is left, and the stop ends.
+  const another = await call('click', { tab: t, ref: refOf(view, /\[(\d+)\] button "Use another card"/), sure: 'not-paying' }), emptiedByPage = await held(A, '/checkout ccnum'), afterPage = await call('click', { tab: t, ref: show });
+  check('once the page itself has emptied the card\'s boxes, buttons are pressed as always', another.result === undefined && emptiedByPage === '' && await held(A, '/checkout cvc') === '' && afterPage.result === undefined, `${another.result} "${emptiedByPage}" ${afterPage.result}`);
+  for (const [ref, f] of [[num, 'number'], [exp, 'expiry'], [cvc, 'security code'], [name, 'name on card']]) await fill(t, ref, 'HDFC card', f);
   // Emptying the card's boxes ends it: nothing of a card is in the form any more.
   for (const ref of [num, exp, cvc, name]) await fill(t, ref, undefined, undefined, { clear: 'yes' });
   const afterClear = await call('click', { tab: t, ref: show });
@@ -163,6 +167,19 @@ try {
   const post = A.posts.find(p => p.path === '/checkout'), payLog = readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('with a card in the form')).map(l => JSON.parse(l));
   check('when the agent says the owner asked for this purchase, the press goes through and the site gets the card; the log keeps what was not pressed and what was said', paid.result === undefined && post?.fields.ccnum === CARD_SAVED && post?.fields.cvc === CVC && post?.fields.ccexp === `${MM} / ${YY}`
     && payLog.some(l => l.result === '"Pay 499" with a card in the form: not pressed' && l.origin === A.origin && l.caller === 'test') && payLog.some(l => l.result === 'pressed "Pay 499" with a card in the form, as owner-asked-to-pay') && payLog.some(l => l.result === 'pressed "Show order details" with a card in the form, as not-paying'), `${paid.result} ${Object.keys(post?.fields || {})} ${payLog.length} log lines`);
+
+  // 5b. What the vault filled belongs to the page it filled it on. Sent to another site, the tab's parts are numbered
+  // from the start again: no box there reads as filled, an agent types into the box of the same number, and no button is
+  // held for a card that is not in this form. (Found 29 Dec: a box of the second site was shown as "filled by the vault".)
+  // (In a tab of its own: a new tab's parts have small numbers, as the other site's will.)
+  const t5 = (await call('open', { url: A.origin + '/checkout' })).tab, view5 = await call('see', { tab: t5 }), mine5 = ['Name on card', 'Card number', 'Expiry'].map(n => refOf(view5, box(n)));
+  for (const [i, f] of ['name on card', 'number', 'expiry'].entries()) await fill(t5, mine5[i], 'HDFC card', f);
+  const ELSEWHERE = A.origin.replace('127.0.0.1', 'localhost'), [there] = await at(t5, ELSEWHERE + '/checkout'), boxesThere = [...there.page.matchAll(/^\[(\d+)\] textbox "([^"]+)"(.*)$/gm)].map(m => ({ ref: Number(m[1]), name: m[2], more: m[3] }));
+  const stale = boxesThere.find(b => mine5.includes(b.ref) && !/password/.test(b.more));   // a box of this page with the number of a box the vault filled on the last one
+  const typedThere = stale ? await call('type', { tab: t5, ref: stale.ref, text: '4321' }) : {}, pressedThere = await call('click', { tab: t5, ref: refOf(there, /\[(\d+)\] button "Show order details"/) }), notMine = stale ? await fill(t5, stale.ref, undefined, undefined, { clear: 'yes' }) : {};
+  check('a tab sent to another site forgets what the vault filled on the page before: a box there with the same number is not shown as filled, takes an agent\'s typing, is not emptied as the vault\'s, and no button is held for a card that is not in this form', !!stale && !/filled by the vault/.test(there.page) && typedThere.ok === true && pressedThere.result === undefined && notMine.result === 'not_a_box'
+    && (await call('see', { tab: t5 })).page.includes(`[${stale.ref}] textbox "${stale.name}" (has text)`), `a box with a number from the last page: ${stale ? stale.name : 'NONE'}; ${/filled by the vault/.test(there.page) ? 'SHOWN AS FILLED' : 'not shown as filled'}; type: ${typedThere.ok || typedThere.error}; press: ${pressedThere.result || 'pressed'}; clear: ${notMine.result}`);
+  await call('close', { tab: t5 });
 
   // 6. An older checkout: the expiry as dropdowns, built four ways. The vault picks the one choice that is that month
   // or year. vault see shows such a dropdown as filled, not its choices or which is chosen; vault choose can't pick over it.
@@ -229,6 +246,9 @@ try {
   const msg = tries.find(x => x.what === 'textbox Message');   // free text takes words: the one place on that page a field of words may go
   check('another site gets nothing; a search box, a form sent by address or to another site get no words either (a text area does take words)', other.result === 'not_allowed' && !B.saw.size && tries.length >= 8 && tries.filter(x => x !== msg).every(x => x.r.result === 'not_a_box') && msg?.r.result === 'filled' && await held(A, '/wrong msg') === CITY
     && ![...A.saw.keys()].some(k => k.startsWith('/wrong ') && k !== '/wrong msg') && !B.posts.length, tries.map(x => `${x.what.trim()}: ${x.r.result}`).join(', '));
+  // An item with no scan has nothing to go into an upload box.
+  const noFile = await call('attach', { tab: t, ref: 1, item: 'Home' });
+  check('an item saved without a scan is not attached anywhere: the answer says it has none', noFile.result === 'not_upload' && /has no scan or file saved with it/.test(noFile.why), JSON.stringify(noFile).slice(0, 120));
   const tf = (await call('open', { url: A.origin + '/framed' })).tab; await sleep(600); const inFrames = [];
   for (let ref = 1; ref <= 120; ref++) inFrames.push(await fill(tf, ref, 'Home', 'city'));
   await call('close', { tab: tf });
