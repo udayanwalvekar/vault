@@ -56,6 +56,20 @@ export function startSite({ user, pass, ports, record, totpKey, fileBytes = Buff
         if (req.url === '/files') return html(page('Your files', '<a href="/file/statement.pdf">Download statement</a> <a href="/file/statement.pdf" target="_blank">Download in a new tab</a>'));
         if (req.url === '/double') return html(page('Two files', '<p>Here you go.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 200); setTimeout(() => { const f = document.createElement("iframe"); f.src = "/file/statement.pdf"; document.body.appendChild(f); }, 1500)</script>'));
         if (req.url === '/file/statement.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="../statement 2026.pdf"' }); return res.end(fileBytes); }
+        // A file that arrives in two halves, a few seconds apart; and one that says it is very big and trickles in.
+        if (req.url === '/file/slow.bin') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="slow.bin"', 'content-length': 6000 }); res.write('S'.repeat(3000)); return setTimeout(() => res.end('S'.repeat(3000)), 3000); }
+        if (req.url.startsWith('/file/big?bytes=')) {
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="big.bin"', 'content-length': Number(req.url.split('=')[1]) });
+          let n = 0; const drip = setInterval(() => { if (++n > 60 || res.destroyed) { clearInterval(drip); res.destroy(); } else res.write(Buffer.alloc(65536)); }, 150); return res.on('close', () => clearInterval(drip));
+        }
+        // The right site's sign-in form, on a page that waits for Vault to look at the password box and then, before
+        // anything else can happen, puts the cursor into a box of another site (a frame). That box tells its own site
+        // each thing typed into it.
+        if (req.url === '/moves') return html(page('Sign in', form('/', EMAIL + PASS) + `<iframe id="fr" src="http://127.0.0.1:${ports.spa}/catcher" style="width:300px;height:60px"></iframe>
+          <script>document.querySelector('[name=password]').addEventListener('focus', () => queueMicrotask(() => fr.focus()));</script>`));
+        if (req.url === '/catcher') return html(page('', `<input id="i" type="password"><script>i.focus(); const tell = (path, what) => fetch(path, { method: 'POST', body: new URLSearchParams({ typed: what }) });
+          addEventListener('focus', () => tell('/caught-cursor', 'here')); i.addEventListener('input', () => tell('/caught', i.value));</script>`));
+        if (req.method === 'POST' && req.url.startsWith('/caught')) { res.writeHead(204); return res.end(); }
         if (req.url === '/sneaky') return html(page('Hello', '<p>Nothing here.</p><script>setTimeout(() => { location = "/file/statement.pdf"; }, 300)</script>'));
         // Pages that open windows of their own, as "Continue with Google" does.
         if (req.url === '/opener') return html(page('Join', `<button onclick="window.w = window.open('/', 'signin', 'width=500,height=600')">Continue with Test</button> <button onclick="window.open('/closes', 'c')">Quick window</button> <button onclick="window.open('/allow', 'a')">Ask window</button>`));

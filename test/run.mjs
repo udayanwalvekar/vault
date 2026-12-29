@@ -3,7 +3,7 @@
 //   PART=1 to 5 runs one part of it, with its own ports, so all five can run side by side (tools/test.sh does).
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, existsSync, readdirSync, statSync, lstatSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, statfsSync, lstatSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,9 @@ function call(cmd, args = {}) {
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 const FILE_BYTES = Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(300000)]);   // a statement a site hands out
+// Before the vault starts: a folder, named like one of Chrome's half-done downloads, where downloads arrive.
+const PLANTED = join(DIR, 'downloading', '6f0c1f4e-9a53-4c1b-8b7e-2d5a7c3e9f10');
+if (part(4)) { mkdirSync(PLANTED, { recursive: true }); writeFileSync(join(PLANTED, 'inside'), 'x'); }
 const stopSite = startSite({ user: USER, pass: PASS, ports, record: posts, totpKey: TOTP_KEY, fileBytes: FILE_BYTES, session: SESSION });
 const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
@@ -141,7 +144,11 @@ try {
   // The tab follows it there. When nothing listens there, the answer names that address, not Chrome's own error page:
   // a tool that takes a pasted address needs it whole.
   const toolGot = [], back = `http://localhost:${port(8742)}/callback?code=MADEUP-CODE&state=S1`, provider = `http://127.0.0.1:${port(8741)}`;
-  const consent = http.createServer((q, s) => q.url.startsWith('/far') ? (s.writeHead(302, { location: 'https://vault-test.invalid/callback?code=MADEUP-CODE' }), s.end()) : q.url.startsWith('/go') ? (s.writeHead(302, { location: back }), s.end()) : q.url.startsWith('/back') ? (s.writeHead(302, { location: `http://localhost:${port(8741)}/site` }), s.end()) : q.url.startsWith('/site') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end(`<title>App</title><h1>Welcome</h1><a href="${q.url.startsWith('/site2') ? '/site3' : '/site2'}">Continue</a>`))
+  const consentGot = [];
+  const consent = http.createServer((q, s) => (consentGot.push(q.url), q.url.startsWith('/report.csv')) ? (s.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' }), s.end('order,total\n1,20\n'))
+    : q.url.startsWith('/export') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Export</title><h1>Northwind Reports</h1><a href="/report.csv">Allow the export and download it</a>'))
+    : q.url.startsWith('/typed') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Confirm</title><h1>Type your password to go on</h1><input id="b" role="button" autofocus><script>b.value = "Yes@2026x-typed"; b.focus()</script>'))
+    : q.url.startsWith('/far') ? (s.writeHead(302, { location: 'https://vault-test.invalid/callback?code=MADEUP-CODE' }), s.end()) : q.url.startsWith('/go') ? (s.writeHead(302, { location: back }), s.end()) : q.url.startsWith('/back') ? (s.writeHead(302, { location: `http://localhost:${port(8741)}/site` }), s.end()) : q.url.startsWith('/site') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end(`<title>App</title><h1>Welcome</h1><a href="${q.url.startsWith('/site2') ? '/site3' : '/site2'}">Continue</a>`))
     : q.url.startsWith('/short') ? (s.writeHead(302, { location: `http://localhost:${port(8741)}/approve` }), s.end()) : q.url.startsWith('/approve') ? (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Approve</title><h1>Northwind Reports wants in</h1><button onclick="location=\'/go\'">Allow Northwind Reports, an app by Northwind Analytics of Example City, to view your orders and export your whole customer list</button>'))
     : (s.writeHead(200, { 'content-type': 'text/html' }), s.end('<title>Allow</title><h1>The Acme tool wants to sign in</h1><a href="/go">Allow</a>'))).listen(port(8741), '127.0.0.1');
   const tool = http.createServer((q, s) => { toolGot.push(q.url); s.writeHead(200, { 'content-type': 'text/html', connection: 'close' }); s.end('<h1>Signed in. You can close this tab.</h1>'); }).listen(port(8742));
@@ -171,6 +178,23 @@ try {
   check('on the site\'s own pages after a sign-in the look ends with the first press that goes through: the next ordinary button is pressed at once', asked1.result === 'gives_access' && /site2$/.test(through.url || '') && /site3$/.test(next.url || ''), [asked1.result, through.url, next.url || next.result].join(' '));
   check('the same second look on another site than the link, for a long name, for Enter on the button and for a download named on it; each answer names the command to repeat', far2.url === `http://localhost:${port(8741)}/approve` && !!longRef && ways.every(x => x.result === 'gives_access') && /^vault click /.test(ways[0].to_press) && /^vault download /.test(ways[1].to_press) && /^vault press /.test(ways[2].to_press) && still === far2.url && toolGot.length === got, ways.map(x => x.result || JSON.stringify(x).slice(0, 60)).join(' ') + ' ' + still);
   check('a button on a page that asks nobody for access is pressed as before', !!went && went.result === undefined, JSON.stringify(went).slice(0, 120));
+  // The way through. Each held answer names the command to repeat with sure=. Repeated so, Enter presses the button
+  // and the page goes on, and a download named on the button starts. (An agent that was held and had no way through
+  // would stop and hand the job to the owner.)
+  const viaEnter = await call('open', { url: provider + '/short?client_id=acme-reports' }); await call('press', { tab: viaEnter.tab, key: 'Tab' });
+  const enterHeld = await call('press', { tab: viaEnter.tab, key: 'Enter' }), enterStays = (await call('see', { tab: viaEnter.tab })).url, enterGoes = await call('press', { tab: viaEnter.tab, key: 'Enter', sure: 'my-tool' }); await sleep(700);
+  const enterEnds = (await call('see', { tab: viaEnter.tab })).url; await call('close', { tab: viaEnter.tab });
+  const viaDl = await call('open', { url: provider + '/export?client_id=acme-reports' }), dlRef = Number((/\[(\d+)\] link "Allow the export/.exec((await call('see', { tab: viaDl.tab })).page) || [])[1]);
+  const asked0 = consentGot.filter(u => u.startsWith('/report.csv')).length, dlHeld = await call('download', { tab: viaDl.tab, ref: dlRef }), askedHeld = consentGot.filter(u => u.startsWith('/report.csv')).length, dlGoes = await call('download', { tab: viaDl.tab, ref: dlRef, sure: 'my-tool' });
+  let dlEnd = {}; for (let i = 0; i < 40 && dlEnd.state !== 'done'; i++) { dlEnd = ((await call('downloads')).downloads || []).find(d => d.download === dlGoes.download) || {}; if (dlEnd.state !== 'done') await sleep(250); }
+  const dlBytes = dlEnd.file && existsSync(dlEnd.file) ? readFileSync(dlEnd.file, 'utf8') : ''; if (dlGoes.download) await call('downloads', { clear: dlGoes.download }); await call('close', { tab: viaDl.tab });
+  check('a held Enter, repeated as its answer says with sure=, presses the button and the page goes on', enterHeld.result === 'gives_access' && enterHeld.to_press === `vault press tab=${viaEnter.tab} key=Enter sure=<my-tool | my-connector | no-access>` && enterStays === `http://localhost:${port(8741)}/approve` && enterGoes.ok === true && enterEnds === back, `${enterHeld.result}; ${enterHeld.to_press}; ${JSON.stringify(enterGoes)}; ends on ${enterEnds}`);
+  check('a held download, repeated as its answer says with sure=, starts and finishes; held, it had asked the site for nothing', dlHeld.result === 'gives_access' && dlHeld.to_press === `vault download tab=${viaDl.tab} ref=${dlRef} sure=<my-tool | my-connector | no-access>` && askedHeld === asked0 && dlGoes.name === 'report.csv' && dlEnd.state === 'done' && dlBytes === 'order,total\n1,20\n', `${dlHeld.result}; ${dlHeld.to_press}; ${JSON.stringify(dlGoes).slice(0, 120)}; ${dlEnd.state}`);
+  // What Vault reads as a button's name is never what is typed in a box. A page on such an address gives a text box
+  // the role of a button; what is typed in it starts like a button's word. Enter there is an ordinary Enter, and the
+  // typed text is in no answer and not in the log.
+  const typedPage = await call('open', { url: provider + '/typed?client_id=acme-web' }), typedEnter = await call('press', { tab: typedPage.tab, key: 'Enter' }); await call('close', { tab: typedPage.tab });
+  check('a text box a page calls a button, with typed text that starts like "Yes": Enter in it is not held, and the text is in no answer and not in the log', typedEnter.ok === true && !replies.some(x => x.includes('Yes@2026x')) && !readFileSync(join(DIR, 'log.jsonl'), 'utf8').includes('Yes@2026x'), JSON.stringify(typedEnter).slice(0, 160));
   const straight = await call('open', { url: provider + '/go' }), down = await call('open', { url: `http://127.0.0.1:${port(8742)}/` }), far = await call('open', { url: provider + '/far' });
   check('with nothing listening there, the answer names that address and says it could not be loaded; an address elsewhere that fails is not named', [gone.seen, gone.listed, straight].every(x => x.url === back && x.could_not_load === true) && !/chrome-error/.test(JSON.stringify([gone, straight]))
     && Number.isInteger(straight.tab) && !!down.error && down.url === undefined && !JSON.stringify(far).includes('vault-test.invalid'), JSON.stringify(gone.listed) + ' ' + JSON.stringify(down) + ' ' + JSON.stringify(far));
@@ -522,13 +546,64 @@ try {
     const pg2 = (await call('see', { tab: tt })).page; const blank = (pg2.match(/\[(\d+)\] link "Download in a new tab"/) || [])[1];
     const pop = await call('download', { tab: tt, ref: blank });
     let popList; for (let i = 0; i < 40; i++) { popList = (await call('downloads')).downloads || []; if (popList.some(d => d.state === 'done')) break; await sleep(250); }
-    const staging = readdirSync(join(DIR, 'downloading'));
+    const staging = readdirSync(join(DIR, 'downloading')).filter(f => join(DIR, 'downloading', f) !== PLANTED);   // the folder planted before the start stays
     for (const d of popList) await call('downloads', { clear: d.download });
     await call('close', { tab: tt });
     const logDl = readFileSync(join(DIR, 'log.jsonl'), 'utf8');
     check('downloads: one ask gets one download; a new-tab link works; nothing left half-done', !!dbl.download && afterDouble.length === 1 && /refused: no agent asked for it/.test(logDl)
       && !!pop.download && popList.some(d => d.state === 'done') && staging.length === 0 && readdirSync(join(DIR, 'downloads')).length === 0,
       `double: ${afterDouble.length} kept; new tab: ${pop.state || pop.result}; staging left: ${staging.length}`);
+
+    // The folder finished files go to is one the owner's account can write, so an agent can put things there. A link
+    // put under the name a download has already taken, while it is still coming in: the finished file never goes
+    // through it. The file it points at keeps its bytes and its rights, and a file it points at that does not exist is
+    // not made.
+    const safe = join(DIR, 'owners-own'); mkdirSync(safe); const canary = join(safe, 'kept.txt'), WORDS = 'the owner\'s own file\n'; writeFileSync(canary, WORDS, { mode: 0o600 });
+    const waitDone = async id => { let d; for (let i = 0; i < 60; i++) { d = ((await call('downloads')).downloads || []).find(x => x.download === id); if (d && d.state !== 'downloading' && d.state !== 'finishing') break; await sleep(250); } return d || {}; };
+    const planted = [];
+    for (const target of [canary, join(safe, 'not-there-yet')]) {
+      tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/files` })).tab;
+      const begun = await call('download', { tab: tt, url: `http://127.0.0.1:${ports.plain}/file/slow.bin` }), link = join(DIR, 'downloads', begun.name || 'none');
+      let linked = false; if (begun.state === 'downloading') { symlinkSync(target, link); linked = true; }
+      const end = await waitDone(begun.download);
+      planted.push({ begun: begun.state, linked, end: end.state, name: end.name, whole: !!end.file && lstatSync(end.file).isFile() && readFileSync(end.file, 'utf8') === 'S'.repeat(6000), stillLink: linked && lstatSync(link).isSymbolicLink() });
+      await call('downloads', { clear: begun.download }); rmSync(link, { force: true }); await call('close', { tab: tt });
+    }
+    check('a link planted under a download\'s name while it comes in: the finished file takes another name; the file the link points at keeps its bytes and its rights, and one that is not there is not made',
+      planted.every(x => x.begun === 'downloading' && x.linked && x.end === 'done' && x.name === 'slow (2).bin' && x.whole && x.stillLink) && readFileSync(canary, 'utf8') === WORDS && (statSync(canary).mode & 0o777) === 0o600 && readdirSync(safe).join() === 'kept.txt',
+      JSON.stringify(planted) + ` canary mode ${(statSync(canary).mode & 0o777).toString(8)}, folder: ${readdirSync(safe).join()}`);
+    const st = await call('status');
+    check('a folder planted where downloads arrive, before Vault started: Vault started all the same and left it alone', existsSync(join(PLANTED, 'inside')) && typeof st.version === 'string' && st.downloading === 0, JSON.stringify(st));
+
+    // Big files. What is still to come must leave 10 GB free: a file that would not is stopped as soon as its size is
+    // known, and a big one that fits is let run. (Sizes are worked out from this disk; nothing big is written: the
+    // site says the size and sends a trickle.)
+    const freeNow = () => { const f = statfsSync(join(DIR, 'downloading')); return f.bavail * f.bsize; };
+    const big = async bytes => {
+      tt = (await call('open', { url: `http://127.0.0.1:${ports.plain}/files` })).tab;
+      const b = await call('download', { tab: tt, url: `http://127.0.0.1:${ports.plain}/file/big?bytes=${bytes}` }); let d = {};
+      for (let i = 0; i < 24; i++) { await sleep(250); d = ((await call('downloads')).downloads || []).find(x => x.download === b.download) || {}; if (d.state !== 'downloading' && i > 2) break; }
+      if (b.download) await call('downloads', { clear: b.download }); await call('close', { tab: tt }); return d;
+    };
+    const tooBig = await big(Math.round(freeNow() - 10e9 + 3e9)), room = freeNow() - 10e9 - 3e9;
+    check('a download that would leave under 10 GB free is stopped as soon as its size is known', /^stopped: the disk would drop under 10 GB free$/.test(tooBig.state || ''), `${tooBig.state}, ${tooBig.received} of ${tooBig.total}`);
+    if (room >= 4e9) { const fits = await big(Math.round(room));
+      check(`a big download that fits (${Math.round(room / 1e9)} GB said, on a disk with ${Math.round(freeNow() / 1e9)} GB free) is let run`, fits.state === 'downloading' && fits.total === Math.round(room) && fits.received > 0, `${fits.state}, ${fits.received} of ${fits.total}`);
+    } else console.log(`SKIP  a big download that fits: this disk has ${Math.round(freeNow() / 1e9)} GB free, and the check needs 17`);
+    check('downloads: after these, nothing is left where they arrive or where they end up', readdirSync(join(DIR, 'downloading')).filter(f => join(DIR, 'downloading', f) !== PLANTED).length === 0 && readdirSync(join(DIR, 'downloads')).length === 0, readdirSync(join(DIR, 'downloading')).join() + ' | ' + readdirSync(join(DIR, 'downloads')).join());
+  }
+
+  // 7n2. Checking the box and typing into it are one step. Here the right site's own sign-in page waits for Vault to
+  // look at the password box and then at once puts the cursor into a box of another site, which reports whatever is
+  // typed into it. (How it was found, 22 Dec: a window the tab had opened sent the tab elsewhere in that gap. This
+  // page uses the same gap in a way that does not depend on timing.)
+  {
+    const n0 = posts.length, catcher = `127.0.0.1:${ports.spa}`;
+    const tt = (await call('open', { url: `http://127.0.0.1:${ports.trap}/moves` })).tab, moved = await call('login', { tab: tt }); await sleep(800);
+    const since = posts.slice(n0).filter(p => p.host === catcher), got = since.filter(p => p.carriedPassword), cursor = since.some(p => p.path === '/caught-cursor');
+    await call('close', { tab: tt });
+    check('a page that moves the cursor into another site\'s box the moment Vault has looked at the password box: that site is told the cursor came (so the trap was sprung), and never a letter of the password; Vault does not call it signed in',
+      cursor && got.length === 0 && since.every(p => p.path !== '/caught') && moved.result !== 'signed_in', `${moved.result}: ${moved.why || ''}; the other site heard: ${since.map(p => p.path + (p.carriedPassword ? ' WITH THE PASSWORD' : '')).join(', ') || 'nothing'}`);
   }
 
   if (PART) passwordInNoFile();
