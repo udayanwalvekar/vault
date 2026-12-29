@@ -146,7 +146,7 @@ c.on('connect', async () => {
     : cmd === 'frames' ? { cmd, action, site: a1, on: a2 }
     : cmd === 'categories' ? (action === 'add' ? { cmd, action, pays: a1, name: a2, specs: process.argv.slice(6) } : { cmd, action, name: a1 })
     : cmd === 'docs' && action === 'fields' ? { cmd, action, name: a1, whose: a2, field: a3 || undefined }
-    : cmd === 'docs' && ['propose', 'propose-check', 'propose-drop'].includes(action) ? { cmd, action, id: a1 }
+    : cmd === 'docs' && ['propose', 'propose-check', 'propose-drop'].includes(action) ? { cmd, action, id: a1, asked: process.env.VAULT_ASKED === '1' || undefined }
     : cmd === 'docs' && action === 'import' ? { cmd, action }   // (what follows "import" is only for the closing words here: cards or addresses)
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '', kind: a4, mode: process.argv[8] }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');

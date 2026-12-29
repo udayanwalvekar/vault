@@ -53,7 +53,7 @@ const gw = spawn('node', [join(ROOT, 'gateway/server.mjs')], { env });
 let gwOut = ''; gw.stdout.on('data', d => gwOut += d); gw.stderr.on('data', d => gwOut += d);
 for (let i = 0; i < 360 && !gwOut.includes('gateway ready') && gw.exitCode === null; i++) await sleep(250);
 const FILES = DIR.replace(/\/?$/, '') + '-files';
-const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); S4.close(); P1.close(); rmSync(DIR, { recursive: true, force: true }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };
+const done = async code => { gw.kill('SIGTERM'); await sleep(1500); A.close(); B.close(); S1.close(); S2.close(); S3.close(); S4.close(); P1.close(); rmSync(DIR, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 }); rmSync(FILES, { recursive: true, force: true }); rmSync(SOCK, { force: true }); process.exit(code); };   // (retries: the vault's own browser may still be closing on a busy Mac)
 if (!gwOut.includes('gateway ready')) { console.error('gateway did not start:\n' + gwOut); await done(1); }
 
 function call(cmd, args = {}) {
