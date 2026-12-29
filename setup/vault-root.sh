@@ -434,9 +434,8 @@ EOW
       # Allow lets this one import use Chrome's key. Always Allow would let any program that runs this helper read the
       # cards later with no prompt at all: the one wall there is would be gone.
       [ "$1" = addresses ] || echo "macOS will ask once to let Vault read the cards Chrome saved: type your Mac password, then press Allow. Never press Always Allow: any program on this Mac could then read those cards without asking you."
-      admin docs names | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-details.mjs" "$1" | admin docs import
-      # Chrome keeps its own copies, as open to any program there as they were before.
-      [ "$1" = addresses ] || echo "Chrome still has its own copies of your cards, no safer there than before. To take them out of Chrome: open chrome://settings/payments there and delete them."
+      # (After cards came in, the last line says that Chrome keeps its own copies, and where to delete them.)
+      admin docs names | sudo -u "$OWNER" env HOME="$OWNER_HOME" "$APP/node" --disable-sigusr1 "$APP/cli/import-details.mjs" "$1" | admin docs import "$1"
       exit 0
     fi
     echo "macOS will ask once to let Vault read Chrome's passwords: type your Mac password, then Allow."

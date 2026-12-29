@@ -56,13 +56,20 @@ try {
   let id = 0; const waits = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); waits.get(m.id)?.(m); waits.delete(m.id); };
   const js = async expr => { const r = await new Promise(y => { const i = ++id; waits.set(i, y); ws.send(JSON.stringify({ id: i, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } })); }); return r.result?.result?.value; };
   for (let i = 0; i < 40 && await js('typeof chrome.autofillPrivate?.saveCreditCard') !== 'function'; i++) await sleep(250);
+  // Chrome writes them a moment later, and on a busy Mac it can be a long moment or not at all the first time (in the
+  // full suite the lists were once read 1.5 seconds later, both empty). So: wait for Chrome's own lists to show them,
+  // and only when one is still empty after eight seconds ask Chrome again for that one.
   const saving = await js(`(async () => { try {
-    await chrome.autofillPrivate.saveCreditCard({ name: ${JSON.stringify(HOLDER)}, cardNumber: ${JSON.stringify(CARD1)}, expirationMonth: '08', expirationYear: '2031', cvc: ${JSON.stringify(CVC)}, nickname: '' });
-    await chrome.autofillPrivate.saveCreditCard({ name: ${JSON.stringify(HOLDER2)}, cardNumber: ${JSON.stringify(CARD2)}, expirationMonth: '11', expirationYear: '2033', nickname: '' });
-    await chrome.autofillPrivate.saveAddress({ fields: [{ type: 'NAME_FULL', value: ${JSON.stringify(FULL)} }, { type: 'ADDRESS_HOME_STREET_ADDRESS', value: ${JSON.stringify(STREET.join('\n'))} }, { type: 'ADDRESS_HOME_CITY', value: ${JSON.stringify(CITY)} },
-      { type: 'ADDRESS_HOME_STATE', value: 'Maharashtra' }, { type: 'ADDRESS_HOME_ZIP', value: ${JSON.stringify(PIN)} }, { type: 'ADDRESS_HOME_COUNTRY', value: 'IN' }, { type: 'PHONE_HOME_WHOLE_NUMBER', value: ${JSON.stringify('+91 ' + PHONE)} }], languageCode: 'en' });
+    const lists = async () => [(await chrome.autofillPrivate.getCreditCardList()).length, (await chrome.autofillPrivate.getAddressList()).length]; let n = await lists();
+    for (let again = 0; again < 3 && !(n[0] === 2 && n[1] === 1); again++) {
+      if (!n[0]) { await chrome.autofillPrivate.saveCreditCard({ name: ${JSON.stringify(HOLDER)}, cardNumber: ${JSON.stringify(CARD1)}, expirationMonth: '08', expirationYear: '2031', cvc: ${JSON.stringify(CVC)}, nickname: '' });
+        await chrome.autofillPrivate.saveCreditCard({ name: ${JSON.stringify(HOLDER2)}, cardNumber: ${JSON.stringify(CARD2)}, expirationMonth: '11', expirationYear: '2033', nickname: '' }); }
+      if (!n[1]) await chrome.autofillPrivate.saveAddress({ fields: [{ type: 'NAME_FULL', value: ${JSON.stringify(FULL)} }, { type: 'ADDRESS_HOME_STREET_ADDRESS', value: ${JSON.stringify(STREET.join('\n'))} }, { type: 'ADDRESS_HOME_CITY', value: ${JSON.stringify(CITY)} },
+        { type: 'ADDRESS_HOME_STATE', value: 'Maharashtra' }, { type: 'ADDRESS_HOME_ZIP', value: ${JSON.stringify(PIN)} }, { type: 'ADDRESS_HOME_COUNTRY', value: 'IN' }, { type: 'PHONE_HOME_WHOLE_NUMBER', value: ${JSON.stringify('+91 ' + PHONE)} }], languageCode: 'en' });
+      for (let i = 0; i < 32 && !(n[0] === 2 && n[1] === 1); i++) { await new Promise(y => setTimeout(y, 250)); n = await lists(); }
+    }
     await new Promise(y => setTimeout(y, 1500));
-    return JSON.stringify([(await chrome.autofillPrivate.getCreditCardList()).length, (await chrome.autofillPrivate.getAddressList()).length]); } catch (e) { return 'ERR ' + e.message; } })()`);
+    return JSON.stringify(n); } catch (e) { return 'ERR ' + e.message; } })()`);
   ws.close(); br.kill('SIGTERM'); for (let i = 0; i < 40 && br.exitCode === null && br.signalCode === null; i++) await sleep(250); br = null;
   const webData = join(profile, 'Default/Web Data'), blob = existsSync(webData) ? readFileSync(webData) : Buffer.alloc(0);
   check(`a real Chrome (${version}), hidden and with a profile of its own, saved two cards and an address by itself, and none of the card numbers is in its file in plain`, saving === '[2,1]' && blob.length > 0 && !blob.includes(CARD1) && !blob.includes(CARD2) && blob.includes(CITY), `${saving}; ${blob.length} bytes`);

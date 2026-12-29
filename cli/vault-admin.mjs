@@ -88,7 +88,9 @@ c.on('end', () => {
   else if (cmd === 'docs' && action === 'names') { if (r.names.length) console.log(r.names.join('\n')); }
   else if (cmd === 'docs' && action === 'import') console.log([...r.saved.map(x => `Saved ${clean(x.name)} (${clean(x.category)}): ${x.fields.map(clean).join(', ')}${x.left_out.length ? `. Left out, not cut or changed to fit: ${x.left_out.map(clean).join(', ')}` : ''}.`),
     ...r.skipped.map(x => `Not saved: "${clean(x.name)}": ${clean(x.why)}.`),
-    r.saved.length ? `\nSealed in the vault. Your agents see only these names. Vault types one into a form on a site you allowed it on: vault items allow https://site.example "${clean(r.saved[0].name)}"\nvault items open "<name>" shows you what was saved; vault items set "<name>" "<field>" changes one.` : 'Nothing was brought in.'].join('\n'));
+    r.saved.length ? `\nSealed in the vault. Your agents see only these names. Vault types one into a form on a site you allowed it on: vault items allow https://site.example "${clean(r.saved[0].name)}"\nvault items open "<name>" shows you what was saved; vault items set "<name>" "<field>" changes one.`
+      // Chrome keeps its own copies, as open to any program there as they were before.
+      + (a1 === 'cards' ? '\nChrome still has its own copies of your cards, no safer there than before. To take them out of Chrome: open chrome://settings/payments there and delete them.' : '') : 'Nothing was brought in.'].join('\n'));
   else if (cmd === 'docs' && action === 'fields') console.log(r.fields.map(f => `${f.name}\t${f.type}\t${f.hidden ? 1 : 0}\t${f.saved ? 1 : 0}\t${f.byAgent ? 1 : 0}`).join('\n'));
   else if (cmd === 'categories' && action === 'add') console.log((r.created ? `Added the category ${clean(r.category)}: ${r.fields.map(clean).join(', ')}.` : r.added.length ? `Added to ${clean(r.category)}: ${r.added.map(clean).join(', ')}. Its fields now: ${r.fields.map(clean).join(', ')}.` : `${clean(r.category)}: no new field (its fields: ${r.fields.map(clean).join(', ')}).`)
     + (r.said === false ? `\nIts items cannot pay: no stop before a press, and in your Chrome they are typed for as long as you allow them.`
@@ -137,6 +139,7 @@ c.on('connect', async () => {
     : cmd === 'frames' ? { cmd, action, site: a1, on: a2 }
     : cmd === 'categories' ? (action === 'add' ? { cmd, action, pays: a1, name: a2, specs: process.argv.slice(6) } : { cmd, action, name: a1 })
     : cmd === 'docs' && action === 'fields' ? { cmd, action, name: a1, whose: a2, field: a3 || undefined }
+    : cmd === 'docs' && action === 'import' ? { cmd, action }   // (what follows "import" is only for the closing words here: cards or addresses)
     : cmd === 'docs' ? { cmd, action, name: a1, whose: a2, until: a3 && a3 !== '-' ? a3 : '', kind: a4, mode: process.argv[8] }
     : { cmd: cmd === 'add' ? 'import' : cmd }) + '\n');
   if (cmd === 'import') { for await (const chunk of process.stdin) c.write(chunk); }
