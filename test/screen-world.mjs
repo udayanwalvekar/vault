@@ -167,6 +167,12 @@ function openWorld(dir) {
     vaultChrome: () => execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', join(APP, 'chrome/Google Chrome.app/Contents/Info.plist')], { encoding: 'utf8' }).trim(),
     // The updater that is on people's Macs today (0.9.0's), in place of this folder's: it knows nothing of the screen.
     oldUpdater() { writeFileSync(join(APP, 'bin/vault-root'), moved(readFileSync(join(ROOT, 'test/old/vault-root-0.9.0.sh'), 'utf8'), SB), { mode: 0o755 }); },
+    // A Mac where Vault was never installed: only the test releases, Google Chrome and an empty home are there.
+    blank() {
+      world.reset(); for (const f of readdirSync(join(SB, 'Library'))) if (f !== 'AgentVault-testrel') rmSync(join(SB, 'Library', f), { recursive: true, force: true });
+      for (const d of ['launchd', 'dscl', 'usr/local/bin', 'home']) { rmSync(join(SB, d), { recursive: true, force: true }); mkdirSync(join(SB, d), { recursive: true }); }
+      mkdirSync(join(SB, 'Library/LaunchDaemons'), { recursive: true }); rmSync(join(SB, 'account-writes'), { force: true });
+    },
     // Back to the moment after the first install.
     reset() {
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) rmSync(join(SB, d), { recursive: true, force: true });
@@ -227,6 +233,12 @@ export function makeWorld(dir) {
 # A stand-in for sudo (test/screen-world.mjs): the root side runs as you, inside ${SB}.
 if [ -n "\${FAKE_ASK:-}" ]; then printf 'Password:' > /dev/tty; IFS= read -rs _ < /dev/tty || true; printf '\\n' > /dev/tty; fi
 exec /usr/bin/env -i PATH=/usr/bin:/bin SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_PACE="\${FAKE_PACE:-}" FAKE_SLEEP="\${FAKE_SLEEP-0}" FAKE_BOOT="\${FAKE_BOOT:-}" FAKE_SWAP_WAIT="\${FAKE_SWAP_WAIT:-}" FAKE_NO_PUT_BACK="\${FAKE_NO_PUT_BACK:-}" FAKE_SLOW_NODE="\${FAKE_SLOW_NODE:-}" /bin/bash "$@"
+`, 0o755);
+
+  // The same, the way the Mac's own sudo starts a command: it hands on the home and the search path of whoever called it.
+  w('sudo-as-the-mac-does', `#!/bin/bash
+# A stand-in for sudo that, like the Mac's, keeps HOME and PATH (test/screen-world.mjs). Runs the command as you, inside ${SB}.
+exec /usr/bin/env -i PATH="$PATH" HOME="$HOME" SUDO_USER="$(/usr/bin/id -un)" BASH_ENV=${SB}/stubs.sh FAKE_SLEEP=0 "$@"
 `, 0o755);
 
   const world = openWorld(SB), APP = world.APP;

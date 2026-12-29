@@ -7,13 +7,15 @@
 //      own /bin/bash with the same `set` flags, also with nobody reading their output;
 //   C. the two real setup scripts from start to end in a stand-in Mac (test/screen-world.mjs): first install, update,
 //      a failed update put back, repair, the hourly self-update, and 0.9.0's own updater running the new release;
+//      also what an install or update must leave alone or keep shut: the hidden account on an update, the debugging
+//      signal on the installed command, and the real install.sh from nothing with an agent's planted files in the way;
 //   D. the real `vault update` in a terminal (test/pty.c), every way it can end, at 80 columns and in a narrow window.
 // Every run of the real command is walled off from the real sudo, in a home of its own. Exits non-zero if a check fails.
 //   E. the two real setup scripts with a gateway that takes the call and never answers: every look at the gateway has a
 //      time limit of the script's own, so an update that cannot be interrupted always ends.
 // PART=1 runs A, B and C; PART=2 runs D; PART=3 runs E (tools/test.sh runs the three side by side). ONLY=A|B|C|D|E runs one kind.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { clean, closing, ending, fit, frame, HELD, lines, parse, Story, whatsNew, width, wrap } from '../cli/update.mjs';
@@ -411,6 +413,29 @@ async function scripts() {
   const shut = await sig(world.vault, ['status'], world.env());
   await world.silent(false);
   check('the installed command, sent that signal while it waits on the gateway: it is running Vault\'s own program with the signal switched off, stays up, and opens no debugger', shut.node && / --disable-sigusr1 .*\/cli\/vault\.mjs status$/.test(shut.line) && shut.alive && shut.listens === '' && !door.test(shut.err), JSON.stringify(shut));
+  // The installer itself, from nothing, on a Mac where an agent got there first. Everything it does as root is steered
+  // by nothing the owner's account can write. Planted here, in the owner's home and where the command goes: a curl
+  // settings file that fetches one more address and writes it elsewhere, look-alikes of the tools root uses at the
+  // front of the search path, and a link under the command's own name that points at a script of the owner's.
+  // The Mac's own sudo hands HOME and the search path on to root, and so does the stand-in used here.
+  world.blank();
+  const home = join(world.SB, 'home'), fakes = join(home, 'bin'), ranAsRoot = join(home, 'ran-as-root'), hijacked = join(home, 'hijacked'), ownScript = join(home, 'owners-script'), cmdLink = join(world.SB, 'usr/local/bin/vault-t'), SCRIPT = '#!/bin/sh\necho the owner\'s own script\n';
+  mkdirSync(fakes, { recursive: true }); for (const tool of ['plutil', 'shasum', 'tar', 'mktemp']) writeFileSync(join(fakes, tool), `#!/bin/sh\necho ${tool} >> '${ranAsRoot}'\nexec /usr/bin/${tool} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(home, '.curlrc'), `url = "file:///etc/hosts"\noutput = "${hijacked}"\n`); writeFileSync(ownScript, SCRIPT, { mode: 0o755 }); symlinkSync(ownScript, cmdLink);
+  const asYou = { PATH: `${fakes}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home };
+  // That each planted thing works, where nothing guards against it: as the owner, plain.
+  spawnSync('/usr/bin/curl', ['-fsS', '-o', join(DIR, 'fetched-plain'), 'file:///etc/shells'], { env: asYou }); spawnSync('/bin/sh', ['-c', 'plutil -help >/dev/null 2>&1'], { env: asYou });
+  const bites = existsSync(hijacked) && existsSync(ranAsRoot); rmSync(hijacked, { force: true }); rmSync(ranAsRoot, { force: true });
+  const theirs = moved(readFileSync(join(ROOT, 'install.sh'), 'utf8'), world.SB), sudoLine = '/usr/bin/sudo /bin/bash -c "$ROOT"', installer = join(DIR, 'install.sh');
+  writeFileSync(installer, theirs.replace(sudoLine, `'${join(world.SB, 'sudo-as-the-mac-does')}' /bin/bash -c "$ROOT"`));
+  const inst = await new Promise(done => { const c = sandboxed('/bin/bash', [installer], { env: { ...asYou, VAULT_INSTANCE: 't' }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => err += d); c.on('close', code => done({ code, out, err })); });
+  check('the planted things do work where nothing guards against them (so the next check means something)', bites && theirs.split(sudoLine).length === 2);
+  check('the real installer, from nothing, with those planted: Vault 0.0.1 is installed and answers; root ran none of the look-alike tools and fetched nothing the settings file asked for',
+    inst.code === 0 && world.version() === '0.0.1' && world.answers()?.logins === 214 && !existsSync(ranAsRoot) && !existsSync(hijacked), `exit ${inst.code}, version ${world.version()}, look-alikes run: ${existsSync(ranAsRoot) ? readFileSync(ranAsRoot, 'utf8').trim().split('\n').join(',') : 'none'}, fetched for the settings file: ${existsSync(hijacked)}\n${inst.err.slice(-400)}`);
+  check('... and the link under the command\'s name is left as it is, with the script it points at untouched; the installer says where Vault\'s command is instead',
+    lstatSync(cmdLink).isSymbolicLink() && readlinkSync(cmdLink) === ownScript && readFileSync(ownScript, 'utf8') === SCRIPT && (statSync(ownScript).mode & 0o777) === 0o755 && inst.out.includes(`is another program, so Vault's command is ${world.APP}/bin/vault`), inst.out.slice(-300));
+  const curls = ['install.sh', 'setup/apply.sh', 'setup/vault-root.sh'].flatMap(f => readFileSync(join(ROOT, f), 'utf8').split('\n').filter(l => /(^|[ ({;])curl -/.test(l) && !/^\s*#/.test(l)));
+  check(`each of the ${curls.length} downloads root makes tells curl first of all to read no settings file`, curls.length >= 3 && curls.every(l => /curl -q /.test(l)), curls.filter(l => !/curl -q /.test(l)).join('\n'));
   const asOwner = readFileSync(join(ROOT, 'setup/vault-root.sh'), 'utf8').split('\n').filter(l => /sudo -u "\$OWNER"/.test(l) && /"\$APP\/node"/.test(l) && !/^\s*#/.test(l));
   check(`vault-root.sh: each of the ${asOwner.length} helpers it runs as the owner (your documents' opened copies, the Chrome import) starts Node.js with that signal switched off`, asOwner.length >= 3 && asOwner.every(l => /"\$APP\/node" --disable-sigusr1 /.test(l)), asOwner.filter(l => !/--disable-sigusr1/.test(l)).join('\n'));
 }

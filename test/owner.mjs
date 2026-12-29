@@ -1,5 +1,7 @@
 // Owner commands never put a Touch ID or password prompt on the owner's screen when no person is at a terminal.
 // Every run here is walled off from sudo (macOS sandbox), so even a broken version can't make this Mac ask.
+// Also here, with a stand-in for sudo: connecting Chrome never shows an agent the pairing code, and vault uninstall
+// leaves the owner's own notes.
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
