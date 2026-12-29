@@ -104,7 +104,10 @@ export function wall(text, asked = '', how = '', fetched = '', strangers = false
   if (moved && !planted) return { site: originOf(moved[1]) || originOf(asked) };
   if (planted && originOf(asked)) return { site: originOf(asked) };
   if (LOGIN_TITLE.test(text)) return { site: originOf(asked) };
-  if (PASSWORD_BOX.some(r => r.test(text)) || WALL_WORDS.some(r => r.test(text))) return { site: originOf(asked) };
+  // A password box beside a card-number box or an expiry box is a card form (many real ones make the security code a
+  // password box), not a sign-in: the words for a card are said there, never these. (Real agents, 29 Dec: at a checkout
+  // read from the shell the check said "sign-in wall", 6 times in 6.)
+  if ((PASSWORD_BOX.some(r => r.test(text)) && !CARD_SIDE.some(r => r.test(text))) || WALL_WORDS.some(r => r.test(text))) return { site: originOf(asked) };
   return null;
 }
 
@@ -170,6 +173,8 @@ const BOX = String.raw`(?:textbox|spinbutton|text ?field|edit ?text|<input\b)`;
 const boxed = words => [new RegExp(String.raw`${BOX}[^\n]{0,120}?\b(?:${words})\b`, 'i'), new RegExp(String.raw`\b(?:${words})\b[^\n]{0,40}\b(?:textbox|text ?field|edit ?text)\b`, 'i')];
 const CARD_NUMBER = String.raw`card ?number|card no\.?|cc-number|cardnumber`, CARD_REST = String.raw`cvc|cvv|cvn|security code|expir(?:y|ation)(?: date)?|cc-exp|cc-csc|mm ?\/ ?yy(?:yy)?`;
 const CARD_BOX = [...boxed(CARD_NUMBER), /\b1234 1234 1234 1234\b/], CARD_REST_BOX = boxed(CARD_REST);
+// A card-number box or an expiry box: beside one of these a password box is the card's security code, not a sign-in.
+const CARD_SIDE = [...CARD_BOX, ...boxed(String.raw`expir(?:y|ation)(?: date)?|cc-exp|mm ?\/ ?yy(?:yy)?`)], PW_BOX = PASSWORD_BOX.slice(0, 3);
 const CARD_LABELS = new RegExp(String.raw`\b(?:${CARD_NUMBER})\b[^]{0,400}\b(?:${CARD_REST})\b[^]{0,200}\b(?:${CARD_REST})\b`, 'i');
 const FRAME_HOSTS = (() => { try { return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../gateway/payment-frames.json'), 'utf8')).frames.map(f => new URL(f).host.replace(/[^\w-]/g, '\\$&')); } catch { return []; } })();
 const PAY_FRAME = [/\bSecure (?:payment|card number|card|expiration date|CVC) input frame\b/i, ...(FRAME_HOSTS.length ? [new RegExp(String.raw`\b(?:${FRAME_HOSTS.join('|')})\/`, 'i')] : [])];
@@ -184,7 +189,7 @@ export function wants(text, how = 'view') {
   if (text.length > LOOK) text = text.slice(0, LOOK * 3 / 4) + '\n' + text.slice(-LOOK / 4);
   if (VAULT_TALK.test(text)) return null;
   const any = l => l.some(r => r.test(text));
-  if ((any(CARD_BOX) && any(CARD_REST_BOX)) || (any(PAY_FRAME) && CARD_WORDS.test(text)) || (how === 'view' && (CARD_LABELS.test(text) || CARD_ASK.test(text) || (PAY_METHOD.test(text) && CARD_WORD.test(text))))) return 'card';
+  if ((any(CARD_BOX) && any(CARD_REST_BOX)) || (any(CARD_SIDE) && any(PW_BOX)) || (any(PAY_FRAME) && CARD_WORDS.test(text)) || (how === 'view' && (CARD_LABELS.test(text) || CARD_ASK.test(text) || (PAY_METHOD.test(text) && CARD_WORD.test(text))))) return 'card';
   if (any(ID_BOX)) return 'id';
   return null;
 }
