@@ -514,13 +514,14 @@ try {
   // the vault's log has its "typing" line for that try, written as the value leaves the vault. (Without that line the
   // cursor moved before the look was over, the look itself named the other frame, and nothing was tried: such a try
   // passed for "in the gap" before, and the check then held even with the add-on's own asking taken out; 30 Dec.)
-  await inCard(`addEventListener('message', e => { if (e.data && typeof e.data.vault === 'string') window.words = (window.words || 0) + 1; if (e.data && typeof e.data.vault === 'string' && window.armed != null) { const d = window.armed; window.armed = null; setTimeout(() => parent.postMessage({ steal: 1 }, '*'), d); } }, true); true`);
+  await inCard(`addEventListener('message', e => { if (e.data && typeof e.data.vault === 'string') window.words = (window.words || 0) + 1; if (e.data && typeof e.data.vault === 'string' && window.armed != null) { const d = window.armed; window.armed = null; window.pending = setTimeout(() => parent.postMessage({ steal: 1 }, '*'), d); } }, true); true`);
   const sawBD = JSON.stringify([...D.saw]), staged = [], leftVault = () => readFileSync(join(DIR, 'log.jsonl'), 'utf8').split('\n').filter(l => l.includes('"typing')).length; let stolen = {}, inGap = false;
   // Too early (the look named the other frame): wait longer. Too late (the card went into its own box): wait less.
   for (let lo = 0, hi = 400, wait = 60, tries = 0; tries < 30 && !inGap; tries++) {
-    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`window.armed = ${wait}; 0`); const before = leftVault(); stolen = await card(A.origin + '/shop', 'number');
+    await local('/json/activate/' + shop.id); await inFrame(shop, ROW.ccnum); await inCard(`clearTimeout(window.pending); window.armed = ${wait}; 0`); const before = leftVault();   // (a move still waiting from the try before would land in this one) stolen = await card(A.origin + '/shop', 'number');
     const early = stolen.frame === D.origin && leftVault() === before; inGap = stolen.frame === D.origin && !early; staged.push(`${wait} ms: ${inGap ? 'in the gap' : early ? 'too early' : stolen.result}`);
-    if (early) lo = wait; else hi = wait; if (hi - lo < 6) { lo = 0; hi = 400; } wait = Math.round((lo + hi) / 2 + (tries % 3 - 1) * 3);
+    // (on a busy Mac the look alone can take longer than any wait tried so far: then the range grows upward)
+    if (early) { lo = wait; if (hi - lo < 6) hi = Math.min(hi * 2, 4000); } else { hi = wait; if (hi - lo < 6) lo = 0; } wait = Math.round((lo + hi) / 2 + (tries % 3 - 1) * 3);
   }
   const thief = JSON.parse(await inWorld(D.origin + '/cardframe', '() => globalThis.heard'));
   check('a frame that took the cursor after the look is asked first, with no value, and refuses for itself: it is never handed the value, and nothing is typed in it', inGap && stolen.result === 'not_a_box' && stolen.frame === D.origin && thief.some(h => h[0] === 'framed') && !JSON.stringify(thief).includes(CARDNO) && JSON.stringify([...D.saw]) === sawBD, `${staged.join('; ')}; that frame was asked ${thief.filter(h => h[0] === 'framed').length} time(s); the value among it: ${JSON.stringify(thief).includes(CARDNO)}`);

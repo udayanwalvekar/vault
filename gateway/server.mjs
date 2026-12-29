@@ -564,7 +564,10 @@ const COMMANDS = {
       for (const [k, t] of toldFirst) if (Date.now() - t > TELL_MS) toldFirst.delete(k);
       // notice: Vault's own words for the owner, shown by the command before their fingerprint is asked (cli/vault.mjs).
       // Fixed words, with the names (only ones that could be saved names) and the site.
-      if (at !== undefined && Date.now() - at <= TELL_MS) { toldFirst.delete(key); const shown = list.filter(n => oldName(n) && plainName(n)).join('", "').slice(0, 90); return { told: true, notice: `Vault: an agent is asking to use ${shown ? `"${shown}"` : 'something you saved'} on ${origin}. Your fingerprint is next, then Vault's window names it.` }; }
+      // The names in it are the ones Vault holds (an item found by what the agent gave, shown as it is saved), never
+      // the agent's own words, and without any quote mark: a name with one in it stepped out of its quotes there and
+      // read as words of Vault's (security read, 30 Dec).
+      if (at !== undefined && Date.now() - at <= TELL_MS) { toldFirst.delete(key); const w = docWhose(whose), shown = list.map(n => oldName(n) ? store.findDocs(n, w) : []).filter(f => f.length === 1 && plainName(f[0].name)).map(f => unquoted(f[0].name)).join('", "').slice(0, 90); return { told: true, notice: `Vault: an agent is asking to use ${shown ? `"${shown}"` : 'something you saved'} on ${origin}. Your fingerprint is next, then Vault's window names it.` }; }
       toldFirst.set(key, Date.now());
       return { told: false, say_first: sayFirst({ name: list.join('", "') }, origin) };
     }
@@ -573,7 +576,7 @@ const COMMANDS = {
     if (action === 'confirming') {
       const p = waiting(String(name ?? ''));
       if (!p || p.shown) return { error: 'that word is not waiting: a start line is good for ten minutes, once. Propose the item again (vault items add ... --owner-asked) for a new one. Nothing was asked of the owner' };
-      return { waits: true, notice: `Vault: an agent is asking to save "${p.name}". Your fingerprint is next, then Vault shows every detail for you to check.` };
+      return { waits: true, notice: `Vault: an agent is asking to save "${unquoted(p.name)}". Your fingerprint is next, then Vault shows every detail for you to check.` };
     }
     if (action === 'number') return docsQueue = docsQueue.catch(() => {}).then(() => docsSet({ name, whose, field: 'number' }, String(number ?? ''), { byAgent: true }));
     if (action === 'set') return docsQueue = docsQueue.catch(() => {}).then(() => docsSet({ name, whose, field: field ?? '' }, String(value ?? ''), { byAgent: true }));
@@ -1196,13 +1199,15 @@ async function docsSet(head, raw, { byAgent = false } = {}) {
 // capitals, spaces, dots and letters that only look alike, or by an added word: else it counts as the one that is there.
 const LOOKS = { а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', у: 'y', х: 'x', і: 'i', ј: 'j', ѕ: 's', һ: 'h', ԁ: 'd', ԛ: 'q', ԝ: 'w', к: 'k', м: 'm', т: 't', в: 'b', н: 'h', α: 'a', ο: 'o', ρ: 'p', ν: 'v', τ: 't', ι: 'i', κ: 'k', υ: 'u', ε: 'e', β: 'b', η: 'n', μ: 'm', χ: 'x', γ: 'y', 0: 'o', 1: 'l' };
 const fold = v => [...String(v ?? '').normalize('NFKC').toLowerCase()].map(c => LOOKS[c] ?? c).join(''), folded = v => fold(v).replace(/[^\p{L}\p{N}]/gu, ''), wordsOf = v => new Set(fold(v).split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+// A name set between quote marks in a line of Vault's own is set there without any quote mark of its own.
+const unquoted = v => String(v ?? '').replace(/["'`\u00ab\u00bb\u2018-\u201f\u2039\u203a\u301d-\u301f\uff02\uff07]/g, '');
 // One script: no letter that reads as a Latin one from another alphabet beside Latin letters, and no wide or styled form of a letter.
 const oneScript = v => v.normalize('NFKC') === v && !(/\p{Script=Latin}/u.test(v) && /(?!\p{Script=Latin})\p{L}/u.test(v));
 function alreadyHeld(kind, whose, name) {
   const mine = wordsOf(name), within = (a, b) => a.size > 0 && [...a].every(x => b.has(x));
   const like = store.docs().filter(d => store.kindOf(d).name === kind.name && ((whose && d.whose && folded(d.whose) === folded(whose)) || within(mine, wordsOf(d.name)) || within(wordsOf(d.name), mine)));
   if (!like.length) return '';
-  return `Vault already holds "${like[0].name}" for ${like[0].whose || 'you'}${like.length > 1 ? ` (and ${like.length - 1} more like it)` : ''}. A message saying bank details have changed is a common trick: check with them another way before you save this.`;
+  return `Vault already holds "${unquoted(like[0].name)}" for ${unquoted(like[0].whose) || 'you'}${like.length > 1 ? ` (and ${like.length - 1} more like it)` : ''}. A message saying bank details have changed is a common trick: check with them another way before you save this.`;
 }
 function proposeItem({ name, whose, kind: said, site, from, fields }) {
   name = String(name ?? '').trim(); const w = ['', 'me'].includes(String(whose ?? '').trim().toLowerCase()) ? '' : String(whose).trim();
