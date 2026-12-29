@@ -13,7 +13,8 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findChrome } from '../gateway/browser.mjs';
-import { cardNumber, network, unlock, chromeKey } from '../cli/import-details.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { cardNumber, network, unlock, chromeKey, phoneOf } from '../cli/import-details.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.TEST_DIR; if (!DIR) { console.error('set TEST_DIR'); process.exit(2); }
@@ -27,7 +28,7 @@ const digits = n => Array.from({ length: n }, () => randomInt(10)).join(''), let
 const withCheck = d => { let sum = 0; for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2 === 0) { n *= 2; if (n > 9) n -= 9; } sum += n; } return d + (10 - sum % 10) % 10; };
 const CARD1 = withCheck('4' + digits(14)), CARD2 = withCheck('52' + digits(13)), CVC = '7' + digits(2), HOLDER = 'Asha ' + letters(7), HOLDER2 = 'Ravi ' + letters(7);
 const STREET = [`${1 + randomInt(98)} ${letters(6)} Lake Road`, `Flat ${1 + randomInt(40)}, ${letters(5)} Towers`, 'Near the old bridge'], CITY = 'Zed' + letters(6), PIN = '4' + digits(5), PHONE = '9' + digits(9), FULL = 'Meera ' + letters(8);
-const SECRETS = [CARD1, CARD2, STREET[0], STREET[1], PHONE, FULL, HOLDER2];   // never in a reply, the log or the gateway's output (the holder of card one is typed as a NAME on purpose, below)
+const SECRETS = [CARD1, CARD2, STREET[0], STREET[1], PHONE, FULL, HOLDER2, '2125550100'];   // never in a reply, the log or the gateway's output (the holder of card one is typed as a NAME on purpose, below)
 
 mkdirSync(DIR, { recursive: true, mode: 0o700 }); mkdirSync(FILES, { recursive: true, mode: 0o700 });
 let gw = null, gwOut = '', br = null;
@@ -37,6 +38,11 @@ try {
   // 1. The small parts on their own: a card number is one by its check sum, and Chrome's lock opens with Chrome's key only.
   const lock = (text, pass, tag = 'v10') => { const c = createCipheriv('aes-128-cbc', chromeKey(pass), Buffer.alloc(16, 0x20)); return Buffer.concat([Buffer.from(tag), c.update(text, 'utf8'), c.final()]); };
   check('a card number is 12 to 19 digits with a right check sum; anything else is none', cardNumber(CARD1) === CARD1 && cardNumber(CARD1.replace(/(.{4})/g, '$1 ')) === CARD1 && cardNumber(CARD1.slice(0, 15) + (+CARD1[15] + 1) % 10) === null && cardNumber('4111') === null && cardNumber('') === null && cardNumber('abcd' + digits(12)) === null && network(CARD1) === 'Visa' && network(CARD2) === 'Mastercard');
+  // Whose card, by how its number begins: the exact beginnings first, and just "Card" where the beginning says nothing
+  // sure (a broad "60" once made a Discover card a RuPay). And a phone number that is more than a number is none.
+  check('a card is named by the exact beginning of its number, and is just a "Card" where that is not sure; a phone number with an extension or letters is left out, never run together', network('6011000000000004') === 'Discover' && network('6521500000000000') === 'RuPay' && network('6080010000000000') === 'RuPay' && network('6500000000000002') === 'Discover' && network('6099990000000000') === 'Card'
+    && network('8199990000000000') === 'RuPay' && network('8300000000000000') === 'Card' && network('378282246310005') === 'American Express' && network('3566002020360505') === 'JCB' && network('2223003122003222') === 'Mastercard' && network('6200000000000005') === 'UnionPay'
+    && phoneOf('+1 (212) 555-0100 ext. 42') === null && phoneOf('212-555-0100 x42') === null && phoneOf('+91 98765 43210') === '9876543210' && phoneOf('+44 20 7946 0958') === '442079460958' && phoneOf('') === '');
   check('Chrome\'s lock on a value opens with Chrome\'s key, and with no other key and no other tag', unlock(lock(CARD1, 'the key'), chromeKey('the key')) === CARD1 && unlock(lock(CARD1, 'the key'), chromeKey('another key')) === null && unlock(lock(CARD1, 'the key', 'v11'), chromeKey('the key')) === null && unlock(null, chromeKey('the key')) === null);
 
   // 2. A real Chrome saves them itself. Hidden, a profile of its own, a stand-in keychain (its key is then "mock_password").
@@ -105,6 +111,28 @@ try {
   const addrIn = await asOwner(['import', 'addresses'], shown => shown.includes(CITY) ? 'Home address' : 'unexpected'), home = opened('Home address');
   check('vault import addresses brings in an address as Chrome saved it: the first line of the street, the rest in the second line, city, state, PIN code, the country by its name, the phone number without the country\'s code', addrIn.code === 0 && home?.['full name'] === FULL && home['line 1'] === STREET[0] && home['line 2'] === `${STREET[1]}, ${STREET[2]}` && home.city === CITY && home.state === 'Maharashtra' && home['PIN code'] === PIN && home.country === 'India' && home.phone === PHONE
     && new RegExp(`\\n${STREET[0]}, ${CITY} \\(${FULL}\\)\\n`).test('\n' + addrIn.out) && /Saved Home address \(Address\): full name, phone, line 1, line 2, city, state, PIN code, country\./.test(addrIn.out) && !/macOS will ask/.test(addrIn.out) && /macOS will ask once to let Vault read the cards Chrome saved/.test(cardsIn.out), `exit ${addrIn.code}: ${JSON.stringify(home).slice(0, 80)}`);
+  // 6. What does not fit, and what can't be read, is said and never changed or passed over in silence. Two more Chrome
+  // profiles, made from the real Chrome's own file above (so they are laid out as Chrome lays them out), then altered
+  // as real ones go wrong: in one, Chrome keeps its cards and addresses another way than this program knows (a column
+  // and a table under other names); in the other, an address has a phone number with an extension and a first line
+  // longer than Vault keeps, and a card's security code is locked with something this key does not open.
+  const prof = n => { const d = join(HOME, 'Library/Application Support/Google/Chrome', n); mkdirSync(d, { recursive: true }); copyFileSync(webData, join(d, 'Web Data')); return new DatabaseSync(join(d, 'Web Data')); };
+  const p1 = prof('Profile 1'); p1.exec('alter table credit_cards rename column card_number_encrypted to card_number_kept_otherwise; alter table addresses rename to addresses_kept_otherwise'); p1.close();
+  const LONG_LINE = ('Plot ' + digits(3) + ', ' + letters(20) + ' ').repeat(8).slice(0, 230), p2 = prof('Profile 2');
+  p2.prepare("update address_type_tokens set value = ? where type = 14").run('+1 (212) 555-0100 ext. 42'); p2.prepare("update address_type_tokens set value = ? where type = 77").run(LONG_LINE + '\nSecond line');
+  p2.prepare('update local_stored_cvc set value_encrypted = ?').run(Buffer.from('v10 not what this key opens')); p2.prepare('delete from credit_cards where guid not in (select guid from local_stored_cvc)').run(); p2.close();
+  const odd = await asOwner(['import', 'cards'], shown => /Left out, not changed to fit: security code/.test(shown) ? 'Odd card' : ''), oddCard = opened('Odd card');
+  check('a Chrome profile whose cards can\'t be read is said by its name, not shown as "nothing saved"; a security code this key does not open is said as that, and left out', odd.code === 0 && /Chrome's saved cards in its profile "Profile 1" could not be read/.test(odd.out) && new RegExp(`Visa ending ${CARD1.slice(-4)}, ${HOLDER}, expires 08/2031, its security code could not be read\\n  Left out, not changed to fit: security code: Chrome's copy of it could not be read\\.`).test(odd.out)
+    && oddCard?.number === CARD1 && oddCard['security code'] === undefined && /Saved Odd card \(Card\): number, expiry, name on card\. Left out, not cut or changed to fit: security code\./.test(odd.out) && ![CARD1, CVC].some(x => odd.out.includes(x)), odd.out.split('\n').filter(l => /could not be read|Left out/.test(l)).join(' | ').slice(0, 300));
+  const oddAddr = await asOwner(['import', 'addresses'], (shown, out) => /Left out, not changed to fit: phone/.test(out.slice(-400)) || !shown.includes(STREET[0]) ? 'Long address' : ''), long = opened('Long address');
+  check('an address part that would not fit as it is (a phone number with an extension, a line over 200 characters) is left out and said, never cut or run together; a profile whose addresses can\'t be read is said by name', oddAddr.code === 0 && /Chrome's saved addresses in its profile "Profile 1" could not be read/.test(oddAddr.out) && /Left out, not changed to fit: phone: it has an extension or letters/.test(oddAddr.out) && /Left out, not changed to fit: line 1: longer than 200 characters/.test(oddAddr.out)
+    && long?.city === CITY && long['line 1'] === undefined && long.phone === undefined && long['line 2'] === 'Second line' && !oddAddr.out.includes(LONG_LINE.slice(0, 200)) && !oddAddr.out.includes('121255501'), `exit ${oddAddr.code}: ${JSON.stringify(long).slice(0, 120)}`);
+  // 7. Everything the owner named is saved or named as not saved: more than a hundred at once, and a line that did not arrive whole.
+  const many = Array.from({ length: 103 }, (_, i) => JSON.stringify({ name: `Bulk ${i + 1}`, kind: 'Address', fields: { city: 'Bulkpur' } })).join('\n') + '\n{"name":"Broken","kind":"Addr\n', bulk = admin(['docs', 'import'], many), bulkList = (await call('docs', { as: 'items' })).items.filter(d => d.name.startsWith('Bulk '));
+  check('more than a hundred named at once are all saved, none cut off in silence; a line that did not arrive whole is said', (bulk.match(/^Saved Bulk \d+ \(Address\): city\.$/gm) || []).length === 103 && bulkList.length === 103 && /Not saved: "\(line 104\)": it did not arrive whole\./.test(bulk), `${(bulk.match(/^Saved Bulk/gm) || []).length} saved lines, ${bulkList.length} listed`);
+  // 8. What the owner is told around the prompt for Chrome's key, and afterwards.
+  check('before macOS asks for Chrome\'s key the owner is told to press Allow and never Always Allow; afterwards, that Chrome still has its own copies and where to delete them; an address import says neither', /type your Mac password, then press Allow\. Never press Always Allow: any program on this Mac could then read those cards without asking you\./.test(cardsIn.out)
+    && /Chrome still has its own copies of your cards, no safer there than before\. To take them out of Chrome: open chrome:\/\/settings\/payments there and delete them\./.test(cardsIn.out) && !/Always Allow|own copies/.test(addrIn.out));
   // What came in is typed like anything else the owner saved, and an agent never got it.
   const log = readFileSync(join(DIR, 'log.jsonl'), 'utf8'), all = [...replies, log, gwOut];
   check('nothing that came in is in a reply, the log or the gateway\'s output; the log names what was brought in', !all.some(x => SECRETS.some(s => x.includes(s))) && log.split('\n').some(l => l.includes('"cmd":"admin docs import"') && l.includes('Travel card')) && !/admin docs names/.test(log), `${all.filter(x => SECRETS.some(s => x.includes(s))).length} leaks`);
