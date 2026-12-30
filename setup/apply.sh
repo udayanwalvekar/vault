@@ -332,10 +332,14 @@ bootstrap_gw() {   # launchd can refuse for a moment right after a stop: try for
   local i; for i in $(seq 1 10); do launchctl bootstrap system "$PLIST" 2>/dev/null && return 0; sleep 1; done
   launchctl bootstrap system "$PLIST"
 }
-answers() {   # wait up to a minute for the gateway to answer, with version $1 (or any version if empty)
-  local i end=$((SECONDS + 60)); for i in $(seq 1 60); do
-    [ "$SECONDS" -lt "$end" ] || break   # by the clock too: a gateway that never answers takes ten seconds a try
+answers() {   # wait for the gateway to answer, with version $1 (or any version if empty)
+  # Up to three minutes. It answers once its browser is open, and the first time that opens after a swap macOS checks it
+  # again: on a Mac with a lot running that took longer than the minute there used to be, so a good version was taken out
+  # again (30 Dec 2026). One that takes the call and says nothing is not that: it gets a minute.
+  local i began=$SECONDS most=180; for i in $(seq 1 180); do
+    [ $((SECONDS - began)) -lt "$most" ] || break   # by the clock too: a gateway that never answers takes ten seconds a try
     OUT=$(status_of "$APP")
+    case "$OUT" in *silent) most=60 ;; esac
     if [ -n "$1" ]; then printf '%s' "$OUT" | grep -q "\"version\":\"$1\"" && return 0
     else printf '%s' "$OUT" | grep -q '"logins":' && return 0; fi
     sleep 1
@@ -360,7 +364,7 @@ guard() {
       const say = () => { if (said) return; said = true; try { fs.writeSync(1, "\r        finishing this part first, so Vault is not left half changed\n"); } catch (e) {} };
       ["SIGINT", "SIGHUP", "SIGTERM"].forEach(s => process.on(s, say));
       setInterval(() => { let on = fs.existsSync(flag); try { process.kill(script, 0); } catch (e) { on = false; } if (!on) process.exit(0); }, 200);
-      setTimeout(() => process.exit(0), 300000);
+      setTimeout(() => process.exit(0), 600000);
     ' "$STAGE/guarded" $$ </dev/null 2>/dev/null &
   fi
 }

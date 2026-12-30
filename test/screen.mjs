@@ -481,6 +481,11 @@ async function silentGateway() {
   r = await run(['update'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!let_go && world.swapping()) { let_go = true; world.silent(false); } }, limit: 120000 });
   check('the same in plain lines: a line of its own says the logins could not be counted, and so does the closing line', let_go && r.code === 0 && r.secs >= 28 && r.secs < 90 && r.out.includes(`\n5 of 6  Putting Vault 0.0.2 in place and starting it\n        ${OFF}\n`)
     && /\nVault 0\.0\.2 is in place \(it was 0\.0\.1\): 214 saved logins\. It took \d+s\. The logins could not be counted before it, so the check that none went missing was off this time: vault list shows what is there\.\n$/.test(r.out) && r.err === '', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-500)}${r.err}`);
+  // Slow is not silent: a new version that is not there yet for well over a minute (its browser is still opening, on a
+  // Mac with a lot running) is waited for. On 30 Dec 2026 a good 0.11.0 was taken out again after a minute.
+  world.reset(); world.serve('0.0.2');
+  r = await run(['update', '--screen'], { env: { FAKE_BOOT: '75' }, limit: 180000 });
+  check('a new version that needs 75 seconds to start is waited for, and stays', r.code === 0 && r.secs >= 75 && r.secs < 170 && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
   world.reset(); world.serve('0.0.2'); let went = false;
   r = await run(['update', '--screen'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!went && world.swapping()) { went = true; world.silent(true); } }, limit: 300000 });
   await world.silent(false); const back = world.answers();

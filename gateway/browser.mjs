@@ -6,6 +6,8 @@ import { readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+const OPEN_MS = 120000;   // how long the browser may take to open; an update waits longer than this (setup/apply.sh answers)
+
 export function findChrome() {
   const base = join(homedir(), 'Library/Caches/ms-playwright');
   const builds = readdirSync(base).filter(d => /^chromium-\d+$/.test(d)).sort((a, b) => +b.split('-')[1] - +a.split('-')[1]);
@@ -39,10 +41,12 @@ export class Browser {
     this.out = this.proc.stdio[3];
     this.proc.stdio[4].on('data', d => this.onData(d));
     this.proc.on('exit', code => { for (const [, p] of this.pending) p.reject(new Error('browser exited ' + code)); this.pending.clear(); this.exited = true; });
-    await this.send('Target.setDiscoverTargets', { discover: true });
+    // The first answers wait for the whole browser to open. That can take longer than any command after it: macOS checks
+    // the app again when it has moved (every update moves it), and other programs may have the Mac busy.
+    await this.send('Target.setDiscoverTargets', { discover: true }, undefined, OPEN_MS);
     // Downloads land in one folder, named by Chrome's own id until finished, and the gateway hears about each one
     // (it cancels any an agent didn't ask for). Without a folder, downloads stay off.
-    await this.send('Browser.setDownloadBehavior', this.downloads ? { behavior: 'allowAndName', downloadPath: this.downloads, eventsEnabled: true } : { behavior: 'deny' });
+    await this.send('Browser.setDownloadBehavior', this.downloads ? { behavior: 'allowAndName', downloadPath: this.downloads, eventsEnabled: true } : { behavior: 'deny' }, undefined, OPEN_MS);
     return this;
   }
 
@@ -86,11 +90,11 @@ export class Browser {
 
   write(text) { this.out.write(text + '\0'); }
 
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, ms = 30000) {
     const id = ++this.id;
     const msg = { id, method, params }; if (sessionId) msg.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      const late = setTimeout(() => { if (this.pending.delete(id)) reject(new Error('timeout ' + method)); }, 30000);
+      const late = setTimeout(() => { if (this.pending.delete(id)) reject(new Error('timeout ' + method)); }, ms);
       this.pending.set(id, { resolve: v => { clearTimeout(late); resolve(v); }, reject: e => { clearTimeout(late); reject(e); } });
       this.write(JSON.stringify(msg));
     });
