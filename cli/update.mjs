@@ -174,8 +174,8 @@ const ver = v => VERSION.test(v || '') ? v : '';
 const SLOW = {
   ask: 'GitHub is slow to answer from here. This can take a few minutes.',
   download: 'GitHub is slow to answer from here. This can take a few minutes.',
-  answer: 'Starting can take up to a minute.',
-  back: 'Starting can take up to a minute.',
+  answer: 'Starting can take up to three minutes on a busy Mac.',
+  back: 'Starting can take up to three minutes on a busy Mac.',
 };
 const hint = (s, now) => (!s.note && !s.bytes && SLOW[s.id] && now - s.t0 > 10000 ? SLOW[s.id] : '');
 

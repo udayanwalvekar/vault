@@ -4,12 +4,13 @@
 //   TEST_DIR=<empty scratch folder> node test/hostile.mjs
 import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findChrome } from '../gateway/browser.mjs';
 import { held } from '../gateway/fill.mjs';
 import { refusal } from '../gateway/share.mjs';
 import { accept, frame, reader } from '../gateway/ws.mjs';
@@ -184,9 +185,13 @@ const groups = [
     check('the vault stopping closes its tab there', seen.typed.includes(PASS) && seen.shut.length === 1, `closed ${seen.shut.length}`);
   },
 ];
+// The vault's own browser, slow to open (a busy Mac): waited for, not given up on.
+const lateChrome = join(DIR, 'late-chrome'); mkdirSync(DIR, { recursive: true }); writeFileSync(lateChrome, `#!/bin/bash\n/bin/sleep 35\nexec ${JSON.stringify(findChrome())} "$@"\n`, { mode: 0o755 });
+const lateStart = (async () => { const t = Date.now(); try { const v = await vault(20, { VAULT_CHROME: lateChrome }), s = await v.call('status'); await v.stop(); return { secs: Math.round((Date.now() - t) / 1000), s, out: v.out }; } catch (e) { return { out: e.message }; } })();
 const vaults = await Promise.all(groups.map((_, i) => vault(i, i === 6 ? { VAULT_AWAY_MS: '6000' } : {})));
 try { await Promise.all(groups.map((g, i) => g(vaults[i]).catch(e => check('the run itself', false, e.stack)))); }
-finally { await Promise.all(vaults.map(v => v.stop())); rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); }
+finally { await Promise.all([...vaults.map(v => v.stop()), lateStart]); rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); }
+const late = await lateStart; check('its own browser takes 35 seconds to open: the vault waits for it, and then answers', late.secs >= 35 && Number.isInteger(late.s?.logins) && !/timeout/.test(late.out), late.out.slice(0, 300));
 const failed = results.filter(p => !p).length;
 console.log(`\n${results.length - failed} of ${results.length} checks passed`);
 process.exit(failed ? 1 : 0);

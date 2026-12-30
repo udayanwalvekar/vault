@@ -111,6 +111,7 @@ case "$*" in
       grep -q 'broken on purpose' "$SB/Library/AgentVault-t-data/gateway.err" 2>/dev/null || cat "$SB/gateway-says" >> "$SB/Library/AgentVault-t-data/gateway.err" 2>/dev/null
       exit 2
     fi
+    if [ -f "$SB/slow-look" ]; then rm -f "$SB/slow-look"; exec /bin/sleep 14; fi   # one look on a busy Mac, slower than the ten seconds it gets
     [ $(( $(date +%s) - up )) -ge "\${FAKE_BOOT:-0}" ] || exit 2
     printf '{"version":"%s","locked":false,"logins":%s,"tabs":%s,"idle":%s}\\n' "$(cat "$here/VERSION")" "$(cat "$SB/logins")" "$(cat "$SB/tabs" 2>/dev/null || echo 0)" "$(cat "$SB/idle" 2>/dev/null || echo 4000)"
     exit 0 ;;
@@ -183,7 +184,7 @@ function openWorld(dir) {
     reset() {
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) rmSync(join(SB, d), { recursive: true, force: true });
       for (const d of ['Library', 'launchd', 'dscl', 'home', 'usr', 'Applications']) if (existsSync(join(SB, 'snap', d))) execFileSync('/bin/cp', ['-Rc', join(SB, 'snap', d), join(SB, d)]);
-      for (const f of ['offline', 'tabs', 'idle', 'swapping', 'silent']) rmSync(join(SB, f), { force: true });
+      for (const f of ['offline', 'tabs', 'idle', 'swapping', 'silent', 'slow-look']) rmSync(join(SB, f), { force: true });
       writeFileSync(join(SB, 'launchd/club.udayan.agent-vault.t'), String(Math.floor(Date.now() / 1000)) + '\n'); world.serve('0.0.1');
     },
   };
