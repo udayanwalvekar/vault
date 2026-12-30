@@ -41,8 +41,8 @@ export class Browser {
     this.out = this.proc.stdio[3];
     this.proc.stdio[4].on('data', d => this.onData(d));
     this.proc.on('exit', code => { for (const [, p] of this.pending) p.reject(new Error('browser exited ' + code)); this.pending.clear(); this.exited = true; });
-    // The first answers wait for the whole browser to open. That can take longer than any command after it: macOS checks
-    // the app again when it has moved (every update moves it), and other programs may have the Mac busy.
+    // The first answers wait for the whole browser to open, which can take far longer than any command after it when
+    // other programs have the Mac busy.
     await this.send('Target.setDiscoverTargets', { discover: true }, undefined, OPEN_MS);
     // Downloads land in one folder, named by Chrome's own id until finished, and the gateway hears about each one
     // (it cancels any an agent didn't ask for). Without a folder, downloads stay off.

@@ -185,7 +185,7 @@ const groups = [
     check('the vault stopping closes its tab there', seen.typed.includes(PASS) && seen.shut.length === 1, `closed ${seen.shut.length}`);
   },
 ];
-// The vault's own browser, slow to open (a busy Mac, or macOS checking it again after an update): waited for, not given up on.
+// The vault's own browser, slow to open (a busy Mac): waited for, not given up on.
 const lateChrome = join(DIR, 'late-chrome'); mkdirSync(DIR, { recursive: true }); writeFileSync(lateChrome, `#!/bin/bash\n/bin/sleep 35\nexec ${JSON.stringify(findChrome())} "$@"\n`, { mode: 0o755 });
 const lateStart = (async () => { const t = Date.now(); try { const v = await vault(20, { VAULT_CHROME: lateChrome }), s = await v.call('status'); await v.stop(); return { secs: Math.round((Date.now() - t) / 1000), s, out: v.out }; } catch (e) { return { out: e.message }; } })();
 const vaults = await Promise.all(groups.map((_, i) => vault(i, i === 6 ? { VAULT_AWAY_MS: '6000' } : {})));

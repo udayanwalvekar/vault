@@ -333,13 +333,17 @@ bootstrap_gw() {   # launchd can refuse for a moment right after a stop: try for
   launchctl bootstrap system "$PLIST"
 }
 answers() {   # wait for the gateway to answer, with version $1 (or any version if empty)
-  # Up to three minutes. It answers once its browser is open, and the first time that opens after a swap macOS checks it
-  # again: on a Mac with a lot running that took longer than the minute there used to be, so a good version was taken out
-  # again (30 Dec 2026). One that takes the call and says nothing is not that: it gets a minute.
-  local i began=$SECONDS most=180; for i in $(seq 1 180); do
-    [ $((SECONDS - began)) -lt "$most" ] || break   # by the clock too: a gateway that never answers takes ten seconds a try
+  # Up to three minutes, by the clock. It answers once its browser is open, and on a Mac with a lot running that took
+  # longer than the minute there used to be, so a good version was taken out again (30 Dec 2026). One that takes the call
+  # and says nothing gets a minute, counted only while every look in a row ends that way: on such a Mac a single look can
+  # run out of its ten seconds too, with nothing wrong.
+  local i began=$SECONDS quiet=''; for i in $(seq 1 180); do
+    [ $((SECONDS - began)) -lt 180 ] || break
     OUT=$(status_of "$APP")
-    case "$OUT" in *silent) most=60 ;; esac
+    case "$OUT" in
+      *silent) [ -n "$quiet" ] || quiet=$((SECONDS - 10)); [ $((SECONDS - quiet)) -lt 60 ] || break ;;
+      *) quiet='' ;;
+    esac
     if [ -n "$1" ]; then printf '%s' "$OUT" | grep -q "\"version\":\"$1\"" && return 0
     else printf '%s' "$OUT" | grep -q '"logins":' && return 0; fi
     sleep 1
@@ -388,8 +392,9 @@ rollback() {
   STEPS=0   # what follows is no longer one of the six parts
   bad "The new version did not answer with every login (before: ${BEFORE:-none}, after: ${AFTER:-none})"
   warn "Its last errors:"
-  # The gateway's own last lines, without anything a terminal would act on (a web page's words can end up in them).
-  tail -5 "$DATA/gateway.err" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 2>/dev/null || true
+  # The gateway's own last lines, without anything a terminal would act on (a web page's words can end up in them), and
+  # without the "at ..." lines Node.js ends an error with: those alone filled the five, and what went wrong was cut off.
+  tail -60 "$DATA/gateway.err" 2>/dev/null | LC_ALL=C grep -avE '^ +at |^ *$' | tail -5 | LC_ALL=C tr -d '\000-\011\013-\037\177' >&2 2>/dev/null || true
   if [ -d "$STAGE/old" ]; then
     step back "Putting the old version back"
     put_back

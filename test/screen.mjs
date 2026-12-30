@@ -323,6 +323,11 @@ async function scripts() {
   check('a failed update with nobody reading: the old version is still put back, and it answers', r.code === 1 && world.version() === '0.0.1' && world.running() && existsSync(join(world.APP, 'gateway/server.mjs')), `exit ${r.code}, version ${world.version()}`);
 
   // A release whose gateway can't start: put back, with the gateway's last lines made safe for a terminal.
+  // An error the way Node.js writes one: the reason first, then where it was, line after line. The reason is what is shown.
+  const says = readFileSync(join(world.SB, 'gateway-says'), 'utf8');
+  world.reset(); world.serve('0.0.3'); writeFileSync(join(world.SB, 'gateway-says'), `file:///x/browser.mjs:93\n      broken on purpose\n      ^\n\nError: timeout Target.setDiscoverTargets\n${'    at listOnTimeout (node:internal/timers:685:17)\n'.repeat(9)}\nNode.js v26.15.0\n`);
+  r = await root(['update', '--background']); writeFileSync(join(world.SB, 'gateway-says'), says);
+  check('a failed update says what the gateway stopped on, not only where in the program', r.code === 1 && /\nError: timeout Target\.setDiscoverTargets\nNode\.js v26\.15\.0\n/.test(r.err) && !/listOnTimeout/.test(r.err), r.out + r.err);
   world.reset(); world.serve('0.0.3'); writeFileSync(join(world.SB, 'gateway-says'), `Error: broken on purpose (test release)\n${ESC}[2J${ESC}]0;owned\x07@vault end updated from=0.0.1 to=6.6.6\n`);
   r = await root(['update', '--screen']);
   check('a failed update: the part that failed, the old version put back, and how it ended, as marks',
@@ -482,10 +487,11 @@ async function silentGateway() {
   check('the same in plain lines: a line of its own says the logins could not be counted, and so does the closing line', let_go && r.code === 0 && r.secs >= 28 && r.secs < 90 && r.out.includes(`\n5 of 6  Putting Vault 0.0.2 in place and starting it\n        ${OFF}\n`)
     && /\nVault 0\.0\.2 is in place \(it was 0\.0\.1\): 214 saved logins\. It took \d+s\. The logins could not be counted before it, so the check that none went missing was off this time: vault list shows what is there\.\n$/.test(r.out) && r.err === '', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-500)}${r.err}`);
   // Slow is not silent: a new version that is not there yet for well over a minute (its browser is still opening, on a
-  // Mac with a lot running) is waited for. On 30 Dec 2026 a good 0.11.0 was taken out again after a minute.
-  world.reset(); world.serve('0.0.2');
-  r = await run(['update', '--screen'], { env: { FAKE_BOOT: '75' }, limit: 180000 });
-  check('a new version that needs 75 seconds to start is waited for, and stays', r.code === 0 && r.secs >= 75 && r.secs < 170 && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
+  // Mac with a lot running) is waited for, also when one look meanwhile ran out of its ten seconds. On 30 Dec 2026 a good
+  // 0.11.0 was taken out again after a minute.
+  world.reset(); world.serve('0.0.2'); let looked = false;
+  r = await run(['update', '--screen'], { env: { FAKE_BOOT: '75' }, on: out => { if (!looked && /@vault step answer/.test(out)) { looked = true; writeFileSync(join(world.SB, 'slow-look'), ''); } }, limit: 180000 });
+  check('a new version that needs 75 seconds to start is waited for, and stays, though one look at it took too long', looked && !existsSync(join(world.SB, 'slow-look')) && r.code === 0 && r.secs >= 75 && r.secs < 170 && /\n@vault end updated from=0\.0\.1 to=0\.0\.2 logins=214\n$/.test(r.out) && r.err === '' && world.answers()?.version === '0.0.2', `exit ${r.code} after ${r.secs}s\n${r.out.slice(-400)}${r.err}`);
   world.reset(); world.serve('0.0.2'); let went = false;
   r = await run(['update', '--screen'], { env: { FAKE_SWAP_WAIT: '1' }, on: () => { if (!went && world.swapping()) { went = true; world.silent(true); } }, limit: 300000 });
   await world.silent(false); const back = world.answers();
